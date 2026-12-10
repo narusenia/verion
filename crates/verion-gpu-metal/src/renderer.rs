@@ -317,7 +317,9 @@ impl Renderer {
     pub fn update(&mut self, scene: &Scene, changes: &Changes) -> Result<UpdateReport, Error> {
         let plan = pack::UpdatePlan::new(changes);
         if !changes.is_empty() {
-            *self.nrc_net.get_mut() = None;
+            if changes.geometry || changes.instance_materials || !changes.materials.is_empty() {
+                *self.nrc_net.get_mut() = None;
+            }
             *self.nrc_val.get_mut() = Validation::default();
             self.camera_rev.set(self.camera_rev.get() + 1);
             *self.stylize_tables.get_mut() = None;
