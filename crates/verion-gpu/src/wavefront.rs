@@ -1,7 +1,7 @@
 //! The shape of the wavefront's GPU buffers (REQ-GPU-005), shared by the backends. The layout is
 //! mirrored in `shaders/include/wf_state.slang`.
 
-use crate::pack::MAX_DEPTH;
+use crate::pack::MAX_DEPTH_CAP;
 
 /// Path-state words per path.
 pub const BASE_WORDS: usize = 16;
@@ -27,7 +27,7 @@ pub struct Sizes {
 impl Sizes {
     pub fn new(paths: usize, lighting: bool) -> Self {
         let words = BASE_WORDS + if lighting { SPLIT_WORDS } else { 0 };
-        let depth = MAX_DEPTH as usize;
+        let depth = MAX_DEPTH_CAP as usize;
         Self {
             state: paths * words * 4,
             hits: paths * 16,
@@ -75,7 +75,10 @@ mod tests {
         let s = Sizes::new(100, false);
         assert_eq!(s.state, 100 * 16 * 4);
         assert_eq!(Sizes::new(100, true).state, 100 * 33 * 4);
-        assert_eq!(s.total(), 6400 + 1600 + 800 + 36 + 96);
+        assert_eq!(
+            s.total(),
+            6400 + 1600 + 800 + (MAX_DEPTH_CAP as usize + 1) * 4 + MAX_DEPTH_CAP as usize * 12
+        );
     }
 
     #[test]

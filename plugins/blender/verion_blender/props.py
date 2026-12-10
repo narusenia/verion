@@ -44,6 +44,9 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         default="MEGAKERNEL",
     )
     multiscatter: BoolProperty(name="Multiple Scattering", description="Energy compensation for rough GGX", default=True)
+    max_depth: IntProperty(name="Max Bounces", description="Maximum path bounce depth", default=8, min=1, max=32)
+    rr_start_depth: IntProperty(name="RR Start Depth", description="Bounce depth where Russian roulette begins", default=2, min=0, max=32)
+    indirect_clamp: FloatProperty(name="Indirect Clamp", description="Clamp indirect radiance to suppress fireflies (0 = off; non-physical)", default=0.0, min=0.0, soft_max=50.0)
 
     adaptive: BoolProperty(name="Adaptive Sampling", description="Stop converged pixels early (not physical)", default=False)
     adaptive_threshold: FloatProperty(name="Noise Threshold", default=0.02, min=0.0, precision=4)
@@ -53,11 +56,16 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
     restir_gi: BoolProperty(name="ReSTIR GI", default=True)
     restir_candidates: IntProperty(name="Candidates", default=4, min=1)
     restir_history: IntProperty(name="History", default=4, min=1)
+    restir_spatial_radius: IntProperty(name="Spatial Radius", description="Spatial reuse search radius in pixels", default=6, min=0, max=32)
+    restir_spatial_samples: IntProperty(name="Spatial Samples", description="Number of spatial neighbours resampled per frame", default=2, min=0, max=8)
     nrc: BoolProperty(
         name="Neural Radiance Cache",
         description="Learn the indirect light while rendering; replaces ReSTIR, Metal only (not physical)",
         default=False,
     )
+    nrc_batch: IntProperty(name="NRC Batch", default=16384, min=256, max=65536)
+    nrc_warmup: IntProperty(name="NRC Warmup Steps", default=128, min=0, max=512)
+    nrc_trust: FloatProperty(name="NRC Trust", default=0.5, min=0.05, soft_max=2.0)
 
     denoise: BoolProperty(name="Denoise", description="Intel Open Image Denoise (not physical)", default=False)
     viewport_denoise: BoolProperty(
@@ -93,14 +101,27 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             "spp": self.samples if final else self.viewport_samples,
             "integrator": self.integrator.lower(),
             "multiscatter": self.multiscatter,
+            "max_depth": self.max_depth,
+            "rr_start_depth": self.rr_start_depth,
+            "indirect_clamp": 0.0 if mode == "REFERENCE" else self.indirect_clamp,
             "clean_spp": self.clean_samples,
         }
         if final and self.adaptive:
             d["adaptive"] = {"threshold": self.adaptive_threshold, "min_spp": self.adaptive_min_samples}
         if self.nrc and mode != "REFERENCE":
-            d["nrc"] = {}
+            d["nrc"] = {
+                "batch": self.nrc_batch,
+                "warmup_steps": self.nrc_warmup,
+                "trust": self.nrc_trust,
+            }
         elif self.restir and mode != "REFERENCE":
-            d["restir"] = {"gi": self.restir_gi, "candidates": self.restir_candidates, "history": self.restir_history}
+            d["restir"] = {
+                "gi": self.restir_gi,
+                "candidates": self.restir_candidates,
+                "history": self.restir_history,
+                "spatial_radius": self.restir_spatial_radius,
+                "spatial_samples": self.restir_spatial_samples,
+            }
         if self.denoise if final else self.viewport_denoise:
             d["denoise"] = {"device": self.denoise_device.lower(), "stage": self.denoise_stage.lower()}
         return d

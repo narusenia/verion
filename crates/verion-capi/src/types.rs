@@ -111,6 +111,9 @@ pub struct VerionRenderSettings {
     pub spp: u32,
     pub integrator: VerionIntegrator,
     pub multiscatter: bool,
+    pub max_depth: u32,
+    pub rr_start_depth: u32,
+    pub indirect_clamp: f32,
     pub lighting_aovs: bool,
     pub seed: u32,
     pub clean_spp: u32,
@@ -122,6 +125,8 @@ pub struct VerionRenderSettings {
     pub restir_gi: bool,
     pub restir_candidates: u32,
     pub restir_history: u32,
+    pub restir_spatial_radius: u32,
+    pub restir_spatial_samples: u32,
     pub nrc_enabled: bool,
     pub nrc_batch: u32,
     pub nrc_warmup_steps: u32,
@@ -338,6 +343,11 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<(Settings, u3
     let mut out = Settings::new(s.mode.into(), s.width, s.height, s.spp);
     out.integrator = s.integrator.into();
     out.multiscatter = s.multiscatter;
+    out.path = verion_gpu::PathConfig {
+        max_depth: s.max_depth,
+        rr_start_depth: s.rr_start_depth,
+        indirect_clamp: s.indirect_clamp,
+    };
     out.lighting_aovs = s.lighting_aovs;
     out.seed = s.seed;
     if s.adaptive_enabled {
@@ -352,6 +362,8 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<(Settings, u3
             gi: s.restir_gi,
             candidates: s.restir_candidates,
             history: s.restir_history,
+            spatial_radius: s.restir_spatial_radius,
+            spatial_samples: s.restir_spatial_samples,
         });
     }
     if s.nrc_enabled {
@@ -413,6 +425,7 @@ pub extern "C" fn verion_render_settings_default(
     let re = Restir::default();
     let nr = NrcSettings::default();
     let cg = ColorGrade::default();
+    let pc = verion_gpu::PathConfig::default();
     VerionRenderSettings {
         mode,
         width,
@@ -420,6 +433,9 @@ pub extern "C" fn verion_render_settings_default(
         spp,
         integrator: VerionIntegrator::Megakernel,
         multiscatter: true,
+        max_depth: pc.max_depth,
+        rr_start_depth: pc.rr_start_depth,
+        indirect_clamp: pc.indirect_clamp,
         lighting_aovs: false,
         seed: 0,
         clean_spp: 16,
@@ -431,6 +447,8 @@ pub extern "C" fn verion_render_settings_default(
         restir_gi: re.gi,
         restir_candidates: re.candidates,
         restir_history: re.history,
+        restir_spatial_radius: re.spatial_radius,
+        restir_spatial_samples: re.spatial_samples,
         nrc_enabled: false,
         nrc_batch: nr.batch,
         nrc_warmup_steps: nr.warmup_steps,

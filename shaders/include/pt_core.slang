@@ -27,7 +27,8 @@ StructuredBuffer<uint> params;      // 0 width, 1 height, 2 tan(fov/2), 3 apertu
                                     // (float), 34 adaptive minimum samples, 35 megakernel samples per dispatch, 36 ReSTIR DI enable,
                                     // 37 ReSTIR initial candidates per pixel, 38 ReSTIR history cap (samples a reused reservoir counts for),
                                     // 39 / 40 lens shift x and y (floats, half-image extents), 41 virtual main light present, 42 transparent background, 43 seed (offsets the random streams),
-                                    // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits), 81 has_translucent
+                                    // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits), 81 has_translucent,
+                                    // 82 Russian roulette start depth, 83 indirect radiance clamp (float, 0 = off), 84 ReSTIR spatial radius (px), 85 ReSTIR spatial neighbours
 RWStructuredBuffer<float> accum;    // running radiance sum, xyz per pixel
 StructuredBuffer<float> emitters;   // 16 words per emissive world-space triangle: p0, p1, p2, radiance rgb, area, selection pdf, 2 pad
 StructuredBuffer<float> emitCdf;    // O(1) alias table (prob, alias_bits) per emitter triangle
@@ -87,6 +88,18 @@ struct Rng
 };
 
 float pf(uint i) { return asfloat(params[i]); }
+
+float3 clampIndirect(uint depth, float3 c)
+{
+    float limit = asfloat(params[83]);
+    if (depth > 0 && limit > 0.0)
+    {
+        float m = max(c.x, max(c.y, c.z));
+        if (m > limit)
+            c *= limit / m;
+    }
+    return c;
+}
 
 // The neural radiance cache (REQ-ACC-004) shares binding 19 with ReSTIR, which it excludes: its parameters sit where
 // the reservoirs would. params[44] switches it on, 45..47 are the cube's minimum, 48 its inverse extent.
@@ -472,6 +485,7 @@ struct Parts
     // Light reached by emission or the sky: seen directly, or through the first bounce's lobe.
     [mutating] void add(uint depth, uint cls, float3 c)
     {
+        c = clampIndirect(depth, c);
         total += c;
         file(depth, cls, c);
     }
@@ -479,14 +493,18 @@ struct Parts
     // Next-event estimate with its diffuse and specular halves (c is their sum).
     [mutating] void addLight(uint depth, uint cls, float3 c, float3 cd, float3 cs)
     {
-        total += c;
-        if (depth == 0)
+        if (depth > 0)
         {
+            float3 clamped = clampIndirect(depth, c);
+            total += clamped;
+            file(depth, cls, clamped);
+        }
+        else
+        {
+            total += c;
             directDiffuse += cd;
             specular += cs;
         }
-        else
-            file(depth, cls, cd + cs);
     }
 
     [mutating] void file(uint depth, uint cls, float3 c)
@@ -776,14 +794,16 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
     {
         int px = int(pixel % w);
         int py = int(pixel / w);
-        for (uint k = 0; k < 1 + RESTIR_NEIGHBOURS; k++)
+        uint spCount = params[85];
+        int spRadius = int(params[84]);
+        for (uint k = 0; k < 1 + spCount; k++)
         {
             int nx = px;
             int ny = py;
             if (k > 0)
             {
-                nx += int(rng.next() * float(2 * RESTIR_RADIUS + 1)) - RESTIR_RADIUS;
-                ny += int(rng.next() * float(2 * RESTIR_RADIUS + 1)) - RESTIR_RADIUS;
+                nx += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
+                ny += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
                 if (nx < 0 || ny < 0 || nx >= int(w) || ny >= int(params[1]))
                     continue;
             }
@@ -875,14 +895,16 @@ void restirGIPrepare(uint pixel, float3 p, float3 n, float pHitT, Surface surf, 
     {
         int px = int(pixel % w);
         int py = int(pixel / w);
-        for (uint k = 0; k < 1 + RESTIR_NEIGHBOURS; k++)
+        uint spCount = params[85];
+        int spRadius = int(params[84]);
+        for (uint k = 0; k < 1 + spCount; k++)
         {
             int nx = px;
             int ny = py;
             if (k > 0)
             {
-                nx += int(rng.next() * float(2 * RESTIR_RADIUS + 1)) - RESTIR_RADIUS;
-                ny += int(rng.next() * float(2 * RESTIR_RADIUS + 1)) - RESTIR_RADIUS;
+                nx += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
+                ny += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
                 if (nx < 0 || ny < 0 || nx >= int(w) || ny >= int(params[1]))
                     continue;
             }
@@ -1482,7 +1504,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         org = hit + ng * (side > 0.0 ? 1.0e-4 : -1.0e-4);
         thr *= w;
 
-        if (depth >= 2)
+        if (depth >= params[82])
         {
             float pr = clamp(max(thr.x, max(thr.y, thr.z)), 0.05, 0.95);
             if (rng.next() > pr)

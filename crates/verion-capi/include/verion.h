@@ -80,6 +80,9 @@ typedef struct VerionRenderSettings {
     uint32_t spp;
     enum VerionIntegrator integrator;
     bool multiscatter;
+    uint32_t max_depth;
+    uint32_t rr_start_depth;
+    float indirect_clamp;
     bool lighting_aovs;
     uint32_t seed;
     uint32_t clean_spp;
@@ -91,6 +94,8 @@ typedef struct VerionRenderSettings {
     bool restir_gi;
     uint32_t restir_candidates;
     uint32_t restir_history;
+    uint32_t restir_spatial_radius;
+    uint32_t restir_spatial_samples;
     bool nrc_enabled;
     uint32_t nrc_batch;
     uint32_t nrc_warmup_steps;

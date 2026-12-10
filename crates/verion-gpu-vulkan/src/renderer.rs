@@ -10,9 +10,9 @@ use std::{
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 use verion_gpu::{
-    Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings, PostGrade,
+    Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings, PathConfig, PostGrade,
     RESTIR_FLOATS_PER_PIXEL, RayTracingBackend, Restir, UpdateReport,
-    pack::{self, MAX_DEPTH, PARAM_WORDS, SceneInfo, View},
+    pack::{self, MAX_DEPTH_CAP, PARAM_WORDS, SceneInfo, View},
     readback,
     wavefront::Stage,
 };
@@ -90,6 +90,7 @@ pub struct Renderer {
     view: View,
     prev_view: Option<View>,
     multiscatter: bool,
+    path_config: PathConfig,
     normals: Pipeline,
     aov: Pipeline,
     gbuffer: Pipeline,
@@ -163,6 +164,7 @@ impl Renderer {
             view: packed.view,
             prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
             multiscatter: true,
+            path_config: PathConfig::default(),
             normals: pipe("normals", None)?,
             aov: pipe("aov", None)?,
             gbuffer: pipe("gbuffer", None)?,
@@ -441,6 +443,10 @@ impl RayTracingBackend for Renderer {
         self.multiscatter = on;
     }
 
+    fn set_path_config(&mut self, config: PathConfig) {
+        self.path_config = config;
+    }
+
     fn set_integrator(&mut self, integrator: Integrator) {
         self.integrator = integrator;
     }
@@ -640,6 +646,7 @@ impl RayTracingBackend for Renderer {
             self.adaptive,
             self.restir,
         );
+        pack::apply_path_config(&mut base, self.path_config);
         base[43] = self.seed;
         if acc.samples == 0 {
             acc.adaptive = self.adaptive;
@@ -687,8 +694,9 @@ impl RayTracingBackend for Renderer {
         let mut steps: Vec<Step> = Vec::new();
         if wavefront {
             let adaptive = base[32] != 0;
+            let max_depth = self.path_config.max_depth.clamp(1, MAX_DEPTH_CAP) as usize;
             for k in 0..samples {
-                for depth in 0..MAX_DEPTH as usize {
+                for depth in 0..max_depth {
                     let mut b = base;
                     b[6] = acc.samples + k;
                     b[30] = depth as u32;

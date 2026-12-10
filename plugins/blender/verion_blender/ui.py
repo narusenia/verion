@@ -47,6 +47,10 @@ class VERION_PT_sampling(VerionPanel, bpy.types.Panel):
         col.prop(s, "samples")
         col.prop(s, "integrator")
         col.prop(s, "multiscatter")
+        col.prop(s, "max_depth")
+        col.prop(s, "rr_start_depth")
+        if s.mode != "REFERENCE":
+            col.prop(s, "indirect_clamp")
         col.prop(s, "bake_size")
 
 
@@ -95,6 +99,8 @@ class VERION_PT_restir(VerionPanel, bpy.types.Panel):
         col.prop(s, "restir_gi")
         col.prop(s, "restir_candidates")
         col.prop(s, "restir_history")
+        col.prop(s, "restir_spatial_radius")
+        col.prop(s, "restir_spatial_samples")
 
 
 class VERION_PT_nrc(VerionPanel, bpy.types.Panel):
@@ -106,9 +112,13 @@ class VERION_PT_nrc(VerionPanel, bpy.types.Panel):
         self.layout.prop(context.scene.verion, "nrc", text="")
 
     def draw(self, context):
+        s = context.scene.verion
         col = self.layout.column()
-        col.active = context.scene.verion.nrc
+        col.active = s.nrc
         col.label(text="Learns indirect light; replaces ReSTIR. Not physical.")
+        col.prop(s, "nrc_batch")
+        col.prop(s, "nrc_warmup")
+        col.prop(s, "nrc_trust")
 
 
 class VERION_PT_denoise(VerionPanel, bpy.types.Panel):

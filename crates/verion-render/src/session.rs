@@ -5,8 +5,8 @@ use std::sync::{
 
 use verion_denoise::{Denoiser, Device};
 use verion_gpu::{
-    Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, NrcSettings, RayTracingBackend,
-    Restir, UpdateReport,
+    Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, NrcSettings, PathConfig,
+    RayTracingBackend, Restir, UpdateReport,
 };
 use verion_scene::Scene;
 use verion_stylization::ColorGrade;
@@ -32,6 +32,7 @@ pub struct Settings {
     pub spp: u32,
     pub integrator: Integrator,
     pub multiscatter: bool,
+    pub path: PathConfig,
     pub adaptive: Option<Adaptive>,
     /// ReSTIR. `None` is the plain path tracer, except in `Mode::Interactive`, which defaults to DI+GI.
     /// Rejected in Reference mode (its reuse is biased).
@@ -56,6 +57,7 @@ impl Settings {
             spp,
             integrator: Integrator::Megakernel,
             multiscatter: true,
+            path: PathConfig::default(),
             adaptive: None,
             restir: None,
             nrc: None,
@@ -80,6 +82,21 @@ impl Settings {
     pub fn validate(&self) -> Result<(), String> {
         if self.width == 0 || self.height == 0 || self.spp == 0 {
             return Err("width, height and spp must be at least 1".into());
+        }
+        if self.path.max_depth == 0 || self.path.max_depth > verion_gpu::pack::MAX_DEPTH_CAP {
+            return Err(format!(
+                "max_depth must be between 1 and {}",
+                verion_gpu::pack::MAX_DEPTH_CAP
+            ));
+        }
+        if !(self.path.indirect_clamp.is_finite() && self.path.indirect_clamp >= 0.0) {
+            return Err("indirect_clamp must be finite and 0 or more".into());
+        }
+        if self.mode.physical() && self.path.indirect_clamp > 0.0 {
+            return Err(
+                "indirect_clamp is not allowed in reference mode (clamping biases the image)"
+                    .into(),
+            );
         }
         if self.mode.physical() && self.nrc.is_some() {
             return Err(
@@ -113,6 +130,7 @@ impl Settings {
     /// Whether the output is a physical image (nothing biased or stylized went into it).
     pub fn physical(&self) -> bool {
         self.mode.physical()
+            && self.path.indirect_clamp == 0.0
             && self.restir.is_none()
             && self.nrc.is_none()
             && self.adaptive.is_none()
@@ -234,6 +252,7 @@ impl<B: RayTracingBackend> Session<B> {
     pub fn begin(&mut self, settings: &Settings) -> Result<Run<B>, String> {
         settings.validate()?;
         self.renderer.set_multiscatter(settings.multiscatter);
+        self.renderer.set_path_config(settings.path);
         self.renderer.set_integrator(settings.integrator);
         self.renderer.set_adaptive(settings.adaptive);
         self.renderer.set_restir(settings.restir());

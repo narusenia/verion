@@ -127,6 +127,15 @@ struct Args {
     /// Emission, Visibility); costs about 260 bytes of GPU memory per pixel
     #[arg(long)]
     lighting_aovs: bool,
+    /// Maximum path bounce depth (`1..=32`, default: 8)
+    #[arg(long, default_value_t = 8)]
+    max_depth: u32,
+    /// Bounce depth at which Russian roulette begins (default: 2)
+    #[arg(long, default_value_t = 2)]
+    rr_start: u32,
+    /// Clamps indirect (`depth >= 1`) radiance to suppress fireflies (`0` = off; rejected in reference mode)
+    #[arg(long, default_value_t = 0.0)]
+    indirect_clamp: f32,
     /// Plain single-scattering GGX for rough metals, as other renderers (Mitsuba 3) do, instead of
     /// the default multiple-scattering compensation
     #[arg(long)]
@@ -198,6 +207,12 @@ struct Args {
     /// Most samples a reused ReSTIR reservoir counts for
     #[arg(long, default_value_t = 4)]
     restir_history: u32,
+    /// ReSTIR spatial reuse search radius in pixels (default: 6)
+    #[arg(long, default_value_t = 6)]
+    restir_spatial_radius: u32,
+    /// Number of spatial neighbour pixels resampled per frame in ReSTIR (default: 2)
+    #[arg(long, default_value_t = 2)]
+    restir_spatial_samples: u32,
     /// Write timing metrics as JSON
     #[arg(long)]
     metrics: Option<PathBuf>,
@@ -346,7 +361,7 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     backend: &str,
 ) -> Result<(), String> {
     use indicatif::{ProgressBar, ProgressStyle};
-    use verion_gpu::{Accumulation as _, Adaptive, Integrator, NrcSettings, Restir};
+    use verion_gpu::{Accumulation as _, Adaptive, Integrator, NrcSettings, PathConfig, Restir};
     use verion_render_io::{
         ExrAovs, ExrFrame, ExrLighting, GradeInfo, RenderInfo, load_gltf_in, load_hdri, write_exr,
     };
@@ -354,6 +369,20 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
 
     if args.width == 0 || args.height == 0 || args.spp == 0 {
         return Err("width, height and spp must be at least 1".into());
+    }
+    if args.max_depth == 0 || args.max_depth > verion_gpu::pack::MAX_DEPTH_CAP {
+        return Err(format!(
+            "--max-depth must be between 1 and {}",
+            verion_gpu::pack::MAX_DEPTH_CAP
+        ));
+    }
+    if !(args.indirect_clamp.is_finite() && args.indirect_clamp >= 0.0) {
+        return Err("--indirect-clamp must be 0 or more".into());
+    }
+    if args.mode.physical() && args.indirect_clamp > 0.0 {
+        return Err(
+            "--indirect-clamp is not allowed in reference mode (clamping is biased)".into(),
+        );
     }
     if !(args.fps.is_finite() && args.fps > 0.0) {
         return Err("--fps must be positive".into());
@@ -428,6 +457,11 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     let ctx = Backend::context().map_err(|e| format!("GPU ray tracing is required: {e}"))?;
     let mut renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
     renderer.set_multiscatter(!args.no_multiscatter);
+    renderer.set_path_config(PathConfig {
+        max_depth: args.max_depth,
+        rr_start_depth: args.rr_start,
+        indirect_clamp: args.indirect_clamp,
+    });
     renderer.set_integrator(match args.integrator {
         IntegratorArg::Megakernel => Integrator::Megakernel,
         IntegratorArg::Wavefront => Integrator::Wavefront,
@@ -438,6 +472,8 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
         gi: restir_gi,
         candidates: args.restir_candidates,
         history: args.restir_history,
+        spatial_radius: args.restir_spatial_radius,
+        spatial_samples: args.restir_spatial_samples,
     }));
     renderer
         .set_nrc(args.nrc.then_some(NrcSettings {

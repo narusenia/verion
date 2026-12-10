@@ -12,7 +12,7 @@ use objc2_metal::{
 };
 
 use verion_gpu::{
-    pack::{MAX_DEPTH, PARAM_WORDS},
+    pack::{MAX_DEPTH_CAP, PARAM_WORDS},
     wavefront::{GROUP, Sizes},
 };
 
@@ -114,9 +114,10 @@ impl Renderer {
             .wavefront
             .as_ref()
             .ok_or(Error::Resource("wavefront buffers"))?;
+        let max_depth = self.path_config.max_depth.clamp(1, MAX_DEPTH_CAP) as usize;
         for k in 0..samples {
             params[6] = acc.samples + k;
-            for d in 0..MAX_DEPTH as usize {
+            for d in 0..max_depth {
                 params[30] = d as u32;
                 let select = (d == 0 && params[32] != 0).then_some((0, &p.select));
                 let stages =

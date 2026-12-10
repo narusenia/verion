@@ -5,7 +5,10 @@ use std::{
 
 use eframe::egui::{self, Align, Align2, Color32, Key, Layout, PointerButton, RichText};
 use egui_material_icons::icons::*;
-use verion_gpu::{Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, RayTracingBackend};
+use verion_gpu::{
+    Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, NrcSettings, PathConfig,
+    RayTracingBackend, Restir,
+};
 
 /// The GPU backend of this platform (REQ-GPU-003): each platform builds exactly one.
 #[cfg(target_os = "macos")]
@@ -210,12 +213,16 @@ pub struct App {
     /// Per-pixel adaptive sampling (REQ-ACC-007), with its threshold kept while off.
     adaptive: bool,
     adaptive_threshold: f32,
+    adaptive_min_spp: u32,
+    /// Path bounce & variance controls.
+    path_config: PathConfig,
     /// ReSTIR DI (REQ-ACC-002): faster to a clean image with many emitters; biased, so not physical.
     restir: bool,
-    restir_gi: bool,
+    restir_cfg: Restir,
     /// Neural radiance cache (M7): learns the indirect light; opt-in, biased, excludes ReSTIR. `nrc_error` is why the
     /// backend refused it (the Vulkan backend has none yet).
     nrc: bool,
+    nrc_cfg: NrcSettings,
     nrc_error: Option<String>,
     /// Pixels that still take samples, counted after each accumulate.
     active: usize,
@@ -333,9 +340,12 @@ impl App {
             integrator: Integrator::Megakernel,
             adaptive: false,
             adaptive_threshold: Adaptive::default().threshold,
+            adaptive_min_spp: Adaptive::default().min_spp,
+            path_config: PathConfig::default(),
             restir: false,
-            restir_gi: false,
+            restir_cfg: Restir::default(),
             nrc: false,
+            nrc_cfg: NrcSettings::default(),
             nrc_error: None,
             active: (w * h) as usize,
             denoise: false,
@@ -489,9 +499,9 @@ impl App {
     }
 
     fn adaptive_setting(&self) -> Option<Adaptive> {
-        self.adaptive.then(|| Adaptive {
+        self.adaptive.then_some(Adaptive {
             threshold: self.adaptive_threshold,
-            ..Adaptive::default()
+            min_spp: self.adaptive_min_spp,
         })
     }
 
@@ -985,6 +995,28 @@ impl App {
             self.renderer.set_integrator(integrator);
             self.restart();
         }
+        let mut path_changed = false;
+        path_changed |= widgets::row(ui, "max depth", |ui| {
+            ui.add(egui::Slider::new(&mut self.path_config.max_depth, 1..=32))
+        })
+        .changed();
+        path_changed |= widgets::row(ui, "RR start", |ui| {
+            ui.add(egui::Slider::new(
+                &mut self.path_config.rr_start_depth,
+                0..=16,
+            ))
+        })
+        .changed();
+        path_changed |= widgets::slider(
+            ui,
+            &mut self.path_config.indirect_clamp,
+            0.0..=50.0,
+            "indirect clamp",
+        );
+        if path_changed {
+            self.renderer.set_path_config(self.path_config);
+            self.restart();
+        }
         let mut adaptive_changed = widgets::checkbox(ui, &mut self.adaptive, "Adaptive sampling");
         ui.add_enabled_ui(self.adaptive, |ui| {
             adaptive_changed |= widgets::log_slider(
@@ -993,6 +1025,10 @@ impl App {
                 0.005..=0.2,
                 "noise threshold",
             );
+            adaptive_changed |= widgets::row(ui, "min spp", |ui| {
+                ui.add(egui::Slider::new(&mut self.adaptive_min_spp, 4..=256))
+            })
+            .changed();
             let pixels = self.shown_len().max(1);
             kv(
                 ui,
@@ -1016,14 +1052,33 @@ impl App {
             .inner;
         ui.add_enabled_ui(self.restir && !self.nrc, |ui| {
             restir_changed |=
-                widgets::checkbox(ui, &mut self.restir_gi, "ReSTIR GI (indirect light)");
+                widgets::checkbox(ui, &mut self.restir_cfg.gi, "ReSTIR GI (indirect light)");
+            restir_changed |= widgets::row(ui, "candidates", |ui| {
+                ui.add(egui::Slider::new(&mut self.restir_cfg.candidates, 1..=16))
+            })
+            .changed();
+            restir_changed |= widgets::row(ui, "history cap", |ui| {
+                ui.add(egui::Slider::new(&mut self.restir_cfg.history, 1..=32))
+            })
+            .changed();
+            restir_changed |= widgets::row(ui, "spatial radius", |ui| {
+                ui.add(egui::Slider::new(
+                    &mut self.restir_cfg.spatial_radius,
+                    0..=32,
+                ))
+            })
+            .changed();
+            restir_changed |= widgets::row(ui, "spatial samples", |ui| {
+                ui.add(egui::Slider::new(
+                    &mut self.restir_cfg.spatial_samples,
+                    0..=8,
+                ))
+            })
+            .changed();
         });
         if restir_changed {
             self.renderer
-                .set_restir(self.restir.then(|| verion_gpu::Restir {
-                    gi: self.restir_gi,
-                    ..verion_gpu::Restir::default()
-                }));
+                .set_restir(self.restir.then_some(self.restir_cfg));
             self.restart();
         }
         ui.label(
@@ -1033,7 +1088,20 @@ impl App {
             .small()
             .color(MUTED),
         );
-        if widgets::checkbox(ui, &mut self.nrc, "Neural radiance cache (indirect light)") {
+        let mut nrc_changed =
+            widgets::checkbox(ui, &mut self.nrc, "Neural radiance cache (indirect light)");
+        ui.add_enabled_ui(self.nrc, |ui| {
+            nrc_changed |= widgets::row(ui, "NRC batch", |ui| {
+                ui.add(egui::Slider::new(&mut self.nrc_cfg.batch, 1024..=65536))
+            })
+            .changed();
+            nrc_changed |= widgets::row(ui, "NRC warmup", |ui| {
+                ui.add(egui::Slider::new(&mut self.nrc_cfg.warmup_steps, 0..=512))
+            })
+            .changed();
+            nrc_changed |= widgets::slider(ui, &mut self.nrc_cfg.trust, 0.1..=2.0, "NRC trust");
+        });
+        if nrc_changed {
             self.apply_nrc();
         }
         ui.label(
@@ -1059,7 +1127,7 @@ impl App {
 
     /// Sends the cache switch (and ReSTIR, which it replaces) to the backend; a refusal turns the switch back off.
     fn apply_nrc(&mut self) {
-        let nrc = self.nrc.then(verion_gpu::NrcSettings::default);
+        let nrc = self.nrc.then_some(self.nrc_cfg);
         self.nrc_error = self
             .renderer
             .set_nrc(nrc)
@@ -1069,10 +1137,7 @@ impl App {
             self.nrc = false;
         }
         self.renderer
-            .set_restir((self.restir && !self.nrc).then(|| verion_gpu::Restir {
-                gi: self.restir_gi,
-                ..verion_gpu::Restir::default()
-            }));
+            .set_restir((self.restir && !self.nrc).then_some(self.restir_cfg));
         self.restart();
     }
 

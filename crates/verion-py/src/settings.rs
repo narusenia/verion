@@ -20,6 +20,9 @@ const KEYS: &[&str] = &[
     "spp",
     "integrator",
     "multiscatter",
+    "max_depth",
+    "rr_start_depth",
+    "indirect_clamp",
     "adaptive",
     "restir",
     "nrc",
@@ -97,6 +100,12 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
         )?;
     }
     s.multiscatter = get(d, "multiscatter")?.unwrap_or(true);
+    let def_path = verion_gpu::PathConfig::default();
+    s.path = verion_gpu::PathConfig {
+        max_depth: get(d, "max_depth")?.unwrap_or(def_path.max_depth),
+        rr_start_depth: get(d, "rr_start_depth")?.unwrap_or(def_path.rr_start_depth),
+        indirect_clamp: get(d, "indirect_clamp")?.unwrap_or(def_path.indirect_clamp),
+    };
     s.lighting_aovs = get(d, "lighting_aovs")?.unwrap_or(false);
     if let Some(a) = get_dict(d, "adaptive")? {
         let def = Adaptive::default();
@@ -112,6 +121,8 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
             gi: get(&r, "gi")?.unwrap_or(def.gi),
             candidates: get(&r, "candidates")?.unwrap_or(def.candidates),
             history: get(&r, "history")?.unwrap_or(def.history),
+            spatial_radius: get(&r, "spatial_radius")?.unwrap_or(def.spatial_radius),
+            spatial_samples: get(&r, "spatial_samples")?.unwrap_or(def.spatial_samples),
         });
     }
     if let Some(n) = get_dict(d, "nrc")? {

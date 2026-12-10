@@ -20,7 +20,7 @@ use verion_scene::{Camera, Changes, Scene};
 
 use verion_gpu::{
     Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings,
-    PostGrade, RayTracingBackend, Restir, UpdateReport,
+    PathConfig, PostGrade, RayTracingBackend, Restir, UpdateReport,
     pack::{self, MeshRange, PARAM_WORDS, SceneInfo, View},
     readback,
 };
@@ -175,6 +175,7 @@ pub struct Renderer {
     view: View,
     prev_view: Option<View>,
     multiscatter: bool,
+    path_config: PathConfig,
     normals: OnceCell<Result<Pipeline, Error>>,
     aov: OnceCell<Result<Pipeline, Error>>,
     gbuffer: OnceCell<Result<Pipeline, Error>>,
@@ -278,6 +279,7 @@ impl Renderer {
             view: packed.view,
             prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
             multiscatter: true,
+            path_config: PathConfig::default(),
             normals: pipelines.0,
             aov: pipelines.1,
             gbuffer: pipelines.2,
@@ -331,6 +333,7 @@ impl Renderer {
             fresh.view = self.view;
             fresh.prev_view = self.prev_view;
             fresh.multiscatter = self.multiscatter;
+            fresh.path_config = self.path_config;
             fresh.integrator = self.integrator;
             fresh.stage_timing = self.stage_timing;
             fresh.adaptive = self.adaptive;
@@ -908,6 +911,10 @@ impl RayTracingBackend for Renderer {
         self.multiscatter = on;
     }
 
+    fn set_path_config(&mut self, config: PathConfig) {
+        self.path_config = config;
+    }
+
     /// Chooses the megakernel (the default) or the wavefront path tracer for later `accumulate`
     /// calls. Both run the same path code and give the same image (REQ-GPU-005).
     fn set_integrator(&mut self, integrator: Integrator) {
@@ -1258,6 +1265,7 @@ impl RayTracingBackend for Renderer {
             self.adaptive,
             self.restir,
         );
+        pack::apply_path_config(&mut params, self.path_config);
         params[43] = self.seed;
         if let Some(s) = self.nrc {
             if self.restir.is_some() {

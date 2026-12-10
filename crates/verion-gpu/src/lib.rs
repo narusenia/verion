@@ -32,6 +32,8 @@ pub trait RayTracingBackend: Sized {
     fn set_camera(&mut self, cam: &Camera);
     /// Multiple-scattering energy compensation for rough GGX lobes (on by default).
     fn set_multiscatter(&mut self, on: bool);
+    /// Path bounce depth, Russian roulette start depth, and indirect radiance clamp.
+    fn set_path_config(&mut self, _config: PathConfig) {}
     fn set_integrator(&mut self, integrator: Integrator);
     fn integrator(&self) -> Integrator;
     /// Wavefront only: time the extend and shade stages apart (`Accumulation::stage_seconds`).
@@ -192,6 +194,28 @@ impl Default for Adaptive {
 /// reconnected to the new shading point). The reuse is biased, so the image is non-physical.
 /// Surfaces that are sharp, transmissive or seen through a lens use plain sampling instead, and GI
 /// is skipped when the lighting split is on (Stylized).
+/// Path tracing bounce & variance controls.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathConfig {
+    /// Maximum path depth (`1..=32`, default `8`).
+    pub max_depth: u32,
+    /// Bounce depth where Russian roulette begins (default `2`).
+    pub rr_start_depth: u32,
+    /// Indirect (`depth >= 1`) sample radiance clamp to suppress fireflies; `0.0` disables clamping.
+    /// Non-zero values bias the image, so Reference mode rejects them.
+    pub indirect_clamp: f32,
+}
+
+impl Default for PathConfig {
+    fn default() -> Self {
+        Self {
+            max_depth: pack::MAX_DEPTH,
+            rr_start_depth: 2,
+            indirect_clamp: 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Restir {
     pub di: bool,
@@ -200,6 +224,10 @@ pub struct Restir {
     pub candidates: u32,
     /// Most samples a reused reservoir (DI or GI) counts for; a larger cap reuses more but follows change slower.
     pub history: u32,
+    /// Spatial reuse search radius in pixels (default `6`).
+    pub spatial_radius: u32,
+    /// Number of spatial neighbour pixels resampled per frame (default `2`).
+    pub spatial_samples: u32,
 }
 
 impl Default for Restir {
@@ -209,6 +237,8 @@ impl Default for Restir {
             gi: false,
             candidates: 4,
             history: 4,
+            spatial_radius: 6,
+            spatial_samples: 2,
         }
     }
 }

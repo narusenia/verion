@@ -11,10 +11,12 @@ use crate::{Adaptive, Restir};
 
 /// Path length limit. Radiance beyond it is dropped, so closed furnaces read slightly dark.
 pub const MAX_DEPTH: u32 = 8;
+/// Hard upper bound for `PathConfig::max_depth` (used to size wavefront count/arg buffers once).
+pub const MAX_DEPTH_CAP: u32 = 32;
 /// Maximum number of material textures in `TexHeap` (`shaders/include/tex_heap.slang`).
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
-pub const PARAM_WORDS: usize = 82;
+pub const PARAM_WORDS: usize = 86;
 pub const MATERIAL_WORDS: usize = 24;
 pub const LIGHT_WORDS: usize = 16;
 
@@ -1006,6 +1008,10 @@ pub fn base_params(
     params[28] = lighting as u32;
     params[29] = multiscatter as u32;
     params[81] = info.has_translucent as u32;
+    params[82] = 2; // default Russian roulette start depth
+    params[83] = 0.0f32.to_bits(); // indirect clamp disabled by default
+    params[84] = 6; // default ReSTIR spatial radius
+    params[85] = 2; // default ReSTIR spatial neighbours
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();
@@ -1015,8 +1021,17 @@ pub fn base_params(
         params[36] = u32::from(r.di) | (u32::from(r.gi) << 1);
         params[37] = r.candidates;
         params[38] = r.history;
+        params[84] = r.spatial_radius;
+        params[85] = r.spatial_samples;
     }
     params
+}
+
+/// Applies `PathConfig` overrides (`max_depth`, `rr_start_depth`, `indirect_clamp`) to a parameter block.
+pub fn apply_path_config(params: &mut [u32; PARAM_WORDS], cfg: crate::PathConfig) {
+    params[7] = cfg.max_depth.clamp(1, MAX_DEPTH_CAP);
+    params[82] = cfg.rr_start_depth;
+    params[83] = cfg.indirect_clamp.max(0.0).to_bits();
 }
 
 #[cfg(test)]
