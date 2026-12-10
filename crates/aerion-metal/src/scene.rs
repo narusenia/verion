@@ -1,0 +1,447 @@
+//! GPU-resident scene representation synced differentially from `verion_scene::Scene`.
+
+use aerion_core::{CameraMatrices, DrawItem, SceneSyncReport};
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
+use verion_gpu::pack::{self, MeshRange, SceneInfo, View};
+use verion_gpu_metal::{Blas, Error, Instance, MetalContext, TextureSet, Tlas};
+use verion_scene::{Changes, Scene};
+
+use crate::{Obj, upload_shared};
+
+/// Environment map tables for direct/IBL lighting (empty when the scene has none).
+pub struct EnvMapBuffers {
+    pub pixels: Obj<dyn MTLBuffer>,
+    pub marginal: Obj<dyn MTLBuffer>,
+    pub conditional: Obj<dyn MTLBuffer>,
+}
+
+/// GPU-resident geometry, material, texture, lighting, and ray-tracing AS tables shared between
+/// Aerion's Raster Visibility Buffer pass and Compute Resolve / RayQuery passes.
+pub struct MetalRenderScene {
+    ctx: MetalContext,
+    tlas: Tlas,
+    blases: Vec<Blas>,
+    meshes: Vec<MeshRange>,
+    draw_items: Vec<DrawItem>,
+    triangle_count: usize,
+    texture_images: Vec<usize>,
+    env_key: Option<(usize, u32)>,
+    positions: Obj<dyn MTLBuffer>,
+    prev_positions: Option<Obj<dyn MTLBuffer>>,
+    indices: Obj<dyn MTLBuffer>,
+    instances: Obj<dyn MTLBuffer>,
+    prev_instances: Obj<dyn MTLBuffer>,
+    materials: Obj<dyn MTLBuffer>,
+    lights: Obj<dyn MTLBuffer>,
+    emitters: Obj<dyn MTLBuffer>,
+    emit_cdf: Obj<dyn MTLBuffer>,
+    env: EnvMapBuffers,
+    uvs: Obj<dyn MTLBuffer>,
+    vnormals: Obj<dyn MTLBuffer>,
+    vface_sdf: Obj<dyn MTLBuffer>,
+    textures: TextureSet,
+    tex_info: Obj<dyn MTLBuffer>,
+    info: SceneInfo,
+    view: View,
+    prev_view: Option<View>,
+    camera_rev: u64,
+    scene_rev: u64,
+}
+
+impl MetalRenderScene {
+    /// Uploads `scene` to Metal buffers, builds BLAS/TLAS, and generates indexed [`DrawItem`]s.
+    pub fn from_scene(ctx: &MetalContext, scene: &Scene) -> Result<(Self, SceneSyncReport), Error> {
+        Self::build(ctx, scene, 1)
+    }
+
+    fn build(
+        ctx: &MetalContext,
+        scene: &Scene,
+        tex_rev: u64,
+    ) -> Result<(Self, SceneSyncReport), Error> {
+        let before = ctx.memory().uploaded;
+        let packed = pack::pack(scene).map_err(Error::Scene)?;
+        let mesh_inputs: Vec<_> = scene
+            .meshes()
+            .iter()
+            .map(|mesh| (mesh.positions(), mesh.indices()))
+            .collect();
+        let blases = Blas::build_all(ctx, &mesh_inputs)?;
+        let tlas_instances: Vec<Instance> = packed
+            .tlas
+            .iter()
+            .map(|&(mesh, transform)| Instance {
+                blas: mesh as u32,
+                transform,
+            })
+            .collect();
+        let blas_refs: Vec<&Blas> = blases.iter().collect();
+        let tlas = Tlas::build(ctx, &blas_refs, &tlas_instances)?;
+        let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images, tex_rev)?;
+
+        let (draw_items, triangle_count) = build_draw_items(scene, &packed.meshes);
+        let blas_count = blases.len();
+        let mesh_count = scene.meshes().len();
+        let instance_count = draw_items.len();
+
+        let render_scene = Self {
+            ctx: ctx.clone(),
+            positions: upload_shared(ctx, &packed.positions)?,
+            prev_positions: None,
+            indices: upload_shared(ctx, &packed.indices)?,
+            instances: upload_shared(ctx, &packed.instances)?,
+            prev_instances: upload_shared(ctx, &pack::pack_prev_instances(scene))?,
+            tlas,
+            blases,
+            meshes: packed.meshes,
+            draw_items,
+            triangle_count,
+            texture_images: packed.texture_images,
+            env_key: pack::env_key(scene),
+            materials: upload_shared(ctx, &packed.materials)?,
+            lights: upload_shared(ctx, &packed.lights)?,
+            emitters: upload_shared(ctx, &packed.emitters)?,
+            emit_cdf: upload_shared(ctx, &packed.emit_cdf)?,
+            env: EnvMapBuffers {
+                pixels: upload_shared(ctx, &packed.env.pixels)?,
+                marginal: upload_shared(ctx, &packed.env.marginal)?,
+                conditional: upload_shared(ctx, &packed.env.conditional)?,
+            },
+            uvs: upload_shared(ctx, &packed.uvs)?,
+            vnormals: upload_shared(ctx, &packed.vnormals)?,
+            vface_sdf: upload_shared(ctx, &packed.vface_sdf)?,
+            textures,
+            tex_info: upload_shared(ctx, &packed.tex_info)?,
+            info: packed.info,
+            view: packed.view,
+            prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
+            camera_rev: 1,
+            scene_rev: 1,
+        };
+
+        let bytes_uploaded = ctx.memory().uploaded.saturating_sub(before) as usize;
+        let report = SceneSyncReport {
+            meshes: mesh_count,
+            instances: instance_count,
+            triangles: triangle_count,
+            blases_rebuilt: blas_count,
+            tlas_rebuilt: true,
+            materials_updated: true,
+            bytes_uploaded,
+        };
+        Ok((render_scene, report))
+    }
+
+    /// Applies incremental `changes` from `scene`, rebuilding only what `pack::UpdatePlan` marks dirty.
+    pub fn update(&mut self, scene: &Scene, changes: &Changes) -> Result<SceneSyncReport, Error> {
+        let plan = pack::UpdatePlan::new(changes);
+        if !changes.is_empty() {
+            self.camera_rev += 1;
+            self.scene_rev += 1;
+        }
+        if plan.camera {
+            self.view = View::new(scene.camera());
+        }
+        self.prev_view = scene.prev_frame().map(|p| View::new(&p.camera));
+        if scene.prev_frame().is_some() {
+            let prev_inst = pack::pack_prev_instances(scene);
+            self.prev_instances = upload_shared(&self.ctx, &prev_inst)?;
+        }
+
+        if plan.full {
+            let next_tex_rev = self.textures.rev() + 1;
+            let (mut fresh, report) = Self::build(&self.ctx, scene, next_tex_rev)?;
+            fresh.camera_rev = self.camera_rev;
+            fresh.scene_rev = self.scene_rev;
+            *self = fresh;
+            return Ok(report);
+        }
+
+        let mut report = SceneSyncReport {
+            meshes: scene.meshes().len(),
+            instances: self.draw_items.len(),
+            triangles: self.triangle_count,
+            ..SceneSyncReport::default()
+        };
+
+        if plan.vertices {
+            let len = self.positions.length();
+            let snap = self
+                .ctx
+                .device()
+                .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
+                .ok_or(Error::Resource("prev positions"))?;
+            // SAFETY: both buffers are `StorageModeShared` with length `len` and no GPU work is active.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.positions.contents().as_ptr().cast::<u8>(),
+                    snap.contents().as_ptr().cast::<u8>(),
+                    len,
+                );
+            }
+            self.prev_positions = Some(snap);
+
+            for &m in &plan.blases {
+                let mesh = &scene.meshes()[m];
+                let r = self.meshes[m];
+                // SAFETY: shared-storage buffers sized for each mesh range when uploaded; vertex
+                // count is unchanged unless `Changes::geometry` triggered `plan.full`.
+                unsafe {
+                    let base = r.vertex_offset as usize;
+                    let write =
+                        |buf: &Obj<dyn MTLBuffer>,
+                         per: usize,
+                         data: &mut dyn Iterator<Item = f32>| {
+                            let dst = buf.contents().as_ptr().cast::<f32>().add(base * per);
+                            for (i, v) in data.take(r.vertex_count as usize * per).enumerate() {
+                                *dst.add(i) = v;
+                            }
+                        };
+                    write(
+                        &self.positions,
+                        3,
+                        &mut mesh.positions().iter().flatten().copied(),
+                    );
+                    match mesh.uvs() {
+                        Some(uv) => write(&self.uvs, 2, &mut uv.iter().flatten().copied()),
+                        None => write(&self.uvs, 2, &mut std::iter::repeat(0.0)),
+                    }
+                    match mesh.normals() {
+                        Some(n) => write(&self.vnormals, 3, &mut n.iter().flatten().copied()),
+                        None => write(&self.vnormals, 3, &mut std::iter::repeat(0.0)),
+                    }
+                    match mesh.face_sdf() {
+                        Some(s) => write(&self.vface_sdf, 1, &mut s.iter().copied()),
+                        None => write(&self.vface_sdf, 1, &mut std::iter::repeat(-1.0)),
+                    }
+                }
+                report.bytes_uploaded += r.vertex_count as usize * 36;
+                self.blases[m] = Blas::build(&self.ctx, mesh.positions(), mesh.indices())?;
+                report.blases_rebuilt += 1;
+            }
+        } else {
+            self.prev_positions = None;
+        }
+
+        if plan.materials {
+            let mut m = pack::pack_materials(scene, false).map_err(Error::Scene)?;
+            report.bytes_uploaded += size_of_val(&m.materials[..]);
+            self.materials = upload_shared(&self.ctx, &m.materials)?;
+            self.info.has_translucent = m.has_translucent;
+            report.materials_updated = true;
+            if m.images != self.texture_images {
+                m = pack::pack_materials(scene, true).map_err(Error::Scene)?;
+                self.textures =
+                    TextureSet::from_scene(&self.ctx, scene, &m.images, self.textures.rev() + 1)?;
+                report.bytes_uploaded +=
+                    self.textures.uploaded_bytes() + size_of_val(&m.tex_info[..]);
+                self.tex_info = upload_shared(&self.ctx, &m.tex_info)?;
+                self.texture_images = m.images;
+            }
+        }
+
+        if plan.lights {
+            let table = pack::pack_lights(scene);
+            report.bytes_uploaded += size_of_val(&table.lights[..]);
+            self.lights = upload_shared(&self.ctx, &table.lights)?;
+            self.info.light_count = table.count as u32;
+            self.info.sky = table.sky;
+            self.info.virtual_light = table.virtual_light;
+            self.info.transparent_background = table.transparent_background;
+            let key = pack::env_key(scene);
+            if key != self.env_key {
+                let env = pack::pack_env(scene).map_err(Error::Scene)?;
+                report.bytes_uploaded += size_of_val(&env.pixels[..]);
+                self.env = EnvMapBuffers {
+                    pixels: upload_shared(&self.ctx, &env.pixels)?,
+                    marginal: upload_shared(&self.ctx, &env.marginal)?,
+                    conditional: upload_shared(&self.ctx, &env.conditional)?,
+                };
+                self.info.env_width = env.width;
+                self.info.env_height = env.height;
+                self.info.env_pdf_scale = env.pdf_scale;
+                self.env_key = key;
+            }
+        }
+
+        let mut bases = None;
+        if plan.emitters {
+            let e = pack::pack_emitters(scene);
+            report.bytes_uploaded += size_of_val(&e.words[..]) + size_of_val(&e.cdf[..]);
+            self.emitters = upload_shared(&self.ctx, &e.words)?;
+            self.emit_cdf = upload_shared(&self.ctx, &e.cdf)?;
+            self.info.emitter_count = e.count();
+            bases = Some(e.bases);
+        }
+
+        if plan.instances {
+            let bases = match bases {
+                Some(b) => b,
+                None => pack::pack_emitters(scene).bases,
+            };
+            let (table, tlas) = pack::pack_instances(scene, &self.meshes, &bases);
+            report.bytes_uploaded += size_of_val(&table[..]);
+            self.instances = upload_shared(&self.ctx, &table)?;
+            let (items, tris) = build_draw_items(scene, &self.meshes);
+            self.draw_items = items;
+            self.triangle_count = tris;
+            report.instances = self.draw_items.len();
+            report.triangles = self.triangle_count;
+            if plan.tlas {
+                let insts: Vec<Instance> = tlas
+                    .iter()
+                    .map(|&(mesh, transform)| Instance {
+                        blas: mesh as u32,
+                        transform,
+                    })
+                    .collect();
+                let refs: Vec<&Blas> = self.blases.iter().collect();
+                self.tlas = Tlas::build(&self.ctx, &refs, &insts)?;
+                report.tlas_rebuilt = true;
+            }
+        }
+
+        Ok(report)
+    }
+
+    pub fn ctx(&self) -> &MetalContext {
+        &self.ctx
+    }
+
+    pub fn draw_items(&self) -> &[DrawItem] {
+        &self.draw_items
+    }
+
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+
+    pub fn instance_count(&self) -> usize {
+        self.draw_items.len()
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        self.triangle_count
+    }
+
+    pub fn tlas(&self) -> &Tlas {
+        &self.tlas
+    }
+
+    pub fn blases(&self) -> &[Blas] {
+        &self.blases
+    }
+
+    pub fn positions(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.positions
+    }
+
+    pub fn prev_positions(&self) -> Option<&ProtocolObject<dyn MTLBuffer>> {
+        self.prev_positions.as_deref()
+    }
+
+    pub fn indices(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.indices
+    }
+
+    pub fn vnormals(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.vnormals
+    }
+
+    pub fn uvs(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.uvs
+    }
+
+    pub fn vface_sdf(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.vface_sdf
+    }
+
+    pub fn instances(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.instances
+    }
+
+    pub fn prev_instances(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.prev_instances
+    }
+
+    pub fn materials(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.materials
+    }
+
+    pub fn lights(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.lights
+    }
+
+    pub fn emitters(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.emitters
+    }
+
+    pub fn emit_cdf(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.emit_cdf
+    }
+
+    pub fn env(&self) -> &EnvMapBuffers {
+        &self.env
+    }
+
+    pub fn textures(&self) -> &TextureSet {
+        &self.textures
+    }
+
+    pub fn tex_info(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.tex_info
+    }
+
+    pub fn info(&self) -> &SceneInfo {
+        &self.info
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    pub fn prev_view(&self) -> Option<&View> {
+        self.prev_view.as_ref()
+    }
+
+    pub fn camera_rev(&self) -> u64 {
+        self.camera_rev
+    }
+
+    pub fn scene_rev(&self) -> u64 {
+        self.scene_rev
+    }
+
+    pub fn camera_matrices(
+        &self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        near: f32,
+        far: f32,
+    ) -> CameraMatrices {
+        CameraMatrices::from_camera(scene.camera(), width, height, near, far)
+    }
+}
+
+fn build_draw_items(scene: &Scene, meshes: &[MeshRange]) -> (Vec<DrawItem>, usize) {
+    let mut items = Vec::with_capacity(scene.instances().len());
+    let mut triangles = 0usize;
+    for (idx, inst) in scene.instances().iter().enumerate() {
+        let mesh_idx = inst.mesh.index();
+        let range = meshes[mesh_idx];
+        let index_count = scene.meshes()[mesh_idx].indices().len() as u32;
+        triangles += (index_count / 3) as usize;
+        items.push(DrawItem {
+            instance_index: idx as u32,
+            mesh_index: mesh_idx as u32,
+            material_index: inst.material.index() as u32,
+            vertex_offset: range.vertex_offset,
+            index_offset: range.index_offset,
+            index_count,
+            transform: inst.transform,
+        });
+    }
+    (items, triangles)
+}

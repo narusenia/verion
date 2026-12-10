@@ -28,6 +28,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aerion-core"
+version = "0.0.0"
+dependencies = [
+ "verion-gpu",
+ "verion-scene",
+]
+
+[[package]]
+name = "aerion-metal"
+version = "0.0.0"
+dependencies = [
+ "aerion-core",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "verion-gpu",
+ "verion-gpu-metal",
+ "verion-render-io",
+ "verion-scene",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

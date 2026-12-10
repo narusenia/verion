@@ -17,7 +17,7 @@ use verion_scene::Scene;
 use crate::{Error, MetalContext, Obj};
 
 /// Uploaded material textures (up to `MAX_TEXTURES`) and the shared trilinear repeat sampler.
-pub(crate) struct TextureSet {
+pub struct TextureSet {
     rev: u64,
     textures: Vec<Obj<dyn MTLTexture>>,
     sampler: Obj<dyn MTLSamplerState>,
@@ -25,7 +25,7 @@ pub(crate) struct TextureSet {
 }
 
 impl TextureSet {
-    pub(crate) fn from_scene(
+    pub fn from_scene(
         ctx: &MetalContext,
         scene: &Scene,
         texture_images: &[usize],
@@ -131,17 +131,17 @@ impl TextureSet {
         })
     }
 
-    pub(crate) fn rev(&self) -> u64 {
+    pub fn rev(&self) -> u64 {
         self.rev
     }
 
-    pub(crate) fn uploaded_bytes(&self) -> usize {
+    pub fn uploaded_bytes(&self) -> usize {
         self.uploaded_bytes
     }
 
     /// Encodes `textures[0..N]` and `linearSampler` (`MAX_TEXTURES`) into a new argument buffer
     /// matching `encoder`'s layout for `[[buffer(0)]]`.
-    pub(crate) fn encode_argument_buffer(
+    pub fn encode_argument_buffer(
         &self,
         ctx: &MetalContext,
         encoder: &ProtocolObject<dyn MTLArgumentEncoder>,
@@ -165,7 +165,7 @@ impl TextureSet {
     }
 
     /// Declares all textures in this set as resident for `enc`.
-    pub(crate) fn use_resources(&self, enc: &ProtocolObject<dyn MTLComputeCommandEncoder>) {
+    pub fn use_resources(&self, enc: &ProtocolObject<dyn MTLComputeCommandEncoder>) {
         if self.textures.is_empty() {
             return;
         }

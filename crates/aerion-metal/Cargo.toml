@@ -1,0 +1,22 @@
+[package]
+name = "aerion-metal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aerion-core = { version = "0.0.0", path = "../aerion-core" }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-metal = "0.3"
+verion-gpu = { version = "0.0.0", path = "../verion-gpu" }
+verion-gpu-metal = { version = "0.0.0", path = "../verion-gpu-metal" }
+verion-scene = { version = "0.0.0", path = "../verion-scene" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+verion-render-io = { version = "0.0.0", path = "../verion-render-io" }
+
+[lints.rust]
+# Direct Metal calls need unsafe; only the GPU backend crates may allow it.
+unsafe_code = "allow"

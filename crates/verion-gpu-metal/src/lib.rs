@@ -9,6 +9,7 @@ mod texture;
 pub use accel::{Blas, Instance, Tlas};
 pub use nrc::{NRC_SAMPLE_WORDS, NrcNet};
 pub use renderer::{Accumulation, Renderer};
+pub use texture::TextureSet;
 pub use verion_gpu::{Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings};
 
 use std::{
@@ -96,7 +97,7 @@ impl MetalContext {
         })
     }
 
-    pub(crate) fn note_upload(&self, bytes: usize) {
+    pub fn note_upload(&self, bytes: usize) {
         self.uploaded.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
