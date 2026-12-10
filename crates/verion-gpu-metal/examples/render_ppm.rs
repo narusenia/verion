@@ -402,6 +402,7 @@ mod imp {
                     adaptive_threshold: None,
                     restir: None,
                     nrc: false,
+                    temporal: false,
                 },
             };
             let path = dir.join("env.exr");
@@ -428,6 +429,7 @@ mod imp {
                     adaptive_threshold: None,
                     restir: None,
                     nrc: false,
+                    temporal: false,
                 },
             };
             let linear = OutputTransform::linear(scene.working_space());
@@ -479,6 +481,7 @@ mod imp {
                 adaptive_threshold: None,
                 restir: None,
                 nrc: false,
+                temporal: false,
             },
         };
         write_exr(

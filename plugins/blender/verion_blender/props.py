@@ -88,6 +88,11 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         items=[("INPUT", "Input", "Denoise the lighting before the Toon bands are cut"), ("OUTPUT", "Output", "Denoise the stylized image")],
         default="INPUT",
     )
+    temporal: BoolProperty(name="Temporal Reprojection", description="EMA history reprojection across frames (not physical)", default=False)
+    temporal_alpha: FloatProperty(name="Blend Alpha", default=0.2, min=0.01, max=1.0)
+    temporal_depth_threshold: FloatProperty(name="Depth Threshold", default=0.05, min=0.0, max=1.0)
+    temporal_normal_threshold: FloatProperty(name="Normal Threshold", default=0.9, min=-1.0, max=1.0)
+    temporal_clamp_gamma: FloatProperty(name="Clamp Gamma", default=1.5, min=0.0, soft_max=5.0)
 
     def native_settings(self, width, height, final):
         """The settings dict of `verion.Engine.start`."""
@@ -124,6 +129,13 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             }
         if self.denoise if final else self.viewport_denoise:
             d["denoise"] = {"device": self.denoise_device.lower(), "stage": self.denoise_stage.lower()}
+        if self.temporal and mode != "REFERENCE":
+            d["temporal"] = {
+                "alpha": self.temporal_alpha,
+                "depth_threshold": self.temporal_depth_threshold,
+                "normal_threshold": self.temporal_normal_threshold,
+                "clamp_gamma": self.temporal_clamp_gamma,
+            }
         return d
 
 

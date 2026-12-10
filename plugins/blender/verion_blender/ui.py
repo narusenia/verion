@@ -139,6 +139,23 @@ class VERION_PT_denoise(VerionPanel, bpy.types.Panel):
             col.prop(s, "denoise_stage")
 
 
+class VERION_PT_temporal(VerionPanel, bpy.types.Panel):
+    bl_label = "Temporal Reprojection"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.verion, "temporal", text="")
+
+    def draw(self, context):
+        s = context.scene.verion
+        col = self.layout.column()
+        col.active = s.temporal and s.mode != "REFERENCE"
+        col.prop(s, "temporal_alpha")
+        col.prop(s, "temporal_depth_threshold")
+        col.prop(s, "temporal_normal_threshold")
+        col.prop(s, "temporal_clamp_gamma")
+
+
 classes = (
     VERION_PT_status,
     VERION_PT_mode,
@@ -148,6 +165,7 @@ classes = (
     VERION_PT_restir,
     VERION_PT_nrc,
     VERION_PT_denoise,
+    VERION_PT_temporal,
 )
 
 

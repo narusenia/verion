@@ -11,7 +11,10 @@ use verion_gpu::{
 use verion_scene::Scene;
 use verion_stylization::ColorGrade;
 
-use crate::post::{DenoiseStage, Mode, PostInput, PostTimes, finish};
+use crate::{
+    post::{DenoiseStage, Mode, PostInput, PostTimes, finish},
+    temporal::{TemporalAccumulator, TemporalSettings},
+};
 
 /// Samples per GPU dispatch of `Session::render`; progress and cancellation are checked between them.
 const CHUNK_SPP: u32 = 8;
@@ -44,6 +47,8 @@ pub struct Settings {
     /// Random stream of the render; see `RayTracingBackend::set_seed`.
     pub seed: u32,
     pub denoise: Option<Denoise>,
+    /// Temporal reprojection across consecutive frames (M8 item 4, non-physical; rejected in Reference mode).
+    pub temporal: Option<TemporalSettings>,
     /// Applied last; non-physical, so only Stylized mode may use it.
     pub grade: ColorGrade,
 }
@@ -64,6 +69,7 @@ impl Settings {
             lighting_aovs: false,
             seed: 0,
             denoise: None,
+            temporal: None,
             grade: ColorGrade::default(),
         }
     }
@@ -120,6 +126,12 @@ impl Settings {
         {
             return Err("the adaptive threshold must be 0 or more".into());
         }
+        if self.mode.physical() && self.temporal.is_some() {
+            return Err("temporal reprojection is not allowed in reference mode".into());
+        }
+        if let Some(t) = self.temporal {
+            t.validate()?;
+        }
         self.grade.validate()?;
         if !self.grade.is_identity() && self.mode != Mode::Stylized {
             return Err("the color grade is non-physical; use stylized mode".into());
@@ -135,6 +147,7 @@ impl Settings {
             && self.nrc.is_none()
             && self.adaptive.is_none()
             && self.denoise.is_none()
+            && self.temporal.is_none()
     }
 }
 
@@ -197,6 +210,7 @@ pub struct Session<B: RayTracingBackend> {
     renderer: B,
     scene: Arc<Mutex<Scene>>,
     denoiser: Option<(Device, Denoiser)>,
+    temporal: TemporalAccumulator,
     applied: verion_scene::Revisions,
 }
 
@@ -219,6 +233,7 @@ impl<B: RayTracingBackend> Session<B> {
             renderer,
             scene,
             denoiser: None,
+            temporal: TemporalAccumulator::new(),
             applied,
         })
     }
@@ -243,6 +258,13 @@ impl<B: RayTracingBackend> Session<B> {
         let changes = scene.take_changes();
         if changes.is_empty() {
             return Ok(UpdateReport::default());
+        }
+        if changes.geometry
+            || changes.instance_materials
+            || !changes.materials.is_empty()
+            || scene.prev_frame().is_none()
+        {
+            self.temporal.reset();
         }
         self.renderer
             .update(&scene, &changes)
@@ -356,6 +378,10 @@ impl<B: RayTracingBackend> Session<B> {
                     lighting.as_mut(),
                 )?;
             }
+        }
+        if post && let (Some(ts), Some((normals, a))) = (s.temporal, &run.aovs) {
+            self.temporal
+                .apply(w as usize, h as usize, &mut beauty, normals, a, ts);
         }
         let (normal, albedo, depth, object_id, material_id, coverage, motion) =
             match run.aovs.as_ref() {

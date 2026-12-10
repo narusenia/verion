@@ -31,8 +31,12 @@ $cli "$out/video.gltf" -o "$out/ref_sty.exr" --mode stylized --width 512 --heigh
 $cli "$out/video.gltf" -o "$out/raw_sty.exr" --mode stylized --width 512 --height 384 --spp "$spp" --frames "0..${frames}" --fps 24 --metrics "$out/raw_sty.json"
 $cli "$out/video.gltf" -o "$out/oidn_sty_in.exr" --mode stylized --width 512 --height 384 --spp "$spp" --denoise --denoise-stage input --frames "0..${frames}" --fps 24 --metrics "$out/oidn_sty_in.json"
 $cli "$out/video.gltf" -o "$out/oidn_sty_out.exr" --mode stylized --width 512 --height 384 --spp "$spp" --denoise --denoise-stage output --frames "0..${frames}" --fps 24 --metrics "$out/oidn_sty_out.json"
+$cli "$out/video.gltf" -o "$out/temp_sty.exr" --mode stylized --width 512 --height 384 --spp "$spp" --temporal --frames "0..${frames}" --fps 24 --metrics "$out/temp_sty.json"
+$cli "$out/video.gltf" -o "$out/temp_oidn_sty.exr" --mode stylized --width 512 --height 384 --spp "$spp" --denoise --denoise-stage input --temporal --frames "0..${frames}" --fps 24 --metrics "$out/temp_oidn_sty.json"
 {
   $eval_bin "$out/ref_sty" "$out/raw_sty" "$frames"
   $eval_bin "$out/ref_sty" "$out/oidn_sty_in" "$frames"
   $eval_bin "$out/ref_sty" "$out/oidn_sty_out" "$frames"
+  $eval_bin "$out/ref_sty" "$out/temp_sty" "$frames"
+  $eval_bin "$out/ref_sty" "$out/temp_oidn_sty" "$frames"
 } | tee -a "$out/report.txt"

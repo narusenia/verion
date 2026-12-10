@@ -228,6 +228,21 @@ struct Args {
     /// Shutter fraction of one frame interval `[0, 1]` (recorded in `FrameTime`, default: 0)
     #[arg(long, default_value_t = 0.0)]
     shutter: f32,
+    /// Enable screen-space temporal reprojection across sequence frames (non-physical; rejected in reference mode)
+    #[arg(long)]
+    temporal: bool,
+    /// Temporal EMA current-frame weight in `(0, 1]` (default: 0.2)
+    #[arg(long, default_value_t = 0.2)]
+    temporal_alpha: f32,
+    /// Temporal relative depth rejection threshold (default: 0.05)
+    #[arg(long, default_value_t = 0.05)]
+    temporal_depth: f32,
+    /// Temporal normal dot-product rejection threshold (default: 0.9)
+    #[arg(long, default_value_t = 0.9)]
+    temporal_normal: f32,
+    /// Temporal 3x3 neighbourhood variance clamp multiplier (`0` = off, default: 1.5)
+    #[arg(long, default_value_t = 1.5)]
+    temporal_clamp: f32,
 }
 
 impl Args {
@@ -384,6 +399,21 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
             "--indirect-clamp is not allowed in reference mode (clamping is biased)".into(),
         );
     }
+    let temporal_settings = if args.temporal {
+        if args.mode.physical() {
+            return Err("--temporal is not allowed in reference mode (non-physical)".into());
+        }
+        let ts = verion_render::TemporalSettings {
+            alpha: args.temporal_alpha,
+            depth_threshold: args.temporal_depth,
+            normal_threshold: args.temporal_normal,
+            clamp_gamma: args.temporal_clamp,
+        };
+        ts.validate()?;
+        Some(ts)
+    } else {
+        None
+    };
     if !(args.fps.is_finite() && args.fps > 0.0) {
         return Err("--fps must be positive".into());
     }
@@ -524,6 +554,8 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     let mut last_restir_bytes = 0usize;
     let mut last_stages = String::new();
 
+    let mut temporal_acc = verion_render::TemporalAccumulator::new();
+
     for (idx, (frame_idx, time_s, out_path)) in frame_list.iter().enumerate() {
         if idx > 0 {
             scene.advance_frame(
@@ -533,6 +565,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 anim.apply(&mut scene, *time_s);
             }
             let changes = scene.take_changes();
+            if changes.geometry || changes.instance_materials || !changes.materials.is_empty() {
+                temporal_acc.reset();
+            }
             if !changes.is_empty() {
                 renderer
                     .update(&scene, &changes)
@@ -625,6 +660,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
             total_denoise_s += times.denoise_s;
             total_stylize_s += times.stylize_s;
         }
+        if let Some(ts) = temporal_settings {
+            temporal_acc.apply(w as usize, h as usize, &mut beauty, &normals, &aov, ts);
+        }
 
         let space = scene.working_space();
         let frame = ExrFrame {
@@ -662,6 +700,7 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 adaptive_threshold: args.adaptive,
                 restir: restir.then_some(if restir_gi { "di+gi" } else { "di" }),
                 nrc: args.nrc,
+                temporal: args.temporal,
             },
         };
         let t = Instant::now();

@@ -261,6 +261,7 @@ mod tests {
                 adaptive_threshold: None,
                 restir: None,
                 nrc: false,
+                temporal: false,
             },
         };
         let path = temp("sky.exr");

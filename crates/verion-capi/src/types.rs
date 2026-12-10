@@ -134,6 +134,11 @@ pub struct VerionRenderSettings {
     pub nrc_trust: f32,
     pub denoise_device: VerionDenoiseDevice,
     pub denoise_stage: VerionDenoiseStage,
+    pub temporal_enabled: bool,
+    pub temporal_alpha: f32,
+    pub temporal_depth_threshold: f32,
+    pub temporal_normal_threshold: f32,
+    pub temporal_clamp_gamma: f32,
     pub grade_exposure: f32,
     pub grade_saturation: f32,
     pub grade_white_balance: [f32; 3],
@@ -390,6 +395,14 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<(Settings, u3
             },
         }),
     };
+    if s.temporal_enabled {
+        out.temporal = Some(verion_render::TemporalSettings {
+            alpha: s.temporal_alpha,
+            depth_threshold: s.temporal_depth_threshold,
+            normal_threshold: s.temporal_normal_threshold,
+            clamp_gamma: s.temporal_clamp_gamma,
+        });
+    }
     out.grade = ColorGrade {
         exposure: s.grade_exposure,
         saturation: s.grade_saturation,
@@ -426,6 +439,7 @@ pub extern "C" fn verion_render_settings_default(
     let nr = NrcSettings::default();
     let cg = ColorGrade::default();
     let pc = verion_gpu::PathConfig::default();
+    let ts = verion_render::TemporalSettings::default();
     VerionRenderSettings {
         mode,
         width,
@@ -456,6 +470,11 @@ pub extern "C" fn verion_render_settings_default(
         nrc_trust: nr.trust,
         denoise_device: VerionDenoiseDevice::None,
         denoise_stage: VerionDenoiseStage::Input,
+        temporal_enabled: false,
+        temporal_alpha: ts.alpha,
+        temporal_depth_threshold: ts.depth_threshold,
+        temporal_normal_threshold: ts.normal_threshold,
+        temporal_clamp_gamma: ts.clamp_gamma,
         grade_exposure: cg.exposure,
         grade_saturation: cg.saturation,
         grade_white_balance: cg.white_balance,

@@ -4,7 +4,9 @@
 
 mod post;
 mod session;
+mod temporal;
 
 pub use post::{DenoiseStage, Mode, PostInput, PostTimes, finish};
 pub use session::{Control, Denoise, Frame, Run, Session, Settings};
+pub use temporal::{TemporalAccumulator, TemporalSettings};
 pub use verion_denoise::Device as DenoiseDevice;

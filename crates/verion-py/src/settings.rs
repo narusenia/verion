@@ -28,6 +28,7 @@ const KEYS: &[&str] = &[
     "nrc",
     "lighting_aovs",
     "denoise",
+    "temporal",
     "grade",
     "clean_spp",
 ];
@@ -154,6 +155,15 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
                     ("output", DenoiseStage::Output),
                 ],
             )?,
+        });
+    }
+    if let Some(t) = get_dict(d, "temporal")? {
+        let def = verion_render::TemporalSettings::default();
+        s.temporal = Some(verion_render::TemporalSettings {
+            alpha: get(&t, "alpha")?.unwrap_or(def.alpha),
+            depth_threshold: get(&t, "depth_threshold")?.unwrap_or(def.depth_threshold),
+            normal_threshold: get(&t, "normal_threshold")?.unwrap_or(def.normal_threshold),
+            clamp_gamma: get(&t, "clamp_gamma")?.unwrap_or(def.clamp_gamma),
         });
     }
     if let Some(g) = get_dict(d, "grade")? {

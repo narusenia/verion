@@ -103,6 +103,11 @@ typedef struct VerionRenderSettings {
     float nrc_trust;
     enum VerionDenoiseDevice denoise_device;
     enum VerionDenoiseStage denoise_stage;
+    bool temporal_enabled;
+    float temporal_alpha;
+    float temporal_depth_threshold;
+    float temporal_normal_threshold;
+    float temporal_clamp_gamma;
     float grade_exposure;
     float grade_saturation;
     float grade_white_balance[3];

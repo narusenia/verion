@@ -37,6 +37,8 @@ pub struct RenderInfo {
     /// The neural radiance cache was on (written as `verion/nrc`). It is biased and trained during the render, so
     /// the frame is not physical.
     pub nrc: bool,
+    /// Temporal reprojection was on (written as `verion/temporal`; non-physical).
+    pub temporal: bool,
 }
 
 /// Optional primary-ray AOVs (all the same size as the frame).
@@ -241,7 +243,8 @@ pub fn write_exr(
                 && frame.info.denoiser.is_none()
                 && frame.info.adaptive_threshold.is_none()
                 && frame.info.restir.is_none()
-                && !frame.info.nrc)
+                && !frame.info.nrc
+                && !frame.info.temporal)
                 .to_string(),
         ),
     );
@@ -267,6 +270,9 @@ pub fn write_exr(
     }
     if frame.info.nrc {
         other.insert(Text::from("verion/nrc"), text("true".to_string()));
+    }
+    if frame.info.temporal {
+        other.insert(Text::from("verion/temporal"), text("true".to_string()));
     }
     if let Some(g) = frame.info.grade {
         other.insert(
@@ -338,6 +344,7 @@ mod tests {
                 adaptive_threshold: None,
                 restir: None,
                 nrc: false,
+                temporal: false,
             },
         }
     }
