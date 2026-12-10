@@ -240,6 +240,10 @@ struct Args {
     /// Shutter fraction of one frame interval `[0, 1]` (recorded in `FrameTime`, default: 0)
     #[arg(long, default_value_t = 0.0)]
     shutter: f32,
+    /// Number of stratified time slices across the shutter interval for rigid/deformed/light
+    /// Motion Blur when `--shutter > 0` and the scene has animation (default: 8)
+    #[arg(long, default_value_t = 8)]
+    shutter_steps: u32,
     /// Enable screen-space temporal reprojection across sequence frames (non-physical; rejected in reference mode)
     #[arg(long)]
     temporal: bool,
@@ -436,6 +440,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     if !(args.shutter.is_finite() && (0.0..=1.0).contains(&args.shutter)) {
         return Err("--shutter must be in [0, 1]".into());
     }
+    if args.shutter_steps == 0 {
+        return Err("--shutter-steps must be at least 1".into());
+    }
     let frame_range = args.frames.as_deref().map(parse_frame_range).transpose()?;
     let grade = args.color_grade()?;
     let interactive = args.mode == Mode::Interactive;
@@ -538,8 +545,18 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     let build_s = t.elapsed().as_secs_f64();
 
     let (w, h) = (args.width, args.height);
+    let shutter_blur = args.shutter > 0.0 && animation.is_some() && args.shutter_steps > 1;
     let lighting_on = args.lighting_aovs || args.mode == Mode::Stylized;
-    let gpu_stylize = args.mode == Mode::Stylized && !args.denoise;
+    let gpu_stylize = args.mode == Mode::Stylized && !args.denoise && !shutter_blur;
+    // M5/M8 acceptance criteria: Motion Blur falls back from ReSTIR and Temporal accumulation.
+    let temporal_settings = if args.shutter > 0.0 {
+        None
+    } else {
+        temporal_settings
+    };
+    if args.shutter > 0.0 {
+        renderer.set_restir(None);
+    }
     let mut denoiser = if args.denoise && !gpu_stylize {
         Some(
             verion_denoise::Denoiser::load_on(match args.denoise_device {
@@ -600,46 +617,204 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
         });
 
         let t = Instant::now();
-        let mut acc = renderer
-            .new_accumulation(w, h, lighting_on)
-            .map_err(|e| format!("render: {e:?}"))?;
-        if let Some(prev) = prev_restir_acc.as_ref() {
-            renderer
-                .reproject_restir(prev, &mut acc)
-                .map_err(|e| format!("restir reproject frame {frame_idx}: {e:?}"))?;
-        }
-        let bar = ProgressBar::new(args.spp as u64)
-            .with_style(ProgressStyle::with_template("{bar:40} {pos}/{len} spp ({eta})").unwrap());
-        while acc.samples() < args.spp {
-            let n = CHUNK_SPP.min(args.spp - acc.samples());
-            renderer
-                .accumulate(&mut acc, n)
-                .map_err(|e| format!("render: {e:?}"))?;
-            bar.set_position(acc.samples() as u64);
-            if acc.active_pixels() == 0 {
-                break;
+        let mut acc;
+        let sample_count;
+        let mut beauty;
+        let mut lighting;
+
+        if shutter_blur {
+            let anim = animation.as_ref().unwrap();
+            let steps = args.shutter_steps.min(args.spp.max(1));
+            let base_spp = args.spp / steps;
+            let rem_spp = args.spp % steps;
+            let n_px = (w as usize) * (h as usize);
+            let mut beauty_sum = vec![[0.0f32; 3]; n_px];
+            let mut lighting_sum: Option<verion_gpu::LightingAovs> = None;
+            let mut total_w = 0.0f32;
+            let bar = ProgressBar::new(args.spp as u64).with_style(
+                ProgressStyle::with_template("{bar:40} {pos}/{len} spp ({eta})").unwrap(),
+            );
+            let mut done_spp = 0u32;
+            for step in 0..steps {
+                let step_spp = base_spp + u32::from(step < rem_spp);
+                if step_spp == 0 {
+                    continue;
+                }
+                let u = (step as f32 + 0.5) / steps as f32;
+                let t_sub = (*time_s - shutter_half + u * 2.0 * shutter_half).max(0.0);
+                scene.reset_temporal_history();
+                scene.set_frame_time(FrameTime::at(*frame_idx, t_sub));
+                anim.apply(&mut scene, t_sub);
+                let changes = scene.take_changes();
+                if !changes.is_empty() {
+                    renderer
+                        .update(&scene, &changes)
+                        .map_err(|e| format!("update shutter step {step}: {e:?}"))?;
+                }
+                renderer.set_seed(
+                    args.seed
+                        .wrapping_add((*frame_idx).wrapping_mul(1024))
+                        .wrapping_add(step),
+                );
+                let mut sub = renderer
+                    .new_accumulation(w, h, lighting_on)
+                    .map_err(|e| format!("render: {e:?}"))?;
+                while sub.samples() < step_spp {
+                    let n = CHUNK_SPP.min(step_spp - sub.samples());
+                    renderer
+                        .accumulate(&mut sub, n)
+                        .map_err(|e| format!("render: {e:?}"))?;
+                    bar.set_position((done_spp + sub.samples()) as u64);
+                    if sub.active_pixels() == 0 {
+                        break;
+                    }
+                }
+                done_spp += sub.samples();
+                total_gpu_s += sub.gpu_seconds();
+                peak = peak.max(Backend::memory(&ctx).allocated);
+                let w_step = sub.samples() as f32;
+                total_w += w_step;
+                for (dst, src) in beauty_sum.iter_mut().zip(sub.mean()) {
+                    dst[0] += src[0] * w_step;
+                    dst[1] += src[1] * w_step;
+                    dst[2] += src[2] * w_step;
+                }
+                if lighting_on && let Some(sub_l) = sub.lighting() {
+                    match lighting_sum.as_mut() {
+                        None => {
+                            let mut acc_l = sub_l;
+                            let scale3 = |v: &mut [[f32; 3]]| {
+                                for p in v {
+                                    p[0] *= w_step;
+                                    p[1] *= w_step;
+                                    p[2] *= w_step;
+                                }
+                            };
+                            scale3(&mut acc_l.direct_diffuse);
+                            scale3(&mut acc_l.indirect_diffuse);
+                            scale3(&mut acc_l.specular);
+                            scale3(&mut acc_l.transmission);
+                            scale3(&mut acc_l.emission);
+                            for s in &mut acc_l.light_u {
+                                scale3(s);
+                            }
+                            for s in &mut acc_l.light_s {
+                                scale3(s);
+                            }
+                            lighting_sum = Some(acc_l);
+                        }
+                        Some(acc_l) => {
+                            let add3 = |dst: &mut [[f32; 3]], src: &[[f32; 3]]| {
+                                for (d, s) in dst.iter_mut().zip(src) {
+                                    d[0] += s[0] * w_step;
+                                    d[1] += s[1] * w_step;
+                                    d[2] += s[2] * w_step;
+                                }
+                            };
+                            add3(&mut acc_l.direct_diffuse, &sub_l.direct_diffuse);
+                            add3(&mut acc_l.indirect_diffuse, &sub_l.indirect_diffuse);
+                            add3(&mut acc_l.specular, &sub_l.specular);
+                            add3(&mut acc_l.transmission, &sub_l.transmission);
+                            add3(&mut acc_l.emission, &sub_l.emission);
+                            for (d, s) in acc_l.light_u.iter_mut().zip(&sub_l.light_u) {
+                                add3(d, s);
+                            }
+                            for (d, s) in acc_l.light_s.iter_mut().zip(&sub_l.light_s) {
+                                add3(d, s);
+                            }
+                        }
+                    }
+                }
             }
-        }
-        bar.finish_and_clear();
-        total_gpu_s += acc.gpu_seconds();
-        last_wavefront_bytes = acc.wavefront_bytes();
-        last_restir_bytes = acc.restir_bytes();
-        total_train_s += acc.train_seconds();
-        last_nrc_bytes = acc.nrc_bytes();
-        peak = peak.max(Backend::memory(&ctx).allocated);
-        last_stages = acc.stage_seconds().map_or(String::new(), |[e, s]| {
-            format!("\"extend_s\":{e},\"shade_s\":{s},")
-        });
-        let sample_count = acc.sample_counts();
-        last_mean_spp = sample_count.as_ref().map_or(acc.samples() as f64, |n| {
-            n.iter().map(|&n| n as f64).sum::<f64>() / n.len() as f64
-        });
-        let mut beauty = if gpu_stylize { Vec::new() } else { acc.mean() };
-        let mut lighting = if args.lighting_aovs || (args.mode == Mode::Stylized && !gpu_stylize) {
-            acc.lighting()
+            bar.finish_and_clear();
+            let inv_w = 1.0 / total_w.max(1.0);
+            for p in &mut beauty_sum {
+                p[0] *= inv_w;
+                p[1] *= inv_w;
+                p[2] *= inv_w;
+            }
+            if let Some(acc_l) = lighting_sum.as_mut() {
+                let scale3 = |v: &mut [[f32; 3]]| {
+                    for p in v {
+                        p[0] *= inv_w;
+                        p[1] *= inv_w;
+                        p[2] *= inv_w;
+                    }
+                };
+                scale3(&mut acc_l.direct_diffuse);
+                scale3(&mut acc_l.indirect_diffuse);
+                scale3(&mut acc_l.specular);
+                scale3(&mut acc_l.transmission);
+                scale3(&mut acc_l.emission);
+                for s in &mut acc_l.light_u {
+                    scale3(s);
+                }
+                for s in &mut acc_l.light_s {
+                    scale3(s);
+                }
+            }
+            // Restore scene to the shutter-center time `time_s` for center-aligned AOVs & next frame.
+            scene.reset_temporal_history();
+            scene.set_frame_time(
+                FrameTime::at(*frame_idx, *time_s).with_shutter(-shutter_half, shutter_half),
+            );
+            anim.apply(&mut scene, *time_s);
+            let changes = scene.take_changes();
+            if !changes.is_empty() {
+                renderer
+                    .update(&scene, &changes)
+                    .map_err(|e| format!("restore frame {frame_idx}: {e:?}"))?;
+            }
+            acc = renderer
+                .new_accumulation(w, h, false)
+                .map_err(|e| format!("render: {e:?}"))?;
+            sample_count = None;
+            last_mean_spp = done_spp as f64;
+            beauty = beauty_sum;
+            lighting = lighting_sum;
         } else {
-            None
-        };
+            acc = renderer
+                .new_accumulation(w, h, lighting_on)
+                .map_err(|e| format!("render: {e:?}"))?;
+            if let Some(prev) = prev_restir_acc.as_ref() {
+                renderer
+                    .reproject_restir(prev, &mut acc)
+                    .map_err(|e| format!("restir reproject frame {frame_idx}: {e:?}"))?;
+            }
+            let bar = ProgressBar::new(args.spp as u64).with_style(
+                ProgressStyle::with_template("{bar:40} {pos}/{len} spp ({eta})").unwrap(),
+            );
+            while acc.samples() < args.spp {
+                let n = CHUNK_SPP.min(args.spp - acc.samples());
+                renderer
+                    .accumulate(&mut acc, n)
+                    .map_err(|e| format!("render: {e:?}"))?;
+                bar.set_position(acc.samples() as u64);
+                if acc.active_pixels() == 0 {
+                    break;
+                }
+            }
+            bar.finish_and_clear();
+            total_gpu_s += acc.gpu_seconds();
+            last_wavefront_bytes = acc.wavefront_bytes();
+            last_restir_bytes = acc.restir_bytes();
+            total_train_s += acc.train_seconds();
+            last_nrc_bytes = acc.nrc_bytes();
+            peak = peak.max(Backend::memory(&ctx).allocated);
+            last_stages = acc.stage_seconds().map_or(String::new(), |[e, s]| {
+                format!("\"extend_s\":{e},\"shade_s\":{s},")
+            });
+            sample_count = acc.sample_counts();
+            last_mean_spp = sample_count.as_ref().map_or(acc.samples() as f64, |n| {
+                n.iter().map(|&n| n as f64).sum::<f64>() / n.len() as f64
+            });
+            beauty = if gpu_stylize { Vec::new() } else { acc.mean() };
+            lighting = if args.lighting_aovs || (args.mode == Mode::Stylized && !gpu_stylize) {
+                acc.lighting()
+            } else {
+                None
+            };
+        }
         total_render_s += t.elapsed().as_secs_f64();
 
         let t = Instant::now();
