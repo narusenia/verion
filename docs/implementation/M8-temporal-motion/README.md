@@ -18,8 +18,8 @@
 
 | # | 項目 | REQ | 状態 |
 |---|------|-----|------|
-| 1 | 評価の土台: 動画の評価シーン（カメラの移動、物体の移動と回転、ライトの移動、キャラ相当の変形）と、連番を出す枠（`render-cli` の連番出力、フレームごとの EXR）。時間的安定性の指標（連続する 2 フレームを動きで再投影した差の RMS を、同じ動きの高 spp の参照と比べる。線の跳ね、Toon 境界のジャギーの点滅）と、基準（履歴なし・OIDN のみ）の値を先に記録する。`scripts/eval_video.sh`、ADR に基準値 | REQ-QA-003 / REQ-PERF-001 | 未着手 |
-| 2 | 時刻の導入: フレーム `t` の状態をシーンに渡す方式を決める（Camera・Transform・変形メッシュ・ライト・材質のフレームごとの値と、シャッターの開閉の時刻）。入口は Blender 連番同期と glTF `animations` の両方（`verion-render-io`）。差分更新（`Changes`）はフレーム間の差分としてそのまま使い、履歴を捨てる条件（ADR-0017）を「見た目が変わったか」から「動きを再投影できるか」に広げる。ADR を書く | REQ-CORE-001 / REQ-ACC-003 / REQ-IO-001 | 未着手 |
+| 1 | 評価の土台: 動画の評価シーン（カメラの移動、物体の移動と回転、ライトの移動、キャラ相当の変形）と、連番を出す枠（`render-cli` の連番出力、フレームごとの EXR）。時間的安定性の指標（連続する 2 フレームを動きで再投影した差の RMS を、同じ動きの高 spp の参照と比べる。線の跳ね、Toon 境界のジャギーの点滅）と、基準（履歴なし・OIDN のみ）の値を先に記録する。`scripts/eval_video.sh`、ADR に基準値 | REQ-QA-003 / REQ-PERF-001 | 完了（ADR-0023） |
+| 2 | 時刻の導入: フレーム `t` の状態をシーンに渡す方式を決める（Camera・Transform・変形メッシュ・ライト・材質のフレームごとの値と、シャッターの開閉の時刻）。入口は Blender 連番同期と glTF `animations` の両方（`verion-render-io`）。差分更新（`Changes`）はフレーム間の差分としてそのまま使い、履歴を捨てる条件（ADR-0017）を「見た目が変わったか」から「動きを再投影できるか」に広げる。ADR を書く | REQ-CORE-001 / REQ-ACC-003 / REQ-IO-001 | 完了（ADR-0023） |
 | 3 | Motion Vector AOV: 一次ヒットの点を前フレームの画面位置に投影する（Metal と Vulkan で同じ Slang）。Depth・Normal・Object ID・Material ID は既存の `gbuffer.slang` で 1 パス出力に統合済み。シェーダー側の前フレームの Camera と Transform の保持、`gbuffer.slang` への Motion Vector 追加、EXR への出力 | REQ-ACC-005 / REQ-GPU-006 | 未着手 |
 | 4 | Temporal 再利用の枠: Motion Vector・Depth・Normal・ID で再投影し、不一致（遮蔽の解除、ID の違い、法線の差）で履歴を捨てる。蓄積は指数移動平均。最初は画素の色の再投影（Viewer と連番の両方）。結果が安定しなければ以降へ進まない | REQ-ACC-005 | 未着手 |
 | 5 | ReSTIR（DI・GI）の Temporal 再投影: M5 は前フレームの同じ画素と近傍 2 画素の Reservoir を使っていた。動きがあるときは Motion Vector で前フレームの画素を引き、Reservoir を再投影する。履歴の破棄条件は 4 と共通にする。M5 で分かった「フレーム間の相関による誤差の下限」が動画で許せるかを測る | REQ-ACC-002 / REQ-ACC-005 | 未着手 |
