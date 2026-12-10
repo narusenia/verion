@@ -314,7 +314,7 @@ impl App {
         let renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
         let (w, h) = (args.width, args.height);
         let mut acc = renderer
-            .new_accumulation(w, h, true)
+            .new_accumulation(w, h, false)
             .map_err(|e| format!("render: {e:?}"))?;
         let (normals, aov) = renderer
             .ensure_gbuffer(&mut acc)
@@ -493,17 +493,15 @@ impl App {
             self.orbit = Orbit::about(&cam, self.center());
         }
         let changes = self.scene.take_changes();
-        let motion_only = !changes.geometry
-            && !changes.instance_materials
-            && changes.materials.is_empty()
-            && !changes.lights;
+        let motion_only =
+            !changes.geometry && !changes.instance_materials && changes.materials.is_empty();
         if let Err(e) = self.renderer.update(&self.scene, &changes) {
             eprintln!("update: {e:?}");
         }
         if self.restir && self.shutter <= 0.0 && motion_only && self.acc.samples() > 0 {
             match self
                 .renderer
-                .new_accumulation(self.width, self.height, true)
+                .new_accumulation(self.width, self.height, self.stylized)
             {
                 Ok(mut next) => {
                     if let Err(e) = self.renderer.reproject_restir(&self.acc, &mut next) {

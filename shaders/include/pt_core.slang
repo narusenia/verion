@@ -732,7 +732,6 @@ static const uint RESTIR_NEIGHBOURS = 2;
 static const uint RESTIR_HALF = 28;
 static const uint RESTIR_STRIDE = 80;
 static const float RESTIR_MAX_JACOBIAN = 5.0;
-static const uint RESTIR_MAX_REUSE = 9;
 
 uint restirBase(uint pixel, uint which) { return pixel * RESTIR_STRIDE + which * RESTIR_HALF; }
 uint restirScratch(uint pixel) { return pixel * RESTIR_STRIDE + 2 * RESTIR_HALF; }
@@ -867,24 +866,21 @@ RestirPick restirDI(uint pixel, uint recv, uint objMat, float3 p, float3 n, floa
         }
     }
 
-    float3 reuseP[RESTIR_MAX_REUSE];
-    float3 reuseN[RESTIR_MAX_REUSE];
-    float reuseM[RESTIR_MAX_REUSE];
-    for (uint j = 0; j < RESTIR_MAX_REUSE; j++)
-    {
-        reuseP[j] = float3(0.0);
-        reuseN[j] = float3(0.0);
-        reuseM[j] = 0.0;
-    }
-    uint reuseCount = 0u;
     bool hasHistory = (params[6] > 0u) || (params[99] != 0u);
     if (hasHistory)
     {
         bool crossFrame = (params[6] == 0u) && (params[99] != 0u);
         int px = int(pixel % w);
         int py = int(pixel / w);
-        uint spCount = params[85];
+        // Temporal-only on cross-frame sample 0: `cur ^ 1` holds previous-frame world positions
+        // `p_prev`, which can sit inside moved/deformed meshes for spatial neighbours (`k > 0`).
+        // Spatial reuse runs from sample 1 onward using current-frame G-Buffer positions.
+        uint spCount = crossFrame ? 0u : params[85];
         int spRadius = int(params[84]);
+        // Deterministic neighbour RNG so unbiased Z replays the exact same spatial neighbours
+        // without allocating per-thread arrays (which would hurt GPU occupancy).
+        Rng nrng;
+        nrng.state = pcg(pixel ^ pcg(params[6] * 0x9E3779B9u + 0x243F6A88u + params[43] * 0x68E31DA4u));
         for (uint k = 0; k < 1 + spCount; k++)
         {
             int nx = px;
@@ -892,7 +888,7 @@ RestirPick restirDI(uint pixel, uint recv, uint objMat, float3 p, float3 n, floa
             if (k > 0)
             {
                 int dx, dy;
-                if (!sampleDiskOffset(spRadius, rng, dx, dy))
+                if (!sampleDiskOffset(spRadius, nrng, dx, dy))
                     continue;
                 nx += dx;
                 ny += dy;
@@ -905,17 +901,6 @@ RestirPick restirDI(uint pixel, uint recv, uint objMat, float3 p, float3 n, floa
             float mc = min(restir[ro + 5], cap);
             if (mc <= 0.0)
                 continue;
-            float3 pp = float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
-            float3 pn = float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
-            if (reuseCount < RESTIR_MAX_REUSE)
-            {
-                // For a cross-frame reprojected center pixel on a moving object, use current `(p, n)`
-                // for unbiased Z visibility so world-space translation does not reject valid history.
-                reuseP[reuseCount] = (crossFrame && k == 0) ? p : pp;
-                reuseN[reuseCount] = (crossFrame && k == 0) ? n : pn;
-                reuseM[reuseCount] = mc;
-                reuseCount++;
-            }
             uint ei = asuint(restir[ro]);
             mTotal += mc;
             if (ei == 0u)
@@ -956,23 +941,53 @@ RestirPick restirDI(uint pixel, uint recv, uint objMat, float3 p, float3 n, floa
         r.occ = occluded(p, wi, dist * (1.0 - 1.0e-3));
         if (!r.occ)
         {
-            // Unbiased MIS normalization: count only reused domains that can see the winning sample.
+            // Unbiased visibility-checked MIS normalization (Bitterli 2020 Alg. 6): count only
+            // reused domains that can see the winning sample. Guard grazing angles (`qcosi > 0.01`)
+            // and never let `zNorm` drop below `mInit` to prevent corner weight spikes.
             float zNorm = mInit;
-            for (uint j = 0; j < reuseCount; j++)
+            if (hasHistory)
             {
-                float3 qp = reuseP[j];
-                float3 qn = reuseN[j];
-                if (length(qp - p) < 1.0e-4)
+                bool crossFrame = (params[6] == 0u) && (params[99] != 0u);
+                int px = int(pixel % w);
+                int py = int(pixel / w);
+                uint spCount = crossFrame ? 0u : params[85];
+                int spRadius = int(params[84]);
+                Rng nrng;
+                nrng.state = pcg(pixel ^ pcg(params[6] * 0x9E3779B9u + 0x243F6A88u + params[43] * 0x68E31DA4u));
+                for (uint k = 0; k < 1 + spCount; k++)
                 {
-                    zNorm += reuseM[j];
-                    continue;
-                }
-                float3 qwi, qg;
-                float qdist, qcosi, qplsa;
-                if (restirLight(selE - 1, recv, selX, qp, qn, qwi, qdist, qcosi, qg, qplsa)
-                    && !occluded(qp, qwi, qdist * (1.0 - 1.0e-3)))
-                {
-                    zNorm += reuseM[j];
+                    int nx = px;
+                    int ny = py;
+                    if (k > 0)
+                    {
+                        int dx, dy;
+                        if (!sampleDiskOffset(spRadius, nrng, dx, dy))
+                            continue;
+                        nx += dx;
+                        ny += dy;
+                        if (nx < 0 || ny < 0 || nx >= int(w) || ny >= int(params[1]))
+                            continue;
+                    }
+                    uint ro = restirBase(uint(ny) * w + uint(nx), cur ^ 1u);
+                    if (!restirCompatible(ro, p, n, pHitT, surf.alpha, objMat, crossFrame && k == 0))
+                        continue;
+                    float mc = min(restir[ro + 5], cap);
+                    if (mc <= 0.0)
+                        continue;
+                    float3 qp = (crossFrame && k == 0) ? p : float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
+                    float3 qn = (crossFrame && k == 0) ? n : float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
+                    if (length(qp - p) < 1.0e-4)
+                    {
+                        zNorm += mc;
+                        continue;
+                    }
+                    float3 qwi, qg;
+                    float qdist, qcosi, qplsa;
+                    if (restirLight(selE - 1, recv, selX, qp, qn, qwi, qdist, qcosi, qg, qplsa)
+                        && !occluded(qp, qwi, qdist * (1.0 - 1.0e-3)))
+                    {
+                        zNorm += mc;
+                    }
                 }
             }
             float wOut = wsum / max(zNorm * selPhat, 1.0e-30);
@@ -1027,7 +1042,8 @@ void restirGIPrepare(uint pixel, uint objMat, float3 p, float3 n, float pHitT, S
         bool crossFrame = (params[6] == 0u) && (params[99] != 0u);
         int px = int(pixel % w);
         int py = int(pixel / w);
-        uint spCount = params[85];
+        // Temporal-only on cross-frame sample 0 (see `restirDI`).
+        uint spCount = crossFrame ? 0u : params[85];
         int spRadius = int(params[84]);
         // Deterministic neighbour RNG so `giFinish` replays the exact same spatial neighbours for unbiased Z.
         Rng nrng;
@@ -1047,16 +1063,18 @@ void restirGIPrepare(uint pixel, uint objMat, float3 p, float3 n, float pHitT, S
                     continue;
             }
             uint ro = restirBase(uint(ny) * w + uint(nx), cur ^ 1u);
-            if (asuint(restir[ro + 27]) == 0u)
-                continue;
             if (!restirCompatible(ro, p, n, pHitT, surf.alpha, objMat, crossFrame && k == 0))
+                continue;
+            float mq = min(restir[ro + 26], cap);
+            if (mq <= 0.0)
+                continue;
+            mTotal += mq;
+            if (asuint(restir[ro + 27]) == 0u)
                 continue;
             float3 pq = float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
             float3 x2 = float3(restir[ro + 16], restir[ro + 17], restir[ro + 18]);
             float3 n2 = float3(restir[ro + 19], restir[ro + 20], restir[ro + 21]);
             float3 l2 = float3(restir[ro + 22], restir[ro + 23], restir[ro + 24]);
-            float mq = min(restir[ro + 26], cap);
-            mTotal += mq;
             float3 toX = x2 - p;
             float dR = length(toX);
             float3 wi = toX / max(dR, 1.0e-6);
@@ -1736,73 +1754,10 @@ float3 giFinish(float3 pathTotal, uint pixel)
     else
         result += giTotal;
 
-    // Unbiased visibility-checked MIS normalization for the winning GI sample: replay the exact
-    // same neighbour offsets as `restirGIPrepare` and count only domains that can reconnect to `xSel`.
-    float zNorm = 1.0;
-    bool hasHistory = (params[6] > 0u) || (params[99] != 0u);
-    if (pSel > 0.0 && hasHistory)
-    {
-        uint w = params[0];
-        uint cur = params[6] & 1u;
-        float cap = float(max(params[38], 1u));
-        bool crossFrame = (params[6] == 0u) && (params[99] != 0u);
-        float alpha = restir[co + 6];
-        uint objMat = asuint(restir[co + 7]);
-        float3 p = float3(restir[co + 8], restir[co + 9], restir[co + 10]);
-        float3 n = float3(restir[co + 11], restir[co + 12], restir[co + 13]);
-        float pHitT = restir[co + 15];
-        float3 toXp = xSel - p;
-        float dR = length(toXp);
-        float3 wiP = toXp / max(dR, 1.0e-6);
-        float cosR = abs(dot(nSel, wiP));
-        int px = int(pixel % w);
-        int py = int(pixel / w);
-        uint spCount = params[85];
-        int spRadius = int(params[84]);
-        Rng nrng;
-        nrng.state = pcg(pixel ^ pcg(params[6] * 0x9E3779B9u + 0x517CC1B7u + params[43] * 0x68E31DA4u));
-        for (uint k = 0; k < 1 + spCount; k++)
-        {
-            int nx = px;
-            int ny = py;
-            if (k > 0)
-            {
-                int dx, dy;
-                if (!sampleDiskOffset(spRadius, nrng, dx, dy))
-                    continue;
-                nx += dx;
-                ny += dy;
-                if (nx < 0 || ny < 0 || nx >= int(w) || ny >= int(params[1]))
-                    continue;
-            }
-            uint ro = restirBase(uint(ny) * w + uint(nx), cur ^ 1u);
-            if (asuint(restir[ro + 27]) == 0u)
-                continue;
-            if (!restirCompatible(ro, p, n, pHitT, alpha, objMat, crossFrame && k == 0))
-                continue;
-            float mq = min(restir[ro + 26], cap);
-            float3 pq = (crossFrame && k == 0) ? p : float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
-            float3 nq = (crossFrame && k == 0) ? n : float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
-            if (length(pq - p) < 1.0e-4)
-            {
-                zNorm += mq;
-                continue;
-            }
-            float3 toXq = xSel - pq;
-            float dQ = length(toXq);
-            float3 wiQ = toXq / max(dQ, 1.0e-6);
-            float cosTq = dot(nq, wiQ);
-            float cosQ = abs(dot(nSel, wiQ));
-            if (cosTq <= 0.0 || dR < 1.0e-3 || dQ < 1.0e-3 || cosR < 0.05 || cosQ < 0.05)
-                continue;
-            float jac = (cosR / cosQ) * (dQ * dQ) / (dR * dR);
-            if (jac > RESTIR_MAX_JACOBIAN || jac < 1.0 / RESTIR_MAX_JACOBIAN)
-                continue;
-            if (!occluded(pq, wiQ, dQ * (1.0 - 1.0e-3)))
-                zNorm += mq;
-        }
-    }
-    float W = pSel > 0.0 ? wsum / (zNorm * pSel) : 0.0;
+    // Use bounded `m` normalization for GI (no extra shadow rays in `giFinish`). Excluding
+    // neighbours by Jacobian/cosine in a `zNorm` loop drops domains that already contributed to
+    // `wsum`, causing runaway `W` amplification at wall/ceiling corners and blotches after OIDN.
+    float W = pSel > 0.0 ? wsum / (m * pSel) : 0.0;
     if (!isfinite(W) || W < 0.0 || any(isnan(lSel)) || any(isinf(lSel)))
     {
         W = 0.0;

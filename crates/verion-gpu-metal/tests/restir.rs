@@ -413,3 +413,69 @@ fn temporal_reprojection_carries_reservoirs_across_camera_motion() {
         "reprojected ReSTIR GI frame 1 should match reference: err={err}"
     );
 }
+
+#[test]
+fn temporal_reprojection_does_not_amplify_energy_across_moving_objects() {
+    let Some(ctx) = context() else { return };
+    let mut s = room_with(0.9, false);
+    // Add a moving diffuse block inside the room (instance index = last).
+    let block = s.add_mesh(cube(0.5));
+    let m = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.7, 0.35, 0.3],
+            roughness: 0.8,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let inst_id = s
+        .add_instance(Instance {
+            mesh: block,
+            material: m,
+            transform: IDENTITY,
+        })
+        .unwrap();
+
+    let mut r = Renderer::new(&ctx, &s).unwrap();
+    r.set_restir(Some(Restir {
+        gi: true,
+        history: 20,
+        ..Restir::default()
+    }));
+
+    // Run 6 consecutive frames at 4 spp while translating the block each frame.
+    let mut prev = r.new_accumulation(64, 64, false).unwrap();
+    r.accumulate(&mut prev, 4).unwrap();
+    for frame in 1..6u32 {
+        s.advance_frame(FrameTime::at(frame, frame as f32 / 24.0));
+        let mut xf = IDENTITY;
+        xf[0][3] = 0.08 * frame as f32;
+        s.set_instance(
+            inst_id,
+            Instance {
+                mesh: block,
+                material: m,
+                transform: xf,
+            },
+        )
+        .unwrap();
+        let changes = s.take_changes();
+        r.update(&s, &changes).unwrap();
+
+        let mut cur = r.new_accumulation(64, 64, false).unwrap();
+        r.reproject_restir(&prev, &mut cur).unwrap();
+        r.accumulate(&mut cur, 4).unwrap();
+        prev = cur;
+    }
+
+    let img = prev.mean();
+    r.set_restir(None);
+    let reference = render(&r, 1024);
+    let m_img = mean(&img);
+    let m_ref = mean(&reference);
+    let err = (m_img - m_ref).abs() / m_ref;
+    assert!(
+        err < 0.15,
+        "ReSTIR GI across moving geometry must not amplify energy: mean={m_img}, ref={m_ref}, err={err}"
+    );
+}

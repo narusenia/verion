@@ -20,7 +20,7 @@ shaders/include/ggx_albedo.slang 3601325883 275
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 2482029987 6915
-shaders/include/pt_core.slang 2824412976 81688
+shaders/include/pt_core.slang 533459753 80517
 shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/tex_heap.slang 752002438 356
 shaders/include/wf_state.slang 2095008147 4130
