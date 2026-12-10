@@ -201,6 +201,18 @@ struct Args {
     /// Write timing metrics as JSON
     #[arg(long)]
     metrics: Option<PathBuf>,
+    /// Render an animation frame range `START..END` (exclusive) or `START..=END` (inclusive)
+    #[arg(long, value_name = "RANGE")]
+    frames: Option<String>,
+    /// Frame rate in frames per second for `--frames` (default: 24)
+    #[arg(long, default_value_t = 24.0)]
+    fps: f32,
+    /// Animation time in seconds for a single-frame render
+    #[arg(long)]
+    time: Option<f32>,
+    /// Shutter fraction of one frame interval `[0, 1]` (recorded in `FrameTime`, default: 0)
+    #[arg(long, default_value_t = 0.0)]
+    shutter: f32,
 }
 
 impl Args {
@@ -275,6 +287,60 @@ fn run(args: &Args) -> Result<(), String> {
     }
 }
 
+fn parse_frame_range(spec: &str) -> Result<std::ops::Range<u32>, String> {
+    if let Some((a, b)) = spec.split_once("..=") {
+        let start: u32 = a
+            .parse()
+            .map_err(|_| format!("invalid --frames start `{a}`"))?;
+        let end: u32 = b
+            .parse()
+            .map_err(|_| format!("invalid --frames end `{b}`"))?;
+        if end < start {
+            return Err(format!("--frames range `{spec}` is empty"));
+        }
+        return Ok(start..end.saturating_add(1));
+    }
+    if let Some((a, b)) = spec.split_once("..") {
+        let start: u32 = a
+            .parse()
+            .map_err(|_| format!("invalid --frames start `{a}`"))?;
+        let end: u32 = b
+            .parse()
+            .map_err(|_| format!("invalid --frames end `{b}`"))?;
+        if end <= start {
+            return Err(format!("--frames range `{spec}` is empty"));
+        }
+        return Ok(start..end);
+    }
+    Err(format!(
+        "invalid --frames `{spec}` (expected START..END or START..=END)"
+    ))
+}
+
+fn frame_output_path(base: &std::path::Path, frame: u32) -> PathBuf {
+    let s = base.to_string_lossy();
+    let num = format!("{frame:04}");
+    if s.contains("{frame}") {
+        return PathBuf::from(s.replace("{frame}", &num));
+    }
+    if s.contains("%04d") {
+        return PathBuf::from(s.replace("%04d", &num));
+    }
+    let stem = base
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "frame".into());
+    let ext = base
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let name = format!("{stem}_{num}{ext}");
+    match base.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(name),
+        _ => PathBuf::from(name),
+    }
+}
+
 fn run_with<Backend: verion_gpu::RayTracingBackend>(
     args: &Args,
     backend: &str,
@@ -284,11 +350,18 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     use verion_render_io::{
         ExrAovs, ExrFrame, ExrLighting, GradeInfo, RenderInfo, load_gltf_in, load_hdri, write_exr,
     };
-    use verion_scene::{Camera, Light, OutputTransform};
+    use verion_scene::{Camera, FrameTime, Light, OutputTransform};
 
     if args.width == 0 || args.height == 0 || args.spp == 0 {
         return Err("width, height and spp must be at least 1".into());
     }
+    if !(args.fps.is_finite() && args.fps > 0.0) {
+        return Err("--fps must be positive".into());
+    }
+    if !(args.shutter.is_finite() && (0.0..=1.0).contains(&args.shutter)) {
+        return Err("--shutter must be in [0, 1]".into());
+    }
+    let frame_range = args.frames.as_deref().map(parse_frame_range).transpose()?;
     let grade = args.color_grade()?;
     let interactive = args.mode == Mode::Interactive;
     if args.nrc && args.mode.physical() {
@@ -319,15 +392,36 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
         eprintln!("warning: {w}");
     }
     let mut scene = import.scene;
-    if *scene.camera() == Camera::default() {
-        scene.frame_camera();
-    }
+    let animation = import.animation;
+    let has_camera = *scene.camera() != Camera::default();
     if let Some(path) = &args.hdri {
         let image = load_hdri(path, scene.working_space())
             .map_err(|e| format!("hdri {}: {e}", path.display()))?;
         let image = scene.add_image(image);
         scene.add_light(Light::EnvironmentMap { image, scale: 1.0 });
     }
+
+    let shutter_half = 0.5 * args.shutter / args.fps;
+    let frame_list: Vec<(u32, f32, PathBuf)> = match &frame_range {
+        Some(r) => r
+            .clone()
+            .map(|f| (f, f as f32 / args.fps, frame_output_path(&args.output, f)))
+            .collect(),
+        None => vec![(0, args.time.unwrap_or(0.0), args.output.clone())],
+    };
+    let sequence = frame_range.is_some();
+
+    if let Some(anim) = &animation {
+        let (f0, t0, _) = &frame_list[0];
+        scene.set_frame_time(FrameTime::at(*f0, *t0).with_shutter(-shutter_half, shutter_half));
+        anim.apply(&mut scene, *t0);
+    } else if let Some((f0, t0, _)) = frame_list.first() {
+        scene.set_frame_time(FrameTime::at(*f0, *t0).with_shutter(-shutter_half, shutter_half));
+    }
+    if !has_camera && *scene.camera() == Camera::default() {
+        scene.frame_camera();
+    }
+    let _ = scene.take_changes();
     let load_s = t.elapsed().as_secs_f64();
 
     let t = Instant::now();
@@ -339,7 +433,6 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
         IntegratorArg::Wavefront => Integrator::Wavefront,
     });
     renderer.set_stage_timing(args.stage_timing);
-    renderer.set_seed(args.seed);
     renderer.set_restir(restir.then_some(Restir {
         di: true,
         gi: restir_gi,
@@ -363,161 +456,198 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     let build_s = t.elapsed().as_secs_f64();
 
     let (w, h) = (args.width, args.height);
-    let t = Instant::now();
     let lighting_on = args.lighting_aovs || args.mode == Mode::Stylized;
-    let mut acc = renderer
-        .new_accumulation(w, h, lighting_on)
-        .map_err(|e| format!("render: {e:?}"))?;
-    // Hidden automatically when stderr is not a terminal.
-    let bar = ProgressBar::new(args.spp as u64)
-        .with_style(ProgressStyle::with_template("{bar:40} {pos}/{len} spp ({eta})").unwrap());
-    while acc.samples() < args.spp {
-        let n = CHUNK_SPP.min(args.spp - acc.samples());
-        renderer
-            .accumulate(&mut acc, n)
-            .map_err(|e| format!("render: {e:?}"))?;
-        bar.set_position(acc.samples() as u64);
-        if acc.active_pixels() == 0 {
-            break; // adaptive sampling: every pixel converged
-        }
-    }
-    bar.finish_and_clear();
-    let gpu_s = acc.gpu_seconds();
-    let wavefront_bytes = acc.wavefront_bytes();
-    let restir_bytes = acc.restir_bytes();
-    let train_s = acc.train_seconds();
-    let nrc_bytes = acc.nrc_bytes();
-    peak = peak.max(Backend::memory(&ctx).allocated);
-    let stages = acc.stage_seconds().map_or(String::new(), |[e, s]| {
-        format!("\"extend_s\":{e},\"shade_s\":{s},")
-    });
-    let sample_count = acc.sample_counts();
-    let mean_spp = sample_count.as_ref().map_or(acc.samples() as f64, |n| {
-        n.iter().map(|&n| n as f64).sum::<f64>() / n.len() as f64
-    });
     let gpu_stylize = args.mode == Mode::Stylized && !args.denoise;
-    let mut beauty = if gpu_stylize { Vec::new() } else { acc.mean() };
-    let mut lighting = if args.lighting_aovs || (args.mode == Mode::Stylized && !gpu_stylize) {
-        acc.lighting()
+    let mut denoiser = if args.denoise && !gpu_stylize {
+        Some(
+            verion_denoise::Denoiser::load_on(match args.denoise_device {
+                DenoiseDevice::Cpu => verion_denoise::Device::Cpu,
+                DenoiseDevice::Cuda => verion_denoise::Device::Cuda,
+                DenoiseDevice::Hip => verion_denoise::Device::Hip,
+                DenoiseDevice::Metal => verion_denoise::Device::Metal,
+            })
+            .map_err(|e| e.to_string())?,
+        )
     } else {
         None
     };
-    let render_s = t.elapsed().as_secs_f64();
+    if args.mode == Mode::Stylized && scene.materials().iter().all(|m| m.stylization.is_empty()) {
+        eprintln!("warning: no material has stylization layers; the output equals Reference");
+    }
 
-    let t = Instant::now();
-    let (normals, aov) = renderer
-        .ensure_gbuffer(&mut acc)
-        .map_err(|e| format!("gbuffer: {e:?}"))?;
-    let aov_s = t.elapsed().as_secs_f64();
-    let memory = Backend::memory(&ctx);
-    peak = peak.max(memory.allocated);
+    let mut total_render_s = 0.0;
+    let mut total_gpu_s = 0.0;
+    let mut total_aov_s = 0.0;
+    let mut total_denoise_s = 0.0;
+    let mut total_stylize_s = 0.0;
+    let mut total_write_s = 0.0;
+    let mut total_train_s = 0.0;
+    let mut last_mean_spp = 0.0;
+    let mut last_nrc_bytes = 0usize;
+    let mut last_wavefront_bytes = 0usize;
+    let mut last_restir_bytes = 0usize;
+    let mut last_stages = String::new();
 
-    let (denoise_s, stylize_s) = if gpu_stylize {
-        if scene.materials().iter().all(|m| m.stylization.is_empty()) {
-            eprintln!("warning: no material has stylization layers; the output equals Reference");
+    for (idx, (frame_idx, time_s, out_path)) in frame_list.iter().enumerate() {
+        if idx > 0 {
+            scene.advance_frame(
+                FrameTime::at(*frame_idx, *time_s).with_shutter(-shutter_half, shutter_half),
+            );
+            if let Some(anim) = &animation {
+                anim.apply(&mut scene, *time_s);
+            }
+            let changes = scene.take_changes();
+            if !changes.is_empty() {
+                renderer
+                    .update(&scene, &changes)
+                    .map_err(|e| format!("update frame {frame_idx}: {e:?}"))?;
+            }
         }
+        renderer.set_seed(if sequence {
+            args.seed.wrapping_add(*frame_idx)
+        } else {
+            args.seed
+        });
+
         let t = Instant::now();
-        let post_grade = verion_gpu::PostGrade {
-            exposure: grade.exposure,
-            saturation: grade.saturation,
-            white_balance: grade.white_balance,
-        };
-        beauty = renderer
-            .render_stylized(&mut acc, &scene, &post_grade)
-            .map_err(|e| format!("stylize: {e:?}"))?;
-        (0.0, t.elapsed().as_secs_f64())
-    } else {
-        let mut denoiser = if args.denoise {
-            Some(
-                verion_denoise::Denoiser::load_on(match args.denoise_device {
-                    DenoiseDevice::Cpu => verion_denoise::Device::Cpu,
-                    DenoiseDevice::Cuda => verion_denoise::Device::Cuda,
-                    DenoiseDevice::Hip => verion_denoise::Device::Hip,
-                    DenoiseDevice::Metal => verion_denoise::Device::Metal,
-                })
-                .map_err(|e| e.to_string())?,
-            )
+        let mut acc = renderer
+            .new_accumulation(w, h, lighting_on)
+            .map_err(|e| format!("render: {e:?}"))?;
+        let bar = ProgressBar::new(args.spp as u64)
+            .with_style(ProgressStyle::with_template("{bar:40} {pos}/{len} spp ({eta})").unwrap());
+        while acc.samples() < args.spp {
+            let n = CHUNK_SPP.min(args.spp - acc.samples());
+            renderer
+                .accumulate(&mut acc, n)
+                .map_err(|e| format!("render: {e:?}"))?;
+            bar.set_position(acc.samples() as u64);
+            if acc.active_pixels() == 0 {
+                break;
+            }
+        }
+        bar.finish_and_clear();
+        total_gpu_s += acc.gpu_seconds();
+        last_wavefront_bytes = acc.wavefront_bytes();
+        last_restir_bytes = acc.restir_bytes();
+        total_train_s += acc.train_seconds();
+        last_nrc_bytes = acc.nrc_bytes();
+        peak = peak.max(Backend::memory(&ctx).allocated);
+        last_stages = acc.stage_seconds().map_or(String::new(), |[e, s]| {
+            format!("\"extend_s\":{e},\"shade_s\":{s},")
+        });
+        let sample_count = acc.sample_counts();
+        last_mean_spp = sample_count.as_ref().map_or(acc.samples() as f64, |n| {
+            n.iter().map(|&n| n as f64).sum::<f64>() / n.len() as f64
+        });
+        let mut beauty = if gpu_stylize { Vec::new() } else { acc.mean() };
+        let mut lighting = if args.lighting_aovs || (args.mode == Mode::Stylized && !gpu_stylize) {
+            acc.lighting()
         } else {
             None
         };
-        if args.mode == Mode::Stylized && scene.materials().iter().all(|m| m.stylization.is_empty())
-        {
-            eprintln!("warning: no material has stylization layers; the output equals Reference");
-        }
-        let times = verion_render::finish(
-            verion_render::PostInput {
-                scene: &scene,
-                mode: args.mode.core(),
-                width: w as usize,
-                height: h as usize,
-                normals: &normals,
-                aov: &aov,
-                grade: &grade,
-                denoise: denoiser.as_mut().map(|d| {
-                    let stage = match args.denoise_stage {
-                        DenoiseStage::Input => verion_render::DenoiseStage::Input,
-                        DenoiseStage::Output => verion_render::DenoiseStage::Output,
-                    };
-                    (d, stage)
-                }),
-            },
-            &mut beauty,
-            lighting.as_mut(),
-        )?;
-        (times.denoise_s, times.stylize_s)
-    };
+        total_render_s += t.elapsed().as_secs_f64();
 
-    let space = scene.working_space();
-    let frame = ExrFrame {
-        width: w,
-        height: h,
-        working_space: space,
-        beauty: &beauty,
-        normal: Some(&normals),
-        aovs: ExrAovs {
-            albedo: Some(&aov.albedo),
-            depth: Some(&aov.depth),
-            object_id: Some(&aov.object_id),
-            material_id: Some(&aov.material_id),
-            sample_count: sample_count.as_deref(),
-            lighting: lighting.as_ref().map(|l| ExrLighting {
-                direct_diffuse: &l.direct_diffuse,
-                indirect_diffuse: &l.indirect_diffuse,
-                specular: &l.specular,
-                transmission: &l.transmission,
-                emission: &l.emission,
-                visibility: &l.visibility,
-            }),
-        },
-        info: RenderInfo {
-            physical: args.mode.physical(),
-            samples: args.spp,
-            stylization_revision: scene.revisions().stylization,
-            grade: (!grade.is_identity()).then_some(GradeInfo {
+        let t = Instant::now();
+        let (normals, aov) = renderer
+            .ensure_gbuffer(&mut acc)
+            .map_err(|e| format!("gbuffer: {e:?}"))?;
+        total_aov_s += t.elapsed().as_secs_f64();
+        peak = peak.max(Backend::memory(&ctx).allocated);
+
+        if gpu_stylize {
+            let t = Instant::now();
+            let post_grade = verion_gpu::PostGrade {
                 exposure: grade.exposure,
                 saturation: grade.saturation,
                 white_balance: grade.white_balance,
-            }),
-            denoiser: args.denoise.then_some("oidn"),
-            adaptive_threshold: args.adaptive,
-            restir: restir.then_some(if restir_gi { "di+gi" } else { "di" }),
-            nrc: args.nrc,
-        },
-    };
-    let t = Instant::now();
-    write_exr(
-        &args.output,
-        &frame,
-        &OutputTransform::linear(args.output_space.map_or(space, Space::color)),
-    )
-    .map_err(|e| format!("write {}: {e}", args.output.display()))?;
-    let write_s = t.elapsed().as_secs_f64();
+            };
+            beauty = renderer
+                .render_stylized(&mut acc, &scene, &post_grade)
+                .map_err(|e| format!("stylize: {e:?}"))?;
+            total_stylize_s += t.elapsed().as_secs_f64();
+        } else {
+            let times = verion_render::finish(
+                verion_render::PostInput {
+                    scene: &scene,
+                    mode: args.mode.core(),
+                    width: w as usize,
+                    height: h as usize,
+                    normals: &normals,
+                    aov: &aov,
+                    grade: &grade,
+                    denoise: denoiser.as_mut().map(|d| {
+                        let stage = match args.denoise_stage {
+                            DenoiseStage::Input => verion_render::DenoiseStage::Input,
+                            DenoiseStage::Output => verion_render::DenoiseStage::Output,
+                        };
+                        (d, stage)
+                    }),
+                },
+                &mut beauty,
+                lighting.as_mut(),
+            )?;
+            total_denoise_s += times.denoise_s;
+            total_stylize_s += times.stylize_s;
+        }
 
+        let space = scene.working_space();
+        let frame = ExrFrame {
+            width: w,
+            height: h,
+            working_space: space,
+            beauty: &beauty,
+            normal: Some(&normals),
+            aovs: ExrAovs {
+                albedo: Some(&aov.albedo),
+                depth: Some(&aov.depth),
+                object_id: Some(&aov.object_id),
+                material_id: Some(&aov.material_id),
+                sample_count: sample_count.as_deref(),
+                lighting: lighting.as_ref().map(|l| ExrLighting {
+                    direct_diffuse: &l.direct_diffuse,
+                    indirect_diffuse: &l.indirect_diffuse,
+                    specular: &l.specular,
+                    transmission: &l.transmission,
+                    emission: &l.emission,
+                    visibility: &l.visibility,
+                }),
+            },
+            info: RenderInfo {
+                physical: args.mode.physical(),
+                samples: args.spp,
+                stylization_revision: scene.revisions().stylization,
+                grade: (!grade.is_identity()).then_some(GradeInfo {
+                    exposure: grade.exposure,
+                    saturation: grade.saturation,
+                    white_balance: grade.white_balance,
+                }),
+                denoiser: args.denoise.then_some("oidn"),
+                adaptive_threshold: args.adaptive,
+                restir: restir.then_some(if restir_gi { "di+gi" } else { "di" }),
+                nrc: args.nrc,
+            },
+        };
+        let t = Instant::now();
+        write_exr(
+            out_path,
+            &frame,
+            &OutputTransform::linear(args.output_space.map_or(space, Space::color)),
+        )
+        .map_err(|e| format!("write {}: {e}", out_path.display()))?;
+        total_write_s += t.elapsed().as_secs_f64();
+    }
+
+    let memory = Backend::memory(&ctx);
     if let Some(path) = &args.metrics {
+        let frames_field = if sequence {
+            format!("\"frames\":{},", frame_list.len())
+        } else {
+            String::new()
+        };
         let json = format!(
-            "{{\"backend\":{},\"scene\":{},\"output\":{},\"width\":{w},\"height\":{h},\"spp\":{},\"mode\":{},\"integrator\":\"{:?}\",\"adaptive\":{},\"restir\":{},\"nrc\":{},\"mean_spp\":{mean_spp},\"train_s\":{train_s},\"nrc_bytes\":{nrc_bytes},\"wavefront_bytes\":{wavefront_bytes},\"restir_bytes\":{restir_bytes},\"gpu_budget_bytes\":{},\"gpu_peak_bytes\":{peak},\"upload_bytes\":{},\
-\"load_s\":{load_s},\"build_s\":{build_s},\"render_s\":{render_s},\"gpu_s\":{gpu_s},{stages}\"aov_s\":{aov_s},\"denoise_s\":{denoise_s},\"stylize_s\":{stylize_s},\
-\"write_s\":{write_s},\"total_s\":{}}}\n",
+            "{{\"backend\":{},\"scene\":{},\"output\":{},{frames_field}\"width\":{w},\"height\":{h},\"spp\":{},\"mode\":{},\"integrator\":\"{:?}\",\"adaptive\":{},\"restir\":{},\"nrc\":{},\"mean_spp\":{last_mean_spp},\"train_s\":{total_train_s},\"nrc_bytes\":{last_nrc_bytes},\"wavefront_bytes\":{last_wavefront_bytes},\"restir_bytes\":{last_restir_bytes},\"gpu_budget_bytes\":{},\"gpu_peak_bytes\":{peak},\"upload_bytes\":{},\
+\"load_s\":{load_s},\"build_s\":{build_s},\"render_s\":{total_render_s},\"gpu_s\":{total_gpu_s},{last_stages}\"aov_s\":{total_aov_s},\"denoise_s\":{total_denoise_s},\"stylize_s\":{total_stylize_s},\
+\"write_s\":{total_write_s},\"total_s\":{}}}\n",
             json_str(backend),
             json_str(&args.scene.display().to_string()),
             json_str(&args.output.display().to_string()),
@@ -606,5 +736,25 @@ mod tests {
     #[test]
     fn escapes_json() {
         assert_eq!(json_str("a\"b\\c\n"), "\"a\\\"b\\\\c\\u000a\"");
+    }
+
+    #[test]
+    fn parses_frame_ranges_and_formats_paths() {
+        assert_eq!(parse_frame_range("0..8").unwrap(), 0..8);
+        assert_eq!(parse_frame_range("1..=4").unwrap(), 1..5);
+        assert!(parse_frame_range("4..4").is_err());
+        assert!(parse_frame_range("5..2").is_err());
+        assert_eq!(
+            frame_output_path(std::path::Path::new("out/shot_%04d.exr"), 7),
+            PathBuf::from("out/shot_0007.exr")
+        );
+        assert_eq!(
+            frame_output_path(std::path::Path::new("out/shot_{frame}.exr"), 12),
+            PathBuf::from("out/shot_0012.exr")
+        );
+        assert_eq!(
+            frame_output_path(std::path::Path::new("out/shot.exr"), 3),
+            PathBuf::from("out/shot_0003.exr")
+        );
     }
 }

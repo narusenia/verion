@@ -2,11 +2,14 @@
 
 use std::{collections::HashMap, fmt, path::Path};
 
-use crate::stylization_ext;
+use crate::{
+    gltf_anim::{InstanceBinding, MorphMesh, MorphTarget, SceneAnimation, extract_animation},
+    stylization_ext,
+};
 use gltf::{Document, camera::Projection, khr_lights_punctual::Kind, mesh::Mode};
 use verion_scene::{
-    BaseBsdf, Camera, ColorSpace, IDENTITY, Image, ImageId, Instance, Light, Material, MaterialId,
-    Mesh, MeshError, MeshId, Scene, SceneError, Transform,
+    BaseBsdf, Camera, ColorSpace, IDENTITY, Image, ImageId, Instance, Light, LightId, Material,
+    MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform,
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
@@ -23,6 +26,7 @@ const SUPPORTED: [&str; 8] = [
 
 pub struct Import {
     pub scene: Scene,
+    pub animation: Option<SceneAnimation>,
     pub warnings: Vec<String>,
 }
 
@@ -132,7 +136,13 @@ struct Importer<'a> {
     meshes: HashMap<(usize, usize), (MeshId, MaterialId)>,
     materials: HashMap<Option<usize>, MaterialId>,
     camera_set: bool,
+    camera_node: Option<usize>,
     space: ColorSpace,
+    node_order: Vec<usize>,
+    node_parents: Vec<Option<usize>>,
+    instance_bindings: Vec<InstanceBinding>,
+    light_bindings: Vec<(usize, LightId)>,
+    morph_meshes: Vec<MorphMesh>,
 }
 
 fn convert(
@@ -141,6 +151,7 @@ fn convert(
     images: &[gltf::image::Data],
     space: ColorSpace,
 ) -> Result<Import, Error> {
+    let node_count = doc.nodes().len();
     let mut imp = Importer {
         buffers,
         images,
@@ -156,7 +167,13 @@ fn convert(
         meshes: HashMap::new(),
         materials: HashMap::new(),
         camera_set: false,
+        camera_node: None,
         space,
+        node_order: Vec::with_capacity(node_count),
+        node_parents: vec![None; node_count],
+        instance_bindings: Vec::new(),
+        light_bindings: Vec::new(),
+        morph_meshes: Vec::new(),
     };
     for ext in doc.extensions_used().filter(|e| !SUPPORTED.contains(e)) {
         imp.warnings
@@ -165,41 +182,70 @@ fn convert(
     match doc.default_scene().or_else(|| doc.scenes().next()) {
         Some(scene) => {
             for node in scene.nodes() {
-                imp.node(&node, &MAT4_IDENTITY)?;
+                imp.node(&node, None, &MAT4_IDENTITY)?;
             }
         }
         None => imp.warnings.push("file contains no scene".into()),
     }
+    let animation = extract_animation(
+        doc,
+        buffers,
+        imp.node_order,
+        &imp.node_parents,
+        imp.instance_bindings,
+        imp.camera_node,
+        imp.light_bindings,
+        imp.morph_meshes,
+    );
     Ok(Import {
         scene: imp.scene,
+        animation,
         warnings: imp.warnings,
     })
 }
 
 impl Importer<'_> {
-    fn node(&mut self, node: &gltf::Node, parent: &Mat4) -> Result<(), Error> {
+    fn node(
+        &mut self,
+        node: &gltf::Node,
+        parent_idx: Option<usize>,
+        parent: &Mat4,
+    ) -> Result<(), Error> {
+        let idx = node.index();
+        if idx < self.node_parents.len() {
+            self.node_parents[idx] = parent_idx;
+        }
+        self.node_order.push(idx);
+
         let world = mul(parent, &node.transform().matrix());
         let transform = to_transform(&world);
 
         if let Some(mesh) = node.mesh() {
             for prim in mesh.primitives() {
-                if let Some((mesh, material)) = self.primitive(node.index(), &mesh, &prim)? {
-                    self.scene.add_instance(Instance {
-                        mesh,
-                        material,
+                if let Some((mesh_id, material_id)) = self.primitive(idx, &mesh, &prim)? {
+                    let instance_id = self.scene.add_instance(Instance {
+                        mesh: mesh_id,
+                        material: material_id,
                         transform,
                     })?;
+                    self.instance_bindings.push(InstanceBinding {
+                        node: idx,
+                        instance_id,
+                        mesh_id,
+                        material_id,
+                    });
                 }
             }
         }
         if let Some(camera) = node.camera() {
-            self.camera(node.index(), &camera, transform);
+            self.camera(idx, &camera, transform);
         }
         if let Some(light) = node.light() {
-            self.light(&light, &world);
+            let light_id = self.light(&light, &world);
+            self.light_bindings.push((idx, light_id));
         }
         for child in node.children() {
-            self.node(&child, &world)?;
+            self.node(&child, Some(idx), &world)?;
         }
         Ok(())
     }
@@ -210,8 +256,9 @@ impl Importer<'_> {
         mesh: &gltf::Mesh,
         prim: &gltf::Primitive,
     ) -> Result<Option<(MeshId, MaterialId)>, Error> {
+        let has_morphs = prim.morph_targets().len() > 0;
         let key = (mesh.index(), prim.index());
-        if let Some(&ids) = self.meshes.get(&key) {
+        if !has_morphs && let Some(&ids) = self.meshes.get(&key) {
             return Ok(Some(ids));
         }
         if prim.mode() != Mode::Triangles {
@@ -229,17 +276,48 @@ impl Importer<'_> {
             ));
             return Ok(None);
         };
-        let normals = reader.read_normals().map(Iterator::collect);
-        let uvs = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
-        let indices = match reader.read_indices() {
+        let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(Iterator::collect);
+        let uvs: Option<Vec<[f32; 2]>> = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
+        let indices: Vec<u32> = match reader.read_indices() {
             Some(i) => i.into_u32().collect(),
             None => (0..positions.len() as u32).collect(),
         };
-        let ir = Mesh::new(positions, normals, uvs, indices)
-            .map_err(|source| Error::Mesh { node, source })?;
+        let targets: Vec<MorphTarget> = if has_morphs {
+            reader
+                .read_morph_targets()
+                .map(|(dp, dn, _dt)| {
+                    let pos_delta = dp
+                        .map(Iterator::collect)
+                        .unwrap_or_else(|| vec![[0.0; 3]; positions.len()]);
+                    let norm_delta = dn.map(Iterator::collect);
+                    (pos_delta, norm_delta)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ir = Mesh::new(
+            positions.clone(),
+            normals.clone(),
+            uvs.clone(),
+            indices.clone(),
+        )
+        .map_err(|source| Error::Mesh { node, source })?;
         let mesh_id = self.scene.add_mesh(ir);
         let material_id = self.material(&prim.material())?;
-        self.meshes.insert(key, (mesh_id, material_id));
+        if has_morphs {
+            self.morph_meshes.push(MorphMesh {
+                node,
+                mesh_id,
+                base_positions: positions,
+                base_normals: normals,
+                uvs,
+                indices,
+                targets,
+            });
+        } else {
+            self.meshes.insert(key, (mesh_id, material_id));
+        }
         Ok(Some((mesh_id, material_id)))
     }
 
@@ -504,6 +582,7 @@ impl Importer<'_> {
             return;
         }
         self.camera_set = true;
+        self.camera_node = Some(node);
         self.scene.set_camera(Camera {
             transform,
             vertical_fov: p.yfov(),
@@ -511,7 +590,7 @@ impl Importer<'_> {
         });
     }
 
-    fn light(&mut self, light: &gltf::khr_lights_punctual::Light, world: &Mat4) {
+    fn light(&mut self, light: &gltf::khr_lights_punctual::Light, world: &Mat4) -> LightId {
         let (color, intensity) = (
             ColorSpace::LinearRec709.convert(self.space, light.color()),
             light.intensity(),
@@ -540,7 +619,7 @@ impl Importer<'_> {
                 outer_cone: outer_cone_angle,
             },
         };
-        self.scene.add_light(ir);
+        self.scene.add_light(ir)
     }
 }
 
@@ -699,7 +778,9 @@ mod tests {
             r#"{"type": "point", "color": [1, 1, 1], "intensity": 10}"#,
             r#"{"type": "spot", "color": [1, 1, 1], "intensity": 10, "spot": {"innerConeAngle": 0.1, "outerConeAngle": 0.5}}"#,
         );
-        let Import { scene, warnings } = load_gltf_slice(&glb(&json, &[])).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &[])).unwrap();
         assert_eq!(
             scene.lights(),
             [Light::Spot {
@@ -716,7 +797,9 @@ mod tests {
 
     #[test]
     fn imports_mesh_material_camera_and_light() {
-        let Import { scene, warnings } = load_gltf_slice(&glb(JSON, &[])).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(JSON, &[])).unwrap();
 
         assert_eq!(scene.meshes().len(), 1);
         assert_eq!(scene.meshes()[0].indices(), [0, 1, 2]);
@@ -766,7 +849,9 @@ mod tests {
                 r#""roughnessFactor": 0.25},
                 "extensions": {"KHR_materials_clearcoat": {"clearcoatFactor": 1.5, "clearcoatRoughnessFactor": 0.2, "clearcoatTexture": {"index": 0}}}"#,
             );
-        let Import { scene, warnings } = load_gltf_slice(&glb(&json, &[])).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &[])).unwrap();
         let base = &scene.materials()[0].base;
         assert_eq!((base.clearcoat, base.clearcoat_roughness), (1.0, 0.2)); // factor clamped to 1
         assert_eq!(
@@ -784,7 +869,9 @@ mod tests {
                 r#""roughnessFactor": 0.25},
                 "extensions": {"KHR_materials_sheen": {"sheenColorFactor": [1, 0.5, 2], "sheenRoughnessFactor": 0.3, "sheenRoughnessTexture": {"index": 0}}}"#,
             );
-        let Import { scene, warnings } = load_gltf_slice(&glb(&json, &[])).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &[])).unwrap();
         let base = &scene.materials()[0].base;
         assert_eq!(base.sheen_color, [1.0, 0.5, 1.0]); // components clamped to 1
         assert_eq!(base.sheen_roughness, 0.3);
@@ -853,7 +940,9 @@ mod tests {
                 r#""roughnessFactor": 0.25},
                 "extensions": {"KHR_materials_dispersion": {"dispersion": 0.36}}"#,
             );
-        let Import { scene, warnings } = load_gltf_slice(&glb(&json, &[])).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &[])).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(scene.materials()[0].base.dispersion, 0.36);
     }
@@ -863,7 +952,9 @@ mod tests {
         let json = with_stylization(
             r#"{"hybridSurface": {"diffuse": 1}, "toonRamp": {"thresholds": [0.5], "palette": [[0.2, 0.2, 0.2], [1, 1, 1]]}}"#,
         );
-        let Import { scene, warnings } = load_gltf_slice(&glb(&json, &[])).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &[])).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(scene.materials()[0].stylization.len(), 2);
         assert_eq!(scene.revisions().stylization, 1);
@@ -945,7 +1036,9 @@ mod tests {
     fn imports_a_matcap_texture_as_a_srgb_image() {
         let json =
             textured_matcap_json(r#"{"texture": {"index": 0}, "strength": 0.6, "albedo": 0.5}"#);
-        let Import { scene, warnings } = load_gltf_slice(&glb(&json, &PNG)).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &PNG)).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         let material = &scene.materials()[0];
         // The same image file read as sRGB colour is shared with the base color texture.
@@ -977,7 +1070,9 @@ mod tests {
 
     #[test]
     fn imports_textures_as_linear_images() {
-        let Import { scene, warnings } = load_gltf_slice(&glb(&textured_json(0), &PNG)).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&textured_json(0), &PNG)).unwrap();
         let base = &scene.materials()[0].base;
         let (color, mr) = (
             base.base_color_texture.unwrap(),
@@ -1044,7 +1139,9 @@ mod tests {
 
     #[test]
     fn texture_on_another_uv_set_is_ignored_with_a_warning() {
-        let Import { scene, warnings } = load_gltf_slice(&glb(&textured_json(1), &PNG)).unwrap();
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&textured_json(1), &PNG)).unwrap();
         assert_eq!(scene.materials()[0].base.base_color_texture, None);
         assert!(
             scene.materials()[0]
@@ -1056,5 +1153,100 @@ mod tests {
             warnings.iter().any(|w| w.contains("UV set 1")),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn imports_and_evaluates_gltf_animation_trs_and_morph_targets() {
+        let mut bin = Vec::new();
+        let base_off = 44usize;
+        let push_f32 = |buf: &mut Vec<u8>, vals: &[f32]| {
+            let off = base_off + buf.len();
+            for &v in vals {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            (off, buf.len() + base_off - off)
+        };
+        // 0: base positions (3 verts)
+        let (pos_off, pos_len) = push_f32(&mut bin, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        // 1: morph target 0 position delta (+0, +1, +0 on top vertex)
+        let (dp_off, dp_len) = push_f32(&mut bin, &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        // 2: timestamps [0.0, 1.0]
+        let (t_off, t_len) = push_f32(&mut bin, &[0.0, 1.0]);
+        // 3: translations [0,0,0] -> [2,0,0]
+        let (tr_off, tr_len) = push_f32(&mut bin, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        // 4: morph weights [0.0, 1.0]
+        let (w_off, w_len) = push_f32(&mut bin, &[0.0, 1.0]);
+        // 5: camera translation [0,0,5] -> [0,0,3]
+        let (ct_off, ct_len) = push_f32(&mut bin, &[0.0, 0.0, 5.0, 0.0, 0.0, 3.0]);
+
+        let json = format!(
+            r#"{{
+              "asset": {{ "version": "2.0" }},
+              "scene": 0,
+              "scenes": [{{ "nodes": [0, 1] }}],
+              "nodes": [
+                {{ "mesh": 0, "translation": [0, 0, 0] }},
+                {{ "camera": 0, "translation": [0, 0, 5] }}
+              ],
+              "cameras": [{{ "type": "perspective", "perspective": {{ "yfov": 0.8, "znear": 0.1 }} }}],
+              "meshes": [{{
+                "weights": [0.0],
+                "primitives": [{{
+                  "attributes": {{ "POSITION": 0 }},
+                  "targets": [{{ "POSITION": 1 }}]
+                }}]
+              }}],
+              "animations": [{{
+                "samplers": [
+                  {{ "input": 2, "output": 3, "interpolation": "LINEAR" }},
+                  {{ "input": 2, "output": 4, "interpolation": "LINEAR" }},
+                  {{ "input": 2, "output": 5, "interpolation": "LINEAR" }}
+                ],
+                "channels": [
+                  {{ "sampler": 0, "target": {{ "node": 0, "path": "translation" }} }},
+                  {{ "sampler": 1, "target": {{ "node": 0, "path": "weights" }} }},
+                  {{ "sampler": 2, "target": {{ "node": 1, "path": "translation" }} }}
+                ]
+              }}],
+              "buffers": [{{ "byteLength": {} }}],
+              "bufferViews": [
+                {{ "buffer": 0, "byteOffset": {pos_off}, "byteLength": {pos_len} }},
+                {{ "buffer": 0, "byteOffset": {dp_off}, "byteLength": {dp_len} }},
+                {{ "buffer": 0, "byteOffset": {t_off}, "byteLength": {t_len} }},
+                {{ "buffer": 0, "byteOffset": {tr_off}, "byteLength": {tr_len} }},
+                {{ "buffer": 0, "byteOffset": {w_off}, "byteLength": {w_len} }},
+                {{ "buffer": 0, "byteOffset": {ct_off}, "byteLength": {ct_len} }}
+              ],
+              "accessors": [
+                {{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0] }},
+                {{ "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [0,1,0] }},
+                {{ "bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1] }},
+                {{ "bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3" }},
+                {{ "bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR" }},
+                {{ "bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC3" }}
+              ]
+            }}"#,
+            base_off + bin.len()
+        );
+
+        let Import {
+            mut scene,
+            animation,
+            warnings,
+        } = load_gltf_slice(&glb(&json, &bin)).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let anim = animation.expect("animation clip present");
+        assert!((anim.duration() - 1.0).abs() < 1e-6);
+        let _ = scene.take_changes();
+
+        anim.apply(&mut scene, 0.5);
+        let changes = scene.take_changes();
+        assert!(changes.temporal_reprojectable());
+        assert!(changes.camera);
+        assert_eq!(changes.instances.len(), 1);
+        assert_eq!(changes.deformed.len(), 1);
+        assert!((scene.instances()[0].transform[0][3] - 1.0).abs() < 1e-5);
+        assert!((scene.meshes()[0].positions()[2][1] - 1.5).abs() < 1e-5);
+        assert!((scene.camera().transform[2][3] - 4.0).abs() < 1e-5);
     }
 }

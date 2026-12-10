@@ -1,11 +1,13 @@
 //! Scene input and image output. glTF types stay inside this crate (ADR-0003).
 
 mod exr_out;
+mod gltf_anim;
 mod gltf_import;
 mod hdri;
 mod stylization_ext;
 
 pub use exr_out::{ExrAovs, ExrError, ExrFrame, ExrLighting, GradeInfo, RenderInfo, write_exr};
+pub use gltf_anim::SceneAnimation;
 pub use gltf_import::{
     Error, Import, load_gltf, load_gltf_in, load_gltf_slice, load_gltf_slice_in,
 };
