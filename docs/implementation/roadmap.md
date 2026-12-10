@@ -15,3 +15,5 @@
 | M9 | Cinema 4D、Maya など | 複数 DCC で品質・性能を比較 |
 | M10 | 体積、SSS、髪・カーブ、ディスプレイスメント、Out-of-core、マルチ GPU | 機能の穴を埋める |
 | Research | Integrated Stylization、Style-aware Neural Rendering、スペクトルレンダリング（分光 Dispersion） | 画質・安定性・性能を測り段階採用 |
+
+対になるリアルタイム・ハイブリッドレンダラー **Aerion** の計画は [aerion/roadmap.md](aerion/roadmap.md) を参照。
