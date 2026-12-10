@@ -20,11 +20,13 @@ use crate::{Error, MetalContext};
 const AMBIENT_MSL: &str = include_str!("../../shaders/stylize_ambient.metal");
 const STYLIZE_MSL: &str = include_str!("../../shaders/stylize.metal");
 const POSTPROCESS_MSL: &str = include_str!("../../shaders/postprocess.metal");
+const RESTIR_REPROJECT_MSL: &str = include_str!("../../shaders/restir_reproject.metal");
 
 pub(super) struct Pipelines {
     ambient: Obj<dyn MTLComputePipelineState>,
     stylize: Obj<dyn MTLComputePipelineState>,
     postprocess: Obj<dyn MTLComputePipelineState>,
+    restir_reproject: Obj<dyn MTLComputePipelineState>,
 }
 
 impl Pipelines {
@@ -33,6 +35,7 @@ impl Pipelines {
             ambient: pipeline(ctx, AMBIENT_MSL, "stylize_ambient")?.state,
             stylize: pipeline(ctx, STYLIZE_MSL, "stylize")?.state,
             postprocess: pipeline(ctx, POSTPROCESS_MSL, "postprocess")?.state,
+            restir_reproject: pipeline(ctx, RESTIR_REPROJECT_MSL, "restir_reproject")?.state,
         })
     }
 }
@@ -445,5 +448,100 @@ impl Renderer {
             std::slice::from_raw_parts(gb.out_beauty.contents().as_ptr().cast::<f32>(), pixels * 3)
         };
         Ok(data.as_chunks::<3>().0.to_vec())
+    }
+
+    pub(super) fn run_restir_reproject(
+        &self,
+        prev: &Accumulation,
+        cur: &mut Accumulation,
+    ) -> Result<(), Error> {
+        let Some(cfg) = self.restir else {
+            return Ok(());
+        };
+        // Motion Blur and DoF fall back from ReSTIR (M5/M8 acceptance criteria).
+        if self.shutter_fraction > 0.0 || self.view.aperture > 0.0 {
+            return Ok(());
+        }
+        if prev.width != cur.width
+            || prev.height != cur.height
+            || prev.samples == 0
+            || cur.samples != 0
+        {
+            return Ok(());
+        }
+        let Some((prev_buf, _)) = prev.restir.as_ref() else {
+            return Ok(());
+        };
+        self.ensure_gbuffer_gpu(cur)?;
+        let len = cur.width as usize
+            * cur.height as usize
+            * verion_gpu::RESTIR_FLOATS_PER_PIXEL
+            * size_of::<f32>();
+        self.ctx.check_fits(len)?;
+        let cur_buf = self
+            .ctx
+            .device
+            .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
+            .ok_or(Error::Resource("reservoir buffer"))?;
+
+        let pipes = self
+            .stylize_pipes
+            .get_or_init(|| Pipelines::new(&self.ctx))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let gb = cur.gbuffer.as_ref().unwrap();
+        let params: [u32; 7] = [
+            cur.width,
+            cur.height,
+            (prev.samples - 1) & 1,
+            1, // sample 0 reads half `cur ^ 1 = 1`
+            cfg.history.max(1),
+            0.05f32.to_bits(),
+            0.9f32.to_bits(),
+        ];
+
+        let cb = self
+            .ctx
+            .queue
+            .commandBuffer()
+            .ok_or(Error::Resource("command buffer"))?;
+        let enc = cb
+            .computeCommandEncoder()
+            .ok_or(Error::Resource("compute encoder"))?;
+        enc.setComputePipelineState(&pipes.restir_reproject);
+        // SAFETY: bindings 0..7 match `shaders/restir_reproject.slang`.
+        unsafe {
+            enc.setBytes_length_atIndex(
+                std::ptr::NonNull::from(&params).cast(),
+                size_of_val(&params),
+                0,
+            );
+            enc.setBuffer_offset_atIndex(Some(prev_buf), 0, 1);
+            enc.setBuffer_offset_atIndex(Some(&cur_buf), 0, 2);
+            enc.setBuffer_offset_atIndex(Some(&gb.motion), 0, 3);
+            enc.setBuffer_offset_atIndex(Some(&gb.normals), 0, 4);
+            enc.setBuffer_offset_atIndex(Some(&gb.albedo_depth), 0, 5);
+            enc.setBuffer_offset_atIndex(Some(&gb.object_ids), 0, 6);
+            enc.setBuffer_offset_atIndex(Some(&gb.material_ids), 0, 7);
+        }
+        enc.dispatchThreads_threadsPerThreadgroup(
+            MTLSize {
+                width: cur.width as usize,
+                height: cur.height as usize,
+                depth: 1,
+            },
+            MTLSize {
+                width: 8,
+                height: 8,
+                depth: 1,
+            },
+        );
+        enc.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+
+        cur.restir = Some((cur_buf, cfg));
+        cur.restir_has_prev = true;
+        Ok(())
     }
 }

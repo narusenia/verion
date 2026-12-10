@@ -303,6 +303,14 @@ impl<B: RayTracingBackend> Session<B> {
         })
     }
 
+    /// Reprojects ReSTIR DI/GI reservoirs from a finished previous frame `prev` into a fresh `cur`
+    /// using the current frame's Motion Vector G-Buffer (M8 item 5).
+    pub fn reproject_restir(&self, prev: &Run<B>, cur: &mut Run<B>) -> Result<(), String> {
+        self.renderer
+            .reproject_restir(&prev.acc, &mut cur.acc)
+            .map_err(|e| format!("restir reproject: {e:?}"))
+    }
+
     /// Traces `n` more samples per pixel.
     pub fn step(&mut self, run: &mut Run<B>, n: u32) -> Result<(), String> {
         self.renderer

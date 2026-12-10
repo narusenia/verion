@@ -571,6 +571,8 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     let mut last_stages = String::new();
 
     let mut temporal_acc = verion_render::TemporalAccumulator::new();
+    let mut prev_restir_acc: Option<<Backend as verion_gpu::RayTracingBackend>::Accumulation> =
+        None;
 
     for (idx, (frame_idx, time_s, out_path)) in frame_list.iter().enumerate() {
         if idx > 0 {
@@ -581,8 +583,13 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 anim.apply(&mut scene, *time_s);
             }
             let changes = scene.take_changes();
-            if changes.geometry || changes.instance_materials || !changes.materials.is_empty() {
+            if changes.geometry
+                || changes.instance_materials
+                || !changes.materials.is_empty()
+                || changes.lights
+            {
                 temporal_acc.reset();
+                prev_restir_acc = None;
             }
             if !changes.is_empty() {
                 renderer
@@ -600,6 +607,11 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
         let mut acc = renderer
             .new_accumulation(w, h, lighting_on)
             .map_err(|e| format!("render: {e:?}"))?;
+        if let Some(prev) = prev_restir_acc.as_ref() {
+            renderer
+                .reproject_restir(prev, &mut acc)
+                .map_err(|e| format!("restir reproject frame {frame_idx}: {e:?}"))?;
+        }
         let bar = ProgressBar::new(args.spp as u64)
             .with_style(ProgressStyle::with_template("{bar:40} {pos}/{len} spp ({eta})").unwrap());
         while acc.samples() < args.spp {
@@ -731,6 +743,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
         )
         .map_err(|e| format!("write {}: {e}", out_path.display()))?;
         total_write_s += t.elapsed().as_secs_f64();
+        if sequence {
+            prev_restir_acc = Some(acc);
+        }
     }
 
     let memory = Backend::memory(&ctx);

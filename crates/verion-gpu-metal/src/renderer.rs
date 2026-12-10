@@ -503,6 +503,8 @@ pub struct Accumulation {
     /// ReSTIR DI only: the reservoirs of this frame and the last. Valid only under the setting the
     /// accumulation started with.
     restir: Option<(Obj<dyn MTLBuffer>, Restir)>,
+    /// True when `restir` half 1 holds motion-reprojected history from the previous frame for sample 0.
+    restir_has_prev: bool,
     /// GPU seconds of the neural radiance cache's training so far, and its memory.
     train_seconds: f64,
     nrc_bytes: usize,
@@ -1283,6 +1285,10 @@ impl RayTracingBackend for Renderer {
         self.run_stylized(acc, scene, grade)
     }
 
+    fn reproject_restir(&self, prev: &Accumulation, cur: &mut Accumulation) -> Result<(), Error> {
+        self.run_restir_reproject(prev, cur)
+    }
+
     /// Traces `samples` more paths per pixel into `acc` and waits for the GPU.
     fn accumulate(&self, acc: &mut Accumulation, samples: u32) -> Result<(), Error> {
         let mut params = pack::base_params(
@@ -1331,24 +1337,30 @@ impl RayTracingBackend for Renderer {
             ));
         }
         if acc.samples == 0 {
-            // Two frames of reservoirs and the scratch; Metal zero-fills them, which marks every pixel unusable.
-            acc.restir = match self.restir {
-                Some(r) => {
-                    let len = acc.width as usize
-                        * acc.height as usize
-                        * verion_gpu::RESTIR_FLOATS_PER_PIXEL
-                        * size_of::<f32>();
-                    self.ctx.check_fits(len)?;
-                    let buffer = self
-                        .ctx
-                        .device
-                        .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
-                        .ok_or(Error::Resource("reservoir buffer"))?;
-                    Some((buffer, r))
-                }
-                None => None,
-            };
+            // Preserve a reservoir buffer already populated by `reproject_restir` when the setting matches.
+            if acc.restir.as_ref().map(|r| r.1) != self.restir {
+                // Two frames of reservoirs and the scratch; Metal zero-fills them, which marks every pixel unusable.
+                acc.restir = match self.restir {
+                    Some(r) => {
+                        let len = acc.width as usize
+                            * acc.height as usize
+                            * verion_gpu::RESTIR_FLOATS_PER_PIXEL
+                            * size_of::<f32>();
+                        self.ctx.check_fits(len)?;
+                        let buffer = self
+                            .ctx
+                            .device
+                            .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
+                            .ok_or(Error::Resource("reservoir buffer"))?;
+                        Some((buffer, r))
+                    }
+                    None => None,
+                };
+                acc.restir_has_prev = false;
+            }
         }
+        params[99] = u32::from(acc.restir_has_prev);
+        acc.restir_has_prev = false;
         if acc.restir.as_ref().map(|r| r.1) != self.restir {
             return Err(Error::Scene(
                 "ReSTIR was switched mid-accumulation; start a new accumulation".into(),
@@ -1435,6 +1447,7 @@ impl RayTracingBackend for Renderer {
             pixel_stats: None,
             adaptive: None,
             restir: None,
+            restir_has_prev: false,
             train_seconds: 0.0,
             nrc_bytes: 0,
             gbuffer: None,

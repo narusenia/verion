@@ -29,7 +29,8 @@ StructuredBuffer<uint> params;      // 0 width, 1 height, 2 tan(fov/2), 3 apertu
                                     // 39 / 40 lens shift x and y (floats, half-image extents), 41 virtual main light present, 42 transparent background, 43 seed (offsets the random streams),
                                     // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits), 81 has_translucent,
                                     // 82 Russian roulette start depth, 83 indirect radiance clamp (float, 0 = off), 84 ReSTIR spatial radius (px), 85 ReSTIR spatial neighbours,
-                                    // 86..97 previous camera-to-world 3x4 (floats), 98 shutter fraction in [0, 1] (0 = no camera motion blur), 99 pad
+                                    // 86..97 previous camera-to-world 3x4 (floats), 98 shutter fraction in [0, 1] (0 = no camera motion blur),
+                                    // 99 ReSTIR cross-frame temporal history valid for sample 0 (1 = cur^1 holds reprojected previous frame)
 RWStructuredBuffer<float> accum;    // running radiance sum, xyz per pixel
 StructuredBuffer<float> emitters;   // 16 words per emissive world-space triangle: p0, p1, p2, radiance rgb, area, selection pdf, 2 pad
 StructuredBuffer<float> emitCdf;    // O(1) alias table (prob, alias_bits) per emitter triangle
@@ -60,8 +61,9 @@ RWStructuredBuffer<float> pixelStats; // used only when params[32] != 0; 3 float
 RWStructuredBuffer<float> restir;   // used only when params[36] != 0 (ReSTIR, REQ-ACC-002): 80 floats per pixel: two halves of
                                     // 28, the current frame's and the previous one's, swapped by sample parity, then 24 of scratch.
                                     // A half: 0 emitter + 1 (bits, 0 = none), 1..3 DI sample point, 4 DI contribution weight W,
-                                    // 5 DI sample count M, 8..10 shading point, 11..13 shading normal, 14 usable as a neighbour
-                                    // (bits, 1 or 0); GI: 16..18 the second hit's point, 19..21 its normal, 22..24 the radiance
+                                    // 5 DI sample count M, 6 roughness alpha, 7 packed (objectId<<16 | materialId) (bits),
+                                    // 8..10 shading point, 11..13 shading normal, 14 usable as a neighbour (bits, 1 or 0),
+                                    // 15 ray hit depth; GI: 16..18 the second hit's point, 19..21 its normal, 22..24 the radiance
                                     // leaving it toward the shading point, 25 W, 26 M, 27 valid (bits).
                                     // Scratch (GI, this frame): 0 resampled weight sum, 1 its count, 2 its target, 3..5 its contribution,
                                     // 6..8 point, 9..11 normal, 12..14 radiance, 15..17 throughput after the first bounce, 18..20 radiance
@@ -729,10 +731,49 @@ static const uint RESTIR_NEIGHBOURS = 2;
 
 static const uint RESTIR_HALF = 28;
 static const uint RESTIR_STRIDE = 80;
-static const float RESTIR_MAX_JACOBIAN = 10.0;
+static const float RESTIR_MAX_JACOBIAN = 5.0;
+static const uint RESTIR_MAX_REUSE = 9;
 
 uint restirBase(uint pixel, uint which) { return pixel * RESTIR_STRIDE + which * RESTIR_HALF; }
 uint restirScratch(uint pixel) { return pixel * RESTIR_STRIDE + 2 * RESTIR_HALF; }
+
+uint packObjMat(uint objId, uint matId) { return ((objId & 0xFFFFu) << 16u) | (matId & 0xFFFFu); }
+
+// True when a stored neighbour reservoir `ro` is geometrically and materially compatible with `(p, n, pHitT, alpha)`.
+bool restirCompatible(uint ro, float3 p, float3 n, float pHitT, float alpha, uint objMat, bool crossFrameCenter)
+{
+    if (asuint(restir[ro + 14]) == 0u)
+        return false;
+    float3 pn = float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
+    if (dot(pn, n) < 0.9)
+        return false;
+    if (abs(restir[ro + 6] - alpha) > 0.25)
+        return false;
+    if (crossFrameCenter)
+    {
+        float prevDepth = restir[ro + 15];
+        return asuint(restir[ro + 7]) == objMat
+            && abs(prevDepth - pHitT) <= 0.05 * max(pHitT, 0.01);
+    }
+    float3 pp = float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
+    return length(pp - p) <= 0.05 * max(pHitT, 0.01);
+}
+
+// Samples a non-zero integer offset within a disk of radius `spRadius`.
+bool sampleDiskOffset(int spRadius, inout Rng rng, out int dx, out int dy)
+{
+    if (spRadius <= 0)
+    {
+        dx = 0;
+        dy = 0;
+        return false;
+    }
+    float angle = rng.next() * (2.0 * PI);
+    float rad = sqrt(rng.next()) * float(spRadius);
+    dx = int(round(cos(angle) * rad));
+    dy = int(round(sin(angle) * rad));
+    return dx != 0 || dy != 0;
+}
 
 // The light arriving from point `x` of emitter `e` at `p` without the BSDF: Le cos(light) / d^2,
 // and the density plain light sampling has for it.
@@ -774,16 +815,17 @@ struct RestirPick
 };
 
 // Resamples the emitter light of the first hit: initial candidates by emitted power, then the
-// pixel's reservoir and a few neighbours' from the previous frame. One shadow ray tests the
-// winner, and a hidden winner is stored with weight 0 so shadows do not spread. The reuse takes
-// the previous reservoirs without a visibility test of their own, so it is biased near shadow
-// edges; the image is marked non-physical (ADR-0016).
-RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surface surf, float3 T, float3 B, float3 woL, inout Rng rng)
+// pixel's reservoir and spatial neighbours from the previous sample (or motion-reprojected
+// previous frame on sample 0 when `params[99] != 0`). Uses unbiased visibility-checked MIS (`Z`
+// normalization over only the reused domains that can see the winning sample, Bitterli 2020 Alg. 6)
+// and roughness/normal/position similarity checks to eliminate shadow-edge halos and bleeding.
+RestirPick restirDI(uint pixel, uint recv, uint objMat, float3 p, float3 n, float pHitT, Surface surf, float3 T, float3 B, float3 woL, inout Rng rng)
 {
     uint w = params[0];
     uint cur = params[6] & 1u;
     uint emitterCount = params[23];
     float cap = float(max(params[38], 1u));
+    float mInit = float(max(params[37], 1u));
     float wsum = 0.0;
     float mTotal = 0.0;
     uint selE = 0;
@@ -824,8 +866,21 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
             }
         }
     }
-    if (params[6] > 0)
+
+    float3 reuseP[RESTIR_MAX_REUSE];
+    float3 reuseN[RESTIR_MAX_REUSE];
+    float reuseM[RESTIR_MAX_REUSE];
+    for (uint j = 0; j < RESTIR_MAX_REUSE; j++)
     {
+        reuseP[j] = float3(0.0);
+        reuseN[j] = float3(0.0);
+        reuseM[j] = 0.0;
+    }
+    uint reuseCount = 0u;
+    bool hasHistory = (params[6] > 0u) || (params[99] != 0u);
+    if (hasHistory)
+    {
+        bool crossFrame = (params[6] == 0u) && (params[99] != 0u);
         int px = int(pixel % w);
         int py = int(pixel / w);
         uint spCount = params[85];
@@ -836,21 +891,36 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
             int ny = py;
             if (k > 0)
             {
-                nx += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
-                ny += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
+                int dx, dy;
+                if (!sampleDiskOffset(spRadius, rng, dx, dy))
+                    continue;
+                nx += dx;
+                ny += dy;
                 if (nx < 0 || ny < 0 || nx >= int(w) || ny >= int(params[1]))
                     continue;
             }
             uint ro = restirBase(uint(ny) * w + uint(nx), cur ^ 1u);
-            uint ei = asuint(restir[ro]);
-            if (asuint(restir[ro + 14]) == 0 || ei == 0)
+            if (!restirCompatible(ro, p, n, pHitT, surf.alpha, objMat, crossFrame && k == 0))
                 continue;
-            float3 pn = float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
+            float mc = min(restir[ro + 5], cap);
+            if (mc <= 0.0)
+                continue;
             float3 pp = float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
-            if (dot(pn, n) < 0.9 || length(pp - p) > 0.05 * max(pHitT, 0.01))
+            float3 pn = float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
+            if (reuseCount < RESTIR_MAX_REUSE)
+            {
+                // For a cross-frame reprojected center pixel on a moving object, use current `(p, n)`
+                // for unbiased Z visibility so world-space translation does not reject valid history.
+                reuseP[reuseCount] = (crossFrame && k == 0) ? p : pp;
+                reuseN[reuseCount] = (crossFrame && k == 0) ? n : pn;
+                reuseM[reuseCount] = mc;
+                reuseCount++;
+            }
+            uint ei = asuint(restir[ro]);
+            mTotal += mc;
+            if (ei == 0u)
                 continue;
             float3 xc = float3(restir[ro + 1], restir[ro + 2], restir[ro + 3]);
-            float mc = min(restir[ro + 5], cap);
             float3 wi, g;
             float dist, cosi, plsa;
             float phat = 0.0;
@@ -860,8 +930,7 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
                 phat = lum(evalReflective(surf, woL, wiL) * g) * restirMis(surf, woL, wiL, plsa);
             }
             float wgt = phat * restir[ro + 4] * mc;
-            mTotal += mc;
-            if (wgt > 0.0)
+            if (wgt > 0.0 && isfinite(wgt))
             {
                 wsum += wgt;
                 if (rng.next() * wsum < wgt)
@@ -877,7 +946,7 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
     r.valid = selE != 0 && selPhat > 0.0;
     r.e = selE;
     r.x = selX;
-    r.W = r.valid ? wsum / (mTotal * selPhat) : 0.0;
+    r.W = 0.0;
     r.occ = false;
     if (r.valid)
     {
@@ -885,6 +954,30 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
         float dist, cosi, plsa;
         restirLight(selE - 1, recv, selX, p, n, wi, dist, cosi, g, plsa);
         r.occ = occluded(p, wi, dist * (1.0 - 1.0e-3));
+        if (!r.occ)
+        {
+            // Unbiased MIS normalization: count only reused domains that can see the winning sample.
+            float zNorm = mInit;
+            for (uint j = 0; j < reuseCount; j++)
+            {
+                float3 qp = reuseP[j];
+                float3 qn = reuseN[j];
+                if (length(qp - p) < 1.0e-4)
+                {
+                    zNorm += reuseM[j];
+                    continue;
+                }
+                float3 qwi, qg;
+                float qdist, qcosi, qplsa;
+                if (restirLight(selE - 1, recv, selX, qp, qn, qwi, qdist, qcosi, qg, qplsa)
+                    && !occluded(qp, qwi, qdist * (1.0 - 1.0e-3)))
+                {
+                    zNorm += reuseM[j];
+                }
+            }
+            float wOut = wsum / max(zNorm * selPhat, 1.0e-30);
+            r.W = (isfinite(wOut) && wOut >= 0.0) ? wOut : 0.0;
+        }
     }
     uint co = restirBase(pixel, cur);
     restir[co] = asfloat(selE);
@@ -897,9 +990,11 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
 }
 
 // The shading point other pixels compare their own with before reusing this pixel's samples.
-void restirGbuffer(uint pixel, float3 p, float3 n)
+void restirGbuffer(uint pixel, float3 p, float3 n, float pHitT, float alpha, uint objMat)
 {
     uint co = restirBase(pixel, params[6] & 1u);
+    restir[co + 6] = alpha;
+    restir[co + 7] = asfloat(objMat);
     restir[co + 8] = p.x;
     restir[co + 9] = p.y;
     restir[co + 10] = p.z;
@@ -907,13 +1002,14 @@ void restirGbuffer(uint pixel, float3 p, float3 n)
     restir[co + 12] = n.y;
     restir[co + 13] = n.z;
     restir[co + 14] = asfloat(1u);
+    restir[co + 15] = pHitT;
 }
 
 // ReSTIR GI, first half (REQ-ACC-002): the previous frame's second-hit samples of this pixel and
 // its neighbours, moved to this shading point (reconnection: the sample keeps its point and
 // radiance, and its weight follows the change of solid angle). A candidate must see the point.
 // The pixel's own path adds its candidate when it ends (`finishGI`).
-void restirGIPrepare(uint pixel, float3 p, float3 n, float pHitT, Surface surf, float3 T, float3 B, float3 woL, inout Rng rng)
+void restirGIPrepare(uint pixel, uint objMat, float3 p, float3 n, float pHitT, Surface surf, float3 T, float3 B, float3 woL, inout Rng rng)
 {
     uint w = params[0];
     uint cur = params[6] & 1u;
@@ -925,30 +1021,37 @@ void restirGIPrepare(uint pixel, float3 p, float3 n, float pHitT, Surface surf, 
     float3 xSel = float3(0.0);
     float3 nSel = float3(0.0);
     float3 lSel = float3(0.0);
-    if (params[6] > 0)
+    bool hasHistory = (params[6] > 0u) || (params[99] != 0u);
+    if (hasHistory)
     {
+        bool crossFrame = (params[6] == 0u) && (params[99] != 0u);
         int px = int(pixel % w);
         int py = int(pixel / w);
         uint spCount = params[85];
         int spRadius = int(params[84]);
+        // Deterministic neighbour RNG so `giFinish` replays the exact same spatial neighbours for unbiased Z.
+        Rng nrng;
+        nrng.state = pcg(pixel ^ pcg(params[6] * 0x9E3779B9u + 0x517CC1B7u + params[43] * 0x68E31DA4u));
         for (uint k = 0; k < 1 + spCount; k++)
         {
             int nx = px;
             int ny = py;
             if (k > 0)
             {
-                nx += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
-                ny += int(rng.next() * float(2 * spRadius + 1)) - spRadius;
+                int dx, dy;
+                if (!sampleDiskOffset(spRadius, nrng, dx, dy))
+                    continue;
+                nx += dx;
+                ny += dy;
                 if (nx < 0 || ny < 0 || nx >= int(w) || ny >= int(params[1]))
                     continue;
             }
             uint ro = restirBase(uint(ny) * w + uint(nx), cur ^ 1u);
-            if (asuint(restir[ro + 14]) == 0 || asuint(restir[ro + 27]) == 0)
+            if (asuint(restir[ro + 27]) == 0u)
+                continue;
+            if (!restirCompatible(ro, p, n, pHitT, surf.alpha, objMat, crossFrame && k == 0))
                 continue;
             float3 pq = float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
-            float3 nq = float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
-            if (dot(nq, n) < 0.9 || length(pq - p) > 0.05 * max(pHitT, 0.01))
-                continue;
             float3 x2 = float3(restir[ro + 16], restir[ro + 17], restir[ro + 18]);
             float3 n2 = float3(restir[ro + 19], restir[ro + 20], restir[ro + 21]);
             float3 l2 = float3(restir[ro + 22], restir[ro + 23], restir[ro + 24]);
@@ -961,16 +1064,18 @@ void restirGIPrepare(uint pixel, float3 p, float3 n, float pHitT, Surface surf, 
             float cosT = dot(n, wi);
             float cosR = abs(dot(n2, wi));
             float cosQ = abs(dot(n2, normalize(pq - x2)));
-            if (cosT <= 0.0 || dR < 1.0e-3 || cosR < 1.0e-3 || cosQ < 1.0e-3)
+            if (cosT <= 0.0 || dR < 1.0e-3 || dQ < 1.0e-3 || cosR < 0.05 || cosQ < 0.05)
                 continue;
             float jac = (cosR / cosQ) * (dQ * dQ) / (dR * dR);
             if (jac > RESTIR_MAX_JACOBIAN || jac < 1.0 / RESTIR_MAX_JACOBIAN)
                 continue;
             float3 c = evalReflective(surf, woL, float3(dot(wi, T), dot(wi, B), cosT)) * l2;
             float phat = lum(c);
-            if (phat <= 0.0 || occluded(p, wi, dR * (1.0 - 1.0e-3)))
+            if (phat <= 0.0 || !isfinite(phat) || occluded(p, wi, dR * (1.0 - 1.0e-3)))
                 continue;
             float wgt = phat * restir[ro + 25] * mq * jac;
+            if (!isfinite(wgt) || wgt <= 0.0)
+                continue;
             wsum += wgt;
             if (rng.next() * wsum < wgt)
             {
@@ -1309,6 +1414,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         // ReSTIR DI at the first hit of surfaces it suits: emitters come from reservoirs, the
         // environment map is always light sampled, and BSDF hits on emitters are weighed against that.
         bool reDI = false;
+        uint objMat = packObjMat(hq.inst + 1u, instances[hq.inst * 16u + 2u] + 1u);
+        float3 camOrg = float3(pf(11), pf(15), pf(19));
+        float3 camFwd = -float3(pf(10), pf(14), pf(18));
+        float camDepth = max(dot(p - camOrg, camFwd), 0.0);
         if (restirCompiled && depth == 0 && params[36] != 0)
         {
             bool suits = pf(3) == 0.0 && transmission == 0.0 && surf.alpha >= RESTIR_MIN_ALPHA
@@ -1320,16 +1429,16 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
             st.gi = reGI;
             if (suits)
             {
-                restirGbuffer(pixel, p, n);
+                restirGbuffer(pixel, p, n, camDepth, surf.alpha, objMat);
                 if (reGI)
-                    restirGIPrepare(pixel, p, n, pHitT, surf, T, B, woL, rng);
+                    restirGIPrepare(pixel, objMat, p, n, camDepth, surf, T, B, woL, rng);
             }
             else
                 restirClear(pixel);
         }
         if (reDI)
         {
-            RestirPick pick = restirDI(pixel, recvMask(hq.inst), p, n, pHitT, surf, T, B, woL, rng);
+            RestirPick pick = restirDI(pixel, recvMask(hq.inst), objMat, p, n, camDepth, surf, T, B, woL, rng);
             if (pick.valid)
             {
                 float3 wi, g;
@@ -1620,13 +1729,86 @@ float3 giFinish(float3 pathTotal, uint pixel)
                 cSel = cOwn;
                 xSel = float3(restir[co + 16], restir[co + 17], restir[co + 18]);
                 nSel = float3(restir[co + 19], restir[co + 20], restir[co + 21]);
-                lSel = float3(thr1.x > 1.0e-6 ? giTotal.x / thr1.x : 0.0, thr1.y > 1.0e-6 ? giTotal.y / thr1.y : 0.0, thr1.z > 1.0e-6 ? giTotal.z / thr1.z : 0.0);
+                lSel = float3(thr1.x > 1.0e-4 ? giTotal.x / thr1.x : 0.0, thr1.y > 1.0e-4 ? giTotal.y / thr1.y : 0.0, thr1.z > 1.0e-4 ? giTotal.z / thr1.z : 0.0);
             }
         }
     }
     else
         result += giTotal;
-    float W = pSel > 0.0 ? wsum / (m * pSel) : 0.0;
+
+    // Unbiased visibility-checked MIS normalization for the winning GI sample: replay the exact
+    // same neighbour offsets as `restirGIPrepare` and count only domains that can reconnect to `xSel`.
+    float zNorm = 1.0;
+    bool hasHistory = (params[6] > 0u) || (params[99] != 0u);
+    if (pSel > 0.0 && hasHistory)
+    {
+        uint w = params[0];
+        uint cur = params[6] & 1u;
+        float cap = float(max(params[38], 1u));
+        bool crossFrame = (params[6] == 0u) && (params[99] != 0u);
+        float alpha = restir[co + 6];
+        uint objMat = asuint(restir[co + 7]);
+        float3 p = float3(restir[co + 8], restir[co + 9], restir[co + 10]);
+        float3 n = float3(restir[co + 11], restir[co + 12], restir[co + 13]);
+        float pHitT = restir[co + 15];
+        float3 toXp = xSel - p;
+        float dR = length(toXp);
+        float3 wiP = toXp / max(dR, 1.0e-6);
+        float cosR = abs(dot(nSel, wiP));
+        int px = int(pixel % w);
+        int py = int(pixel / w);
+        uint spCount = params[85];
+        int spRadius = int(params[84]);
+        Rng nrng;
+        nrng.state = pcg(pixel ^ pcg(params[6] * 0x9E3779B9u + 0x517CC1B7u + params[43] * 0x68E31DA4u));
+        for (uint k = 0; k < 1 + spCount; k++)
+        {
+            int nx = px;
+            int ny = py;
+            if (k > 0)
+            {
+                int dx, dy;
+                if (!sampleDiskOffset(spRadius, nrng, dx, dy))
+                    continue;
+                nx += dx;
+                ny += dy;
+                if (nx < 0 || ny < 0 || nx >= int(w) || ny >= int(params[1]))
+                    continue;
+            }
+            uint ro = restirBase(uint(ny) * w + uint(nx), cur ^ 1u);
+            if (asuint(restir[ro + 27]) == 0u)
+                continue;
+            if (!restirCompatible(ro, p, n, pHitT, alpha, objMat, crossFrame && k == 0))
+                continue;
+            float mq = min(restir[ro + 26], cap);
+            float3 pq = (crossFrame && k == 0) ? p : float3(restir[ro + 8], restir[ro + 9], restir[ro + 10]);
+            float3 nq = (crossFrame && k == 0) ? n : float3(restir[ro + 11], restir[ro + 12], restir[ro + 13]);
+            if (length(pq - p) < 1.0e-4)
+            {
+                zNorm += mq;
+                continue;
+            }
+            float3 toXq = xSel - pq;
+            float dQ = length(toXq);
+            float3 wiQ = toXq / max(dQ, 1.0e-6);
+            float cosTq = dot(nq, wiQ);
+            float cosQ = abs(dot(nSel, wiQ));
+            if (cosTq <= 0.0 || dR < 1.0e-3 || dQ < 1.0e-3 || cosR < 0.05 || cosQ < 0.05)
+                continue;
+            float jac = (cosR / cosQ) * (dQ * dQ) / (dR * dR);
+            if (jac > RESTIR_MAX_JACOBIAN || jac < 1.0 / RESTIR_MAX_JACOBIAN)
+                continue;
+            if (!occluded(pq, wiQ, dQ * (1.0 - 1.0e-3)))
+                zNorm += mq;
+        }
+    }
+    float W = pSel > 0.0 ? wsum / (zNorm * pSel) : 0.0;
+    if (!isfinite(W) || W < 0.0 || any(isnan(lSel)) || any(isinf(lSel)))
+    {
+        W = 0.0;
+        pSel = 0.0;
+        lSel = float3(0.0);
+    }
     result += cSel * W;
     for (uint k = 0; k < 3; k++)
     {

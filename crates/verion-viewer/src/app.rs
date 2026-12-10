@@ -493,8 +493,31 @@ impl App {
             self.orbit = Orbit::about(&cam, self.center());
         }
         let changes = self.scene.take_changes();
+        let motion_only = !changes.geometry
+            && !changes.instance_materials
+            && changes.materials.is_empty()
+            && !changes.lights;
         if let Err(e) = self.renderer.update(&self.scene, &changes) {
             eprintln!("update: {e:?}");
+        }
+        if self.restir && self.shutter <= 0.0 && motion_only && self.acc.samples() > 0 {
+            match self
+                .renderer
+                .new_accumulation(self.width, self.height, true)
+            {
+                Ok(mut next) => {
+                    if let Err(e) = self.renderer.reproject_restir(&self.acc, &mut next) {
+                        eprintln!("restir reproject: {e:?}");
+                    }
+                    self.acc = next;
+                    self.denoised = None;
+                    self.active = (self.width * self.height) as usize;
+                    self.dirty = true;
+                    self.fetch_aovs();
+                    return;
+                }
+                Err(e) => eprintln!("restart: {e:?}"),
+            }
         }
         self.refresh_aovs();
     }

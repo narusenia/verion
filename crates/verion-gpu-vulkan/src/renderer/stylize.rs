@@ -21,6 +21,7 @@ pub(super) struct Pipelines {
     ambient: Pipeline,
     stylize: Pipeline,
     postprocess: Pipeline,
+    restir_reproject: Pipeline,
 }
 
 impl Pipelines {
@@ -30,6 +31,7 @@ impl Pipelines {
             ambient: make("stylize_ambient")?,
             stylize: make("stylize")?,
             postprocess: make("postprocess")?,
+            restir_reproject: make("restir_reproject")?,
         })
     }
 }
@@ -366,5 +368,93 @@ impl Renderer {
 
         let data = self.ctx.read_f32(&gb.out_beauty, pixels * 3)?;
         Ok(data.as_chunks::<3>().0.to_vec())
+    }
+
+    pub(super) fn run_restir_reproject(
+        &self,
+        prev: &Accumulation,
+        cur: &mut Accumulation,
+    ) -> Result<(), Error> {
+        let Some(cfg) = self.restir else {
+            return Ok(());
+        };
+        if self.shutter_fraction > 0.0 || self.view.aperture > 0.0 {
+            return Ok(());
+        }
+        if prev.width != cur.width
+            || prev.height != cur.height
+            || prev.samples == 0
+            || cur.samples != 0
+        {
+            return Ok(());
+        }
+        let Some((prev_buf, _, _)) = prev.restir.as_ref() else {
+            return Ok(());
+        };
+        self.ensure_gbuffer_gpu(cur)?;
+        let bytes = cur.pixels() * verion_gpu::RESTIR_FLOATS_PER_PIXEL * 4;
+        let cur_buf = self.ctx.zeroed(bytes as u64, RESULT, "reservoirs")?;
+
+        let pipes = self
+            .stylize_pipes
+            .get_or_init(|| Pipelines::new(&self.ctx))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let gb = cur.gbuffer.as_ref().unwrap();
+        let params_words: [u32; 7] = [
+            cur.width,
+            cur.height,
+            (prev.samples - 1) & 1,
+            1,
+            cfg.history.max(1),
+            0.05f32.to_bits(),
+            0.9f32.to_bits(),
+        ];
+        let mut params_buf = Buffer::new(
+            &self.ctx,
+            size_of_val(&params_words) as u64,
+            STORAGE,
+            MemoryLocation::CpuToGpu,
+            "restir reproject params",
+        )?;
+        params_buf.mapped()[..size_of_val(&params_words)].copy_from_slice(bytes_of(&params_words));
+
+        let desc = Descriptors::new(&self.ctx, 1)?;
+        let set = desc.set(
+            &pipes.restir_reproject,
+            &[
+                (0, Res::Buffer(&params_buf)),
+                (1, Res::Buffer(prev_buf)),
+                (2, Res::Buffer(&cur_buf)),
+                (3, Res::Buffer(&gb.motion)),
+                (4, Res::Buffer(&gb.normals)),
+                (5, Res::Buffer(&gb.albedo_depth)),
+                (6, Res::Buffer(&gb.object_ids)),
+                (7, Res::Buffer(&gb.material_ids)),
+            ],
+        )?;
+        let (w, h) = (cur.width, cur.height);
+        self.ctx.submit(|d, cmd| {
+            // SAFETY: pipeline, set and buffers outlive this submission, which is waited for.
+            unsafe {
+                d.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    pipes.restir_reproject.raw,
+                );
+                d.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    pipes.restir_reproject.layout,
+                    0,
+                    &[set],
+                    &[],
+                );
+                d.cmd_dispatch(cmd, groups(w, 8), groups(h, 8), 1);
+            }
+        })?;
+        cur.restir = Some((cur_buf, cfg, bytes));
+        cur.restir_has_prev = true;
+        Ok(())
     }
 }

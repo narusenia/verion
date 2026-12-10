@@ -3,7 +3,7 @@
 
 use verion_gpu::{Accumulation as _, Integrator, RayTracingBackend as _, Restir};
 use verion_gpu_metal::{Error, MetalContext, Renderer};
-use verion_scene::{BaseBsdf, Camera, IDENTITY, Instance, Material, Mesh, Scene};
+use verion_scene::{BaseBsdf, Camera, FrameTime, IDENTITY, Instance, Material, Mesh, Scene};
 
 fn context() -> Option<MetalContext> {
     match MetalContext::new() {
@@ -355,4 +355,61 @@ fn gi_leaves_no_stains_on_the_cornell_box_walls() {
     );
     assert!(block < 0.3, "worst block differs by {block}");
     assert!(chroma < 0.15, "worst color balance differs by {chroma}");
+}
+
+#[test]
+fn di_shadow_edge_has_no_dark_halo_bias() {
+    let Some(ctx) = context() else { return };
+    let mut r = Renderer::new(&ctx, &many_lights(0.9, 0.0)).unwrap();
+    let reference = render(&r, 2048);
+    r.set_restir(Some(Restir::default()));
+    let resampled = render(&r, 512);
+    let block = worst_block(&resampled, &reference);
+    assert!(
+        block < 0.08,
+        "unbiased visibility-checked DI should have no shadow-edge halo: worst block diff {block}"
+    );
+}
+
+#[test]
+fn temporal_reprojection_carries_reservoirs_across_camera_motion() {
+    let Some(ctx) = context() else { return };
+    let mut s = closed_room(0.9);
+    let mut r = Renderer::new(&ctx, &s).unwrap();
+    r.set_restir(Some(gi()));
+
+    // Frame 0: accumulate reservoirs at initial camera pose.
+    let mut acc0 = r.new_accumulation(64, 64, false).unwrap();
+    r.accumulate(&mut acc0, 16).unwrap();
+
+    // Frame 1: shift camera smoothly and reproject reservoirs using Motion Vectors.
+    s.advance_frame(FrameTime::at(1, 1.0 / 24.0));
+    let mut cam1 = *s.camera();
+    cam1.transform[0][3] += 0.08;
+    s.set_camera(cam1);
+    let changes = s.take_changes();
+    r.update(&s, &changes).unwrap();
+
+    let mut acc1_mega = r.new_accumulation(64, 64, false).unwrap();
+    r.reproject_restir(&acc0, &mut acc1_mega).unwrap();
+    r.accumulate(&mut acc1_mega, 8).unwrap();
+    let mega = acc1_mega.mean();
+    assert!(mega.iter().flatten().all(|v| v.is_finite()));
+
+    // Wavefront must produce the exact same reprojected result as Megakernel.
+    r.set_integrator(Integrator::Wavefront);
+    let mut acc1_wf = r.new_accumulation(64, 64, false).unwrap();
+    r.reproject_restir(&acc0, &mut acc1_wf).unwrap();
+    r.accumulate(&mut acc1_wf, 8).unwrap();
+    assert_eq!(mega, acc1_wf.mean());
+
+    // Compare against a clean reference at the frame-1 camera pose.
+    r.set_integrator(Integrator::Megakernel);
+    r.set_restir(None);
+    let reference = render(&r, 1024);
+    let err = (mean(&mega) - mean(&reference)).abs() / mean(&reference);
+    assert!(
+        err < 0.08,
+        "reprojected ReSTIR GI frame 1 should match reference: err={err}"
+    );
 }

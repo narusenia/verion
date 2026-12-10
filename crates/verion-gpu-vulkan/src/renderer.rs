@@ -316,6 +316,7 @@ pub struct Accumulation {
     /// ReSTIR only: the reservoirs (80 floats per pixel, `RESTIR_FLOATS_PER_PIXEL`), the setting the
     /// accumulation started with, and their size in bytes.
     restir: Option<(Buffer, Restir, usize)>,
+    restir_has_prev: bool,
     gbuffer: Option<stylize::GbufferBuffers>,
 }
 
@@ -640,6 +641,7 @@ impl RayTracingBackend for Renderer {
             pixel_stats: None,
             adaptive: None,
             restir: None,
+            restir_has_prev: false,
             gbuffer: None,
         })
     }
@@ -659,18 +661,23 @@ impl RayTracingBackend for Renderer {
         base[43] = self.seed;
         if acc.samples == 0 {
             acc.adaptive = self.adaptive;
-            acc.restir = match self.restir {
-                Some(r) => {
-                    let bytes = acc.pixels() * RESTIR_FLOATS_PER_PIXEL * 4;
-                    Some((
-                        self.ctx.zeroed(bytes as u64, RESULT, "reservoirs")?,
-                        r,
-                        bytes,
-                    ))
-                }
-                None => None,
-            };
+            if acc.restir.as_ref().map(|r| r.1) != self.restir {
+                acc.restir = match self.restir {
+                    Some(r) => {
+                        let bytes = acc.pixels() * RESTIR_FLOATS_PER_PIXEL * 4;
+                        Some((
+                            self.ctx.zeroed(bytes as u64, RESULT, "reservoirs")?,
+                            r,
+                            bytes,
+                        ))
+                    }
+                    None => None,
+                };
+                acc.restir_has_prev = false;
+            }
         }
+        base[99] = u32::from(acc.restir_has_prev);
+        acc.restir_has_prev = false;
         if acc.restir.as_ref().map(|r| r.1) != self.restir {
             return Err(Error::Scene(
                 "ReSTIR was switched mid-accumulation; start a new accumulation".into(),
@@ -1122,5 +1129,9 @@ impl RayTracingBackend for Renderer {
         grade: &PostGrade,
     ) -> Result<Vec<[f32; 3]>, Error> {
         self.run_stylized(acc, scene, grade)
+    }
+
+    fn reproject_restir(&self, prev: &Accumulation, cur: &mut Accumulation) -> Result<(), Error> {
+        self.run_restir_reproject(prev, cur)
     }
 }

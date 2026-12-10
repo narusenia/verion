@@ -89,6 +89,16 @@ pub trait RayTracingBackend: Sized {
         scene: &Scene,
         grade: &PostGrade,
     ) -> Result<Vec<[f32; 3]>, Self::Error>;
+    /// Reprojects ReSTIR DI/GI reservoirs from `prev` into a fresh accumulation `cur` using the
+    /// current frame's Motion Vector G-Buffer (M8 item 5). No-op when ReSTIR is off, Motion Blur
+    /// or DoF is active, sizes differ, or `cur` already has samples.
+    fn reproject_restir(
+        &self,
+        _prev: &Self::Accumulation,
+        _cur: &mut Self::Accumulation,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// The neural radiance cache (M7, REQ-ACC-004): the second vertex of a diffuse path asks a small network for the
