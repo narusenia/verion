@@ -97,7 +97,7 @@
 - `"texture"` は、画像の幅が丸い帯（`size`）の直径に合うように中心へ置き、`angle` だけ回す。画像の色がそのままハイライトになり（画像の外は 0）、`feather` と `ramp` は効かない。画像が使えないと警告を出し、層を無視する
 - `ramp` があるとき、帯の代わりに段で決める。応答は `clamp(1 − (1 − N·H) / size, 0, 1)`（ハイライトの中心が 1、`size` の縁が 0）で、`thresholds` はこの値に対する境界。`palette` はハイライトの色の乗数で、`palette[0]` がハイライトの外側の値（通常は [0, 0, 0]）。`feather` と `lightWrap` も `toonRamp` と同じ意味で効く。`size` は応答の範囲を決める
 
-### `outlineStyle`（REQ-STY-009 の最小版）
+### `outlineStyle`（REQ-STY-009、M8 項目 10）
 
 物体の輪郭と折れ目に線を引く。非物理で、隣の画素を見る後段（PostProcess）で作る。
 
@@ -107,8 +107,44 @@
 | `width` | number | 1〜8（画素） | 2 | 線の太さ。物体の内側へ伸びる |
 | `depthThreshold` | number | 0〜1 | 0.05 | 隣との深度差の割合。超えると輪郭 |
 | `creaseAngle` | number | 0〜180（度） | 45 | 隣との法線の角度差。超えると折れ目 |
+| `smoothness` | number | 0〜1 | 0.5 | 閾値・半径の連続ランプ幅と 4x4 coverage サブ画素補間（0 で二値、時間的ちらつきを抑制） |
+| `distanceFade` | number | 0 以上 | 0 | 線幅の距離減衰を始める基準距離（0 で無効、遠方で `distanceFade / depth` に減衰し 1 px 未満は不透明度でフェード） |
+| `widthMask` | textureInfo | `index` 必須（リニア） | なし | UV ごとに線幅を掛けるグレースケールマスク（赤チャンネル 0〜1） |
 
 - すべて省略できる。線の不透明度は `hybridSurface.outline`（0 で線なし、1 で完全）。`outlineStyle` を書いても `outline` が 0 なら線は出ない
+
+### `faceShadow`（REQ-STY-009、M8 項目 11）
+
+顔用の SDF（Signed Distance Field）影コントローラ。ライトの方位角と SDF 値を比較して直接拡散を置き換え、カメラ・ライト・頭部の移動で顔の影が破綻しないようにする。非物理。
+
+| プロパティ | 型 | 範囲 | 既定 | 内容 |
+|---|---|---|---|---|
+| `sdfTexture` | textureInfo | `index` 必須（リニア） | なし | 2D グレースケール SDF 画像（`+right` 側ライト基準、赤チャンネル 0〜1）。省略時はメッシュの頂点属性 `_VERION_FACE_SDF`（Blender では `verion_face_sdf`）を使う |
+| `forward` | number[3] | 有限・非ゼロ | [0, 0, 1] | オブジェクト空間での顔の正面軸（インスタンス変換でワールド空間へ追従） |
+| `right` | number[3] | 有限・`forward` と非平行 | [1, 0, 0] | オブジェクト空間での顔の右軸 |
+| `shadowColor` | number[3] | 各値 0 以上の有限値 | [0.5, 0.45, 0.5] | 影部分の乗数色（線形 Rec.709） |
+| `feather` | number | 0〜1 | 0.05 | SDF 境界のぼかし幅 |
+| `offset` | number | −1〜1 | 0 | 閾値のオフセット（正で影が広がる） |
+| `strength` | number | 0〜1 | 1 | 適用強さ（`hybridSurface.diffuse` と乗算） |
+| `flip` | boolean | true / false | false | 左右判定の反転 |
+
+### `hairHighlight`（REQ-STY-009、M8 項目 11）
+
+UV の `+V` 方向から導いた毛流れ接線を使う Kajiya-Kay 型の異方性髪ハイライト（天使の輪）。直接鏡面を `hybridSurface.specular` の割合で置き換える。非物理。
+
+| プロパティ | 型 | 範囲 | 既定 | 内容 |
+|---|---|---|---|---|
+| `color` | number[3] | 各値 0 以上の有限値 | [1, 1, 1] | 主ハイライト色（線形 Rec.709） |
+| `strength` | number | 0 以上の有限値 | 1 | 主ハイライトの強さ |
+| `size` | number | 0〜1 | 0.05 | `1 − sin(T, H)` に対する帯の幅 |
+| `feather` | number | 0〜1 | 0.02 | 帯の縁のぼかし幅 |
+| `shift` | number | −1〜1 | 0 | 主ハイライトの法線方向への接線シフト |
+| `shiftTexture` | textureInfo | `index` 必須（リニア） | なし | 毛束ごとのシフト量を与えるグレースケール画像（0.5 基準） |
+| `shiftScale` | number | 0〜2 | 0.2 | `shiftTexture` の振幅 |
+| `angle` | number | −180〜180（度） | 0 | 接線平面内での毛流れ回転角（0 で UV `+V`） |
+| `secondaryColor` | number[3] | 各値 0 以上の有限値 | [0.8, 0.7, 0.6] | セカンダリハイライト色（線形 Rec.709） |
+| `secondaryStrength` | number | 0 以上の有限値 | 0 | セカンダリの強さ（0 で無効） |
+| `secondaryShift` | number | −1〜1 | 0.15 | セカンダリの接線シフト |
 
 ### `matcap`（REQ-STY-012）
 

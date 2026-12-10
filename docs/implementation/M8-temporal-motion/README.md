@@ -27,10 +27,10 @@
 | 7 | Motion Blur（物理）: シャッターの区間でレイに時刻を持たせ、Transform とカメラを補間する。変形メッシュの扱い、Metal と Vulkan の加速構造がどこまで時刻つきの instance を持てるかを、最初に小さな実験（spike）で確かめる。使えない Backend では、BLAS の時刻ごとの複製か、Motion Blur なしの扱いを選ぶ。Reference でも使える（物理の効果）。ReSTIR・Temporal は Motion Blur では Fallback する（M5 の受入条件） | REQ-ACC-005 / REQ-GPU-006 | 進行中（物理カメラ Motion Blur + ReSTIR 自動 Fallback 実装済み、剛体/変形 AS スパイク残り） |
 | 8 | ReSTIR PT の判断（M7 から移した。ADR-0016）: 動画での再利用の効果と、経路全体のシフト写像（再接続の条件、Jacobian）の費用を、5 の結果と並べて測り、入れるか決める。結果は REQ-ACC-002 の書き換えを伴うので、利用者に確認してから反映する | REQ-ACC-002 | 未着手 |
 | 9 | NRC の動画での扱い: 編集で捨てて学習し直す（M7、ADR-0022）か、継続学習で追従するかを、動きのあるシーンで測る。評価は同画質到達時間と、フレーム間の明るさのゆらぎ（M7 の測定では全体の明るさが 1.6%、NRC なしは 0.8%）。結果が悪ければ NRC は現状のまま（既定は無効、静止画向け） | REQ-ACC-004 | 未着手 |
-| 10 | 輪郭線の時間的安定性: 線の跳ね、一次ヒットの AOV が画素中心 1 本であることによる境界のジャギーの点滅（REQ-QA-003 の「Toon 境界のエイリアシング」）。時間方向の安定化（サブ画素のずらし、履歴との混ぜ）を測って選ぶ。`OutlineStyle` の最小版は M2 で済 | REQ-STY-009 / REQ-QA-003 | 未着手 |
-| 11 | `FaceShadowController`（Face SDF）と `HairHighlight`: 独立した Pass、IR と glTF・Blender の変換、Lighting AOV と非物理の印。ライトとカメラを動かしても顔影が破綻せず、髪のハイライトが跳ねないこと。入力（Face SDF のテクスチャか頂点属性か、髪の接線）は要確認 | REQ-STY-009 | 未着手 |
+| 10 | 輪郭線の時間的安定性: 線の跳ね、一次ヒットの AOV が画素中心 1 本であることによる境界のジャギーの点滅（REQ-QA-003 の「Toon 境界のエイリアシング」）。時間方向の安定化（サブ画素のずらし、履歴との混ぜ）を測って選ぶ。`OutlineStyle` の最小版は M2 で済 | REQ-STY-009 / REQ-QA-003 | 完了（`smoothness` 連続ランプ・4x4 coverage AA・距離減衰・UV 線幅マスク、Vulkan 実機確認は Windows 待ち） |
+| 11 | `FaceShadowController`（Face SDF）と `HairHighlight`: 独立した Pass、IR と glTF・Blender の変換、Lighting AOV と非物理の印。ライトとカメラを動かしても顔影が破綻せず、髪のハイライトが跳ねないこと。入力（Face SDF のテクスチャか頂点属性か、髪の接線）は要確認 | REQ-STY-009 | 完了（2D SDF＋頂点属性両対応、UV `+V` 接線＋シフトマップ＋セカンダリ、Vulkan 実機確認は Windows 待ち） |
 | 12 | PostProcess: ブルームと色収差。Stylization の後段の画面空間の Pass で、非物理出力とし、Reference モードでは無効にして、EXR のメタデータに記録する（REQ-STY-011）。ブルームは動画でちらつかない（明るい画素の閾値で跳ねない）ことを 1 の指標で見る | REQ-STY-011 | 完了（GPU/CPU 一致、ソフトニーブルーム・色収差・AgX/ACES/Neutral トーンマッパー） |
-| 13 | 連携: Blender の連番レンダー（フレーム範囲、シャッター（Motion Blur）の設定、Cycles との比較）、Viewer の再生とカメラ移動での履歴、IPR のタイムラインのスクラブ。スイッチは既定を保守的にし、非物理の印を表示する | REQ-DCC-001 / REQ-DCC-002 / REQ-VIEW-003 | 未着手 |
+| 13 | 連携: Blender の連番レンダー（フレーム範囲、シャッター（Motion Blur）の設定、Cycles との比較）、Viewer の再生とカメラ移動での履歴、IPR のタイムラインのスクラブ。スイッチは既定を保守的にし、非物理の印を表示する | REQ-DCC-001 / REQ-DCC-002 / REQ-VIEW-003 | 進行中（Viewer DoF 独立フォーカス・Alt+クリック合焦・Motion Blur シャッター・glTF タイムライン再生済み、Blender 連番残り） |
 | 14 | Vulkan 版（RTX 3080）: 3・4・5・7・10〜12 を同じ Slang で通す。Metal との画像一致（REQ-GPU-007）。Motion Blur の加速構造は 7 の実験の結果に従う | REQ-GPU-006 / REQ-GPU-007 | 未着手 |
 | 15 | 評価（続けるかの判断）: 動画の評価シーンで、時間的安定性の指標、同画質到達時間（Temporal を使う・使わない）、追加の GPU 時間と VRAM、Reference との偏りを測る。基準を満たさない機能は、無効のまま結果を ADR に記録する | REQ-QA-003 / REQ-PERF-001 / REQ-ACC-005 | 未着手 |
 
@@ -53,7 +53,7 @@
 - ~~2 の入口: アニメーションを glTF の animation から読むか、Blender の連番だけにするか、両方か。~~ 決定済み（両方。2026-12-10）。Viewer の再生範囲だけ実装時に確認する
 - 7 の Backend 差: Vulkan RT で時刻つき instance が使えない GPU の扱い（Motion Blur の最小スパイクの結果を見て決める）
 - 8 の結果の反映（REQ-ACC-002 の書き換え）
-- 11 の Face SDF と髪の入力（どの形式をキャラ制作側に求めるか）
+- ~~11 の Face SDF と髪の入力（どの形式をキャラ制作側に求めるか）~~ 決定済み（2026-12-10: Face SDF は 2D テクスチャ＋頂点属性の両方、髪ハイライト接線は UV `+V` 導出＋角度オフセット・シフトマップ任意対応）
 - REQ-ACC-004 に「選択式の機能。既定は無効」と明記するか（M7 から持ち越し）
 - Octane との同画質到達時間の比較の時期（M5 から持ち越し。Blender 連携後に実機が要る）
 
