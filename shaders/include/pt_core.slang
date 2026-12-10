@@ -28,7 +28,8 @@ StructuredBuffer<uint> params;      // 0 width, 1 height, 2 tan(fov/2), 3 apertu
                                     // 37 ReSTIR initial candidates per pixel, 38 ReSTIR history cap (samples a reused reservoir counts for),
                                     // 39 / 40 lens shift x and y (floats, half-image extents), 41 virtual main light present, 42 transparent background, 43 seed (offsets the random streams),
                                     // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits), 81 has_translucent,
-                                    // 82 Russian roulette start depth, 83 indirect radiance clamp (float, 0 = off), 84 ReSTIR spatial radius (px), 85 ReSTIR spatial neighbours
+                                    // 82 Russian roulette start depth, 83 indirect radiance clamp (float, 0 = off), 84 ReSTIR spatial radius (px), 85 ReSTIR spatial neighbours,
+                                    // 86..97 previous camera-to-world 3x4 (floats), 98 shutter fraction in [0, 1] (0 = no camera motion blur), 99 pad
 RWStructuredBuffer<float> accum;    // running radiance sum, xyz per pixel
 StructuredBuffer<float> emitters;   // 16 words per emissive world-space triangle: p0, p1, p2, radiance rgb, area, selection pdf, 2 pad
 StructuredBuffer<float> emitCdf;    // O(1) alias table (prob, alias_bits) per emitter triangle
@@ -647,12 +648,45 @@ PathState generatePathFor(uint px, uint py, uint sample)
     float3 lens = float3(lensR * cos(lensA), lensR * sin(lensA), 0.0);
     float3 dc = normalize(focal - lens);
     PathState s;
-    for (uint r = 0; r < 3; r++)
+    float shutterFrac = pf(98);
+    if (shutterFrac > 0.0)
     {
-        s.org[r] = asfloat(params[8 + 4 * r]) * lens.x + asfloat(params[9 + 4 * r]) * lens.y + asfloat(params[10 + 4 * r]) * lens.z + asfloat(params[11 + 4 * r]);
-        s.dir[r] = asfloat(params[8 + 4 * r]) * dc.x + asfloat(params[9 + 4 * r]) * dc.y + asfloat(params[10 + 4 * r]) * dc.z;
+        float st = rng.next() * shutterFrac;
+        float3 cx = lerp(
+            float3(pf(8), pf(12), pf(16)),
+            float3(pf(86), pf(90), pf(94)),
+            st
+        );
+        float3 cy = lerp(
+            float3(pf(9), pf(13), pf(17)),
+            float3(pf(87), pf(91), pf(95)),
+            st
+        );
+        float3 cz = lerp(
+            float3(pf(10), pf(14), pf(18)),
+            float3(pf(88), pf(92), pf(96)),
+            st
+        );
+        float3 cp = lerp(
+            float3(pf(11), pf(15), pf(19)),
+            float3(pf(89), pf(93), pf(97)),
+            st
+        );
+        cz = normalize(cz);
+        cx = normalize(cross(cy, cz));
+        cy = cross(cz, cx);
+        s.org = cx * lens.x + cy * lens.y + cz * lens.z + cp;
+        s.dir = normalize(cx * dc.x + cy * dc.y + cz * dc.z);
     }
-    s.dir = normalize(s.dir);
+    else
+    {
+        for (uint r = 0; r < 3; r++)
+        {
+            s.org[r] = asfloat(params[8 + 4 * r]) * lens.x + asfloat(params[9 + 4 * r]) * lens.y + asfloat(params[10 + 4 * r]) * lens.z + asfloat(params[11 + 4 * r]);
+            s.dir[r] = asfloat(params[8 + 4 * r]) * dc.x + asfloat(params[9 + 4 * r]) * dc.y + asfloat(params[10 + 4 * r]) * dc.z;
+        }
+        s.dir = normalize(s.dir);
+    }
     s.thr = float3(1.0);
     s.rng = rng.state;
     s.cls = 0;

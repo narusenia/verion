@@ -174,6 +174,7 @@ pub struct Renderer {
     info: SceneInfo,
     view: View,
     prev_view: Option<View>,
+    shutter_fraction: f32,
     multiscatter: bool,
     path_config: PathConfig,
     normals: OnceCell<Result<Pipeline, Error>>,
@@ -278,6 +279,7 @@ impl Renderer {
             info: packed.info,
             view: packed.view,
             prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
+            shutter_fraction: pack::shutter_fraction(scene),
             multiscatter: true,
             path_config: PathConfig::default(),
             normals: pipelines.0,
@@ -323,6 +325,7 @@ impl Renderer {
             self.view = View::new(scene.camera());
         }
         self.prev_view = scene.prev_frame().map(|p| View::new(&p.camera));
+        self.shutter_fraction = pack::shutter_fraction(scene);
         if scene.prev_frame().is_some() {
             let prev_inst = pack::pack_prev_instances(scene);
             self.prev_instances = upload(&self.ctx, &prev_inst)?;
@@ -1266,6 +1269,7 @@ impl RayTracingBackend for Renderer {
             self.restir,
         );
         pack::apply_path_config(&mut params, self.path_config);
+        pack::apply_camera_motion(&mut params, self.prev_view.as_ref(), self.shutter_fraction);
         params[43] = self.seed;
         if let Some(s) = self.nrc {
             if self.restir.is_some() {

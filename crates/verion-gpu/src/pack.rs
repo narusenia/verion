@@ -16,7 +16,7 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 /// Maximum number of material textures in `TexHeap` (`shaders/include/tex_heap.slang`).
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
-pub const PARAM_WORDS: usize = 86;
+pub const PARAM_WORDS: usize = 100;
 pub const MATERIAL_WORDS: usize = 24;
 pub const LIGHT_WORDS: usize = 16;
 
@@ -1032,6 +1032,43 @@ pub fn apply_path_config(params: &mut [u32; PARAM_WORDS], cfg: crate::PathConfig
     params[7] = cfg.max_depth.clamp(1, MAX_DEPTH_CAP);
     params[82] = cfg.rr_start_depth;
     params[83] = cfg.indirect_clamp.max(0.0).to_bits();
+}
+
+/// Computes the shutter fraction `(shutter_close - shutter_open) / (cur_time - prev_time)` in `[0, 1]`
+/// from `scene.frame_time()` and `scene.prev_frame()`.
+pub fn shutter_fraction(scene: &Scene) -> f32 {
+    let ft = scene.frame_time();
+    if !ft.has_shutter() {
+        return 0.0;
+    }
+    let Some(prev) = scene.prev_frame() else {
+        return 0.0;
+    };
+    let dt = (ft.time - prev.frame_time.time).abs();
+    if dt <= 1e-6 {
+        return 0.0;
+    }
+    ((ft.shutter_close - ft.shutter_open) / dt).clamp(0.0, 1.0)
+}
+
+/// Writes the previous camera matrix (`params[86..98]`) and `shutter_fraction` (`params[98]`) for
+/// physical camera motion blur. When active, disables ReSTIR (`params[36] = 0`) per M5 fallback rules.
+pub fn apply_camera_motion(
+    params: &mut [u32; PARAM_WORDS],
+    prev: Option<&View>,
+    shutter_fraction: f32,
+) {
+    if shutter_fraction > 0.0
+        && let Some(p) = prev
+    {
+        for (dst, src) in params[86..98].iter_mut().zip(&p.camera[4..16]) {
+            *dst = src.to_bits();
+        }
+        params[98] = shutter_fraction.clamp(0.0, 1.0).to_bits();
+        params[36] = 0; // Motion Blur falls back from ReSTIR to unbiased path tracing
+    } else {
+        params[98] = 0.0f32.to_bits();
+    }
 }
 
 #[cfg(test)]

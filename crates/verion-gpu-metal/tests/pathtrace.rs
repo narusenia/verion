@@ -1790,3 +1790,52 @@ fn ies_profile_and_light_linking_shape_a_point_light() {
     // The instance is not in the light's group: no light at all.
     assert!(at(false, 2, 0.0) < 0.01 * plain, "unlinked");
 }
+
+#[test]
+fn camera_motion_blur_averages_across_the_shutter_interval() {
+    let Some(ctx) = context() else { return };
+    // Emissive quad covering x in [0, 4], y in [-4, 4], z = 0 against a black background.
+    let mut s = Scene::new();
+    let mesh = s.add_mesh(
+        Mesh::new(
+            vec![
+                [0.0, -4.0, 0.0],
+                [4.0, -4.0, 0.0],
+                [4.0, 4.0, 0.0],
+                [0.0, 4.0, 0.0],
+            ],
+            None,
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap(),
+    );
+    let mat = s.add_material(material([0.0; 3], [1.0, 0.0, 0.0]));
+    s.add_instance(Instance {
+        mesh,
+        material: mat,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    let mut cam = Camera::default();
+    cam.transform[0][3] = -0.5;
+    cam.transform[2][3] = 3.0;
+    s.set_camera(cam);
+    s.set_frame_time(verion_scene::FrameTime::at(0, 0.0));
+    let _ = s.take_changes();
+
+    // Advance camera from x = -0.5 (black) to x = +0.5 (red) with full-frame shutter [0, 1].
+    s.advance_frame(verion_scene::FrameTime::at(1, 1.0).with_shutter(-0.5, 0.5));
+    cam.transform[0][3] = 0.5;
+    s.set_camera(cam);
+
+    let img = Renderer::new(&ctx, &s)
+        .unwrap()
+        .render(33, 33, 256)
+        .unwrap();
+    let center = img[16 * 33 + 16][0];
+    assert!(
+        (center - 0.5).abs() < 0.08,
+        "center pixel should blur to ~0.5 across x=[-0.5, +0.5], got {center}"
+    );
+}
