@@ -1,0 +1,478 @@
+//! C ABI enums, POD descriptors and status/error helpers.
+
+use std::{
+    cell::RefCell,
+    ffi::{CStr, CString, c_char},
+    ptr,
+};
+
+use verion_gpu::{Adaptive, Integrator, NrcSettings, Restir};
+use verion_render::{Denoise, DenoiseDevice, DenoiseStage, Mode, Settings};
+use verion_scene::ColorSpace;
+use verion_stylization::ColorGrade;
+
+pub const VERION_CAPI_ABI_VERSION: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionStatus {
+    Ok = 0,
+    InvalidArgument = 1,
+    NullPointer = 2,
+    IndexOutOfRange = 3,
+    Io = 4,
+    Runtime = 5,
+    AlreadyTaken = 6,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionColorSpace {
+    LinearRec709 = 0,
+    AcesCg = 1,
+}
+
+impl From<VerionColorSpace> for ColorSpace {
+    fn from(cs: VerionColorSpace) -> Self {
+        match cs {
+            VerionColorSpace::LinearRec709 => Self::LinearRec709,
+            VerionColorSpace::AcesCg => Self::AcesCg,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionMode {
+    Reference = 0,
+    Interactive = 1,
+    Stylized = 2,
+}
+
+impl From<VerionMode> for Mode {
+    fn from(m: VerionMode) -> Self {
+        match m {
+            VerionMode::Reference => Self::Reference,
+            VerionMode::Interactive => Self::Interactive,
+            VerionMode::Stylized => Self::Stylized,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionIntegrator {
+    Megakernel = 0,
+    Wavefront = 1,
+}
+
+impl From<VerionIntegrator> for Integrator {
+    fn from(i: VerionIntegrator) -> Self {
+        match i {
+            VerionIntegrator::Megakernel => Self::Megakernel,
+            VerionIntegrator::Wavefront => Self::Wavefront,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionLightKind {
+    Point = 0,
+    Directional = 1,
+    Spot = 2,
+    Environment = 3,
+    EnvironmentMap = 4,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionDenoiseDevice {
+    None = 0,
+    Cpu = 1,
+    Cuda = 2,
+    Hip = 3,
+    Metal = 4,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionDenoiseStage {
+    Input = 0,
+    Output = 1,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VerionRenderSettings {
+    pub mode: VerionMode,
+    pub width: u32,
+    pub height: u32,
+    pub spp: u32,
+    pub integrator: VerionIntegrator,
+    pub multiscatter: bool,
+    pub lighting_aovs: bool,
+    pub seed: u32,
+    pub clean_spp: u32,
+    pub adaptive_enabled: bool,
+    pub adaptive_threshold: f32,
+    pub adaptive_min_spp: u32,
+    pub restir_enabled: bool,
+    pub restir_di: bool,
+    pub restir_gi: bool,
+    pub restir_candidates: u32,
+    pub restir_history: u32,
+    pub nrc_enabled: bool,
+    pub nrc_batch: u32,
+    pub nrc_warmup_steps: u32,
+    pub nrc_steps_per_spp: u32,
+    pub nrc_trust: f32,
+    pub denoise_device: VerionDenoiseDevice,
+    pub denoise_stage: VerionDenoiseStage,
+    pub grade_exposure: f32,
+    pub grade_saturation: f32,
+    pub grade_white_balance: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VerionMaterialDesc {
+    pub base_color: [f32; 3],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub transmission: f32,
+    pub ior: f32,
+    pub clearcoat: f32,
+    pub clearcoat_roughness: f32,
+    pub sheen_color: [f32; 3],
+    pub sheen_roughness: f32,
+    pub dispersion: f32,
+    pub opacity: f32,
+    pub emission: [f32; 3],
+    pub normal_scale: f32,
+    /// Image index, or `-1` for none.
+    pub base_color_texture: i32,
+    /// Image index, or `-1` for none.
+    pub metallic_roughness_texture: i32,
+    /// Image index, or `-1` for none.
+    pub emission_texture: i32,
+    /// Image index, or `-1` for none.
+    pub normal_texture: i32,
+    /// Image index, or `-1` for none.
+    pub opacity_texture: i32,
+    /// Optional UTF-8 JSON string of `VERION_materials_stylization` (nullable).
+    pub stylization_json: *const c_char,
+    /// Optional array of image indices referenced by `stylization_json`.
+    pub stylization_images: *const u32,
+    pub stylization_image_count: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VerionLightDesc {
+    pub kind: VerionLightKind,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub inner_cone: f32,
+    pub outer_cone: f32,
+    /// Image index for `VERION_LIGHT_KIND_ENVIRONMENT_MAP`, or `-1`.
+    pub image: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VerionCameraDesc {
+    /// Camera-to-world 3x4 row-major matrix, looking down -Z.
+    pub transform: [f32; 12],
+    pub vertical_fov: f32,
+    pub focus_distance: f32,
+    pub aperture_radius: f32,
+    pub shift: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VerionSceneStats {
+    pub meshes: usize,
+    pub images: usize,
+    pub materials: usize,
+    pub instances: usize,
+    pub lights: usize,
+    pub triangles: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VerionJobStats {
+    pub has_first_frame_s: bool,
+    pub first_frame_s: f64,
+    pub has_clean_s: bool,
+    pub clean_s: f64,
+    pub edits: u32,
+    pub update_s: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VerionLatestView {
+    pub version: u64,
+    pub samples: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Row-major `(height, width, 4)` RGBA float32 pixels, valid until `verion_latest_destroy`.
+    pub rgba: *const f32,
+    pub pixel_count: usize,
+}
+
+pub(crate) struct ApiError {
+    pub status: VerionStatus,
+    pub message: String,
+}
+
+impl ApiError {
+    pub(crate) fn new(status: VerionStatus, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn invalid(msg: impl std::fmt::Display) -> Self {
+        Self::new(VerionStatus::InvalidArgument, msg.to_string())
+    }
+
+    pub(crate) fn null(what: &str) -> Self {
+        Self::new(VerionStatus::NullPointer, format!("{what} is null"))
+    }
+
+    pub(crate) fn index(msg: impl Into<String>) -> Self {
+        Self::new(VerionStatus::IndexOutOfRange, msg)
+    }
+
+    pub(crate) fn runtime(msg: impl Into<String>) -> Self {
+        Self::new(VerionStatus::Runtime, msg)
+    }
+}
+
+thread_local! {
+    static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn clear_last_error() {
+    LAST_ERROR.with(|e| *e.borrow_mut() = None);
+}
+
+pub(crate) fn set_last_error(msg: &str) {
+    let clean = msg.replace('\0', " ");
+    let c = CString::new(clean).unwrap_or_default();
+    LAST_ERROR.with(|e| *e.borrow_mut() = Some(c));
+}
+
+pub(crate) fn run_ffi<F>(f: F) -> VerionStatus
+where
+    F: FnOnce() -> Result<(), ApiError>,
+{
+    clear_last_error();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(())) => VerionStatus::Ok,
+        Ok(Err(e)) => {
+            set_last_error(&e.message);
+            e.status
+        }
+        Err(_) => {
+            set_last_error("unexpected panic inside verion-capi");
+            VerionStatus::Runtime
+        }
+    }
+}
+
+pub(crate) unsafe fn cstr_to_str<'a>(p: *const c_char, what: &str) -> Result<&'a str, ApiError> {
+    if p.is_null() {
+        return Err(ApiError::null(what));
+    }
+    // SAFETY: caller guarantees `p` is a valid NUL-terminated string.
+    unsafe { CStr::from_ptr(p) }
+        .to_str()
+        .map_err(|_| ApiError::invalid(format!("{what} is not valid UTF-8")))
+}
+
+pub(crate) unsafe fn opt_cstr_to_str<'a>(
+    p: *const c_char,
+    what: &str,
+) -> Result<Option<&'a str>, ApiError> {
+    if p.is_null() {
+        Ok(None)
+    } else {
+        // SAFETY: `p` is non-null; caller guarantees NUL-terminated string.
+        unsafe { cstr_to_str(p, what) }.map(Some)
+    }
+}
+
+pub(crate) unsafe fn slice_from_raw<'a, T>(
+    ptr: *const T,
+    len: usize,
+    what: &str,
+) -> Result<&'a [T], ApiError> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err(ApiError::null(what));
+    }
+    // SAFETY: caller guarantees `ptr` points to `len` initialized `T` elements.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<(Settings, u32), ApiError> {
+    let mut out = Settings::new(s.mode.into(), s.width, s.height, s.spp);
+    out.integrator = s.integrator.into();
+    out.multiscatter = s.multiscatter;
+    out.lighting_aovs = s.lighting_aovs;
+    out.seed = s.seed;
+    if s.adaptive_enabled {
+        out.adaptive = Some(Adaptive {
+            threshold: s.adaptive_threshold,
+            min_spp: s.adaptive_min_spp,
+        });
+    }
+    if s.restir_enabled {
+        out.restir = Some(Restir {
+            di: s.restir_di,
+            gi: s.restir_gi,
+            candidates: s.restir_candidates,
+            history: s.restir_history,
+        });
+    }
+    if s.nrc_enabled {
+        out.nrc = Some(NrcSettings {
+            batch: s.nrc_batch,
+            warmup_steps: s.nrc_warmup_steps,
+            steps_per_spp: s.nrc_steps_per_spp,
+            trust: s.nrc_trust,
+        });
+    }
+    out.denoise = match s.denoise_device {
+        VerionDenoiseDevice::None => None,
+        dev => Some(Denoise {
+            device: match dev {
+                VerionDenoiseDevice::Cpu => DenoiseDevice::Cpu,
+                VerionDenoiseDevice::Cuda => DenoiseDevice::Cuda,
+                VerionDenoiseDevice::Hip => DenoiseDevice::Hip,
+                VerionDenoiseDevice::Metal => DenoiseDevice::Metal,
+                VerionDenoiseDevice::None => unreachable!(),
+            },
+            stage: match s.denoise_stage {
+                VerionDenoiseStage::Input => DenoiseStage::Input,
+                VerionDenoiseStage::Output => DenoiseStage::Output,
+            },
+        }),
+    };
+    out.grade = ColorGrade {
+        exposure: s.grade_exposure,
+        saturation: s.grade_saturation,
+        white_balance: s.grade_white_balance,
+    };
+    out.validate().map_err(ApiError::invalid)?;
+    Ok((out, s.clean_spp))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn verion_abi_version() -> u32 {
+    VERION_CAPI_ABI_VERSION
+}
+
+/// Returns a thread-local NUL-terminated UTF-8 string describing the last error on the calling
+/// thread, or an empty string if the previous call succeeded.
+#[unsafe(no_mangle)]
+pub extern "C" fn verion_last_error() -> *const c_char {
+    LAST_ERROR.with(|e| match &*e.borrow() {
+        Some(c) => c.as_ptr(),
+        None => c"".as_ptr(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn verion_render_settings_default(
+    mode: VerionMode,
+    width: u32,
+    height: u32,
+    spp: u32,
+) -> VerionRenderSettings {
+    let ad = Adaptive::default();
+    let re = Restir::default();
+    let nr = NrcSettings::default();
+    let cg = ColorGrade::default();
+    VerionRenderSettings {
+        mode,
+        width,
+        height,
+        spp,
+        integrator: VerionIntegrator::Megakernel,
+        multiscatter: true,
+        lighting_aovs: false,
+        seed: 0,
+        clean_spp: 16,
+        adaptive_enabled: false,
+        adaptive_threshold: ad.threshold,
+        adaptive_min_spp: ad.min_spp,
+        restir_enabled: false,
+        restir_di: re.di,
+        restir_gi: re.gi,
+        restir_candidates: re.candidates,
+        restir_history: re.history,
+        nrc_enabled: false,
+        nrc_batch: nr.batch,
+        nrc_warmup_steps: nr.warmup_steps,
+        nrc_steps_per_spp: nr.steps_per_spp,
+        nrc_trust: nr.trust,
+        denoise_device: VerionDenoiseDevice::None,
+        denoise_stage: VerionDenoiseStage::Input,
+        grade_exposure: cg.exposure,
+        grade_saturation: cg.saturation,
+        grade_white_balance: cg.white_balance,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn verion_material_desc_default() -> VerionMaterialDesc {
+    let b = verion_scene::BaseBsdf::default();
+    VerionMaterialDesc {
+        base_color: b.base_color,
+        metallic: b.metallic,
+        roughness: b.roughness,
+        transmission: b.transmission,
+        ior: b.ior,
+        clearcoat: b.clearcoat,
+        clearcoat_roughness: b.clearcoat_roughness,
+        sheen_color: b.sheen_color,
+        sheen_roughness: b.sheen_roughness,
+        dispersion: b.dispersion,
+        opacity: b.opacity,
+        emission: b.emission,
+        normal_scale: b.normal_scale,
+        base_color_texture: -1,
+        metallic_roughness_texture: -1,
+        emission_texture: -1,
+        normal_texture: -1,
+        opacity_texture: -1,
+        stylization_json: ptr::null(),
+        stylization_images: ptr::null(),
+        stylization_image_count: 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn verion_light_desc_default(kind: VerionLightKind) -> VerionLightDesc {
+    VerionLightDesc {
+        kind,
+        color: [1.0; 3],
+        intensity: 1.0,
+        position: [0.0; 3],
+        direction: [0.0, 0.0, -1.0],
+        inner_cone: 0.0,
+        outer_cone: std::f32::consts::FRAC_PI_4,
+        image: -1,
+    }
+}
