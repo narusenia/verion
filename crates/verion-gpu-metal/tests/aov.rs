@@ -137,3 +137,19 @@ fn albedo_multiplies_the_base_color_texture() {
         assert!((got - want).abs() < 1e-4, "{a:?}");
     }
 }
+
+#[test]
+fn gbuffer_matches_separate_normals_and_aovs() {
+    let Some(ctx) = context() else { return };
+    let scene = scene(colored([0.2, 0.4, 0.6]));
+    let r = Renderer::new(&ctx, &scene).unwrap();
+    let want_n = r.render_normals(N as u32, N as u32).unwrap();
+    let want_a = r.render_aovs(N as u32, N as u32).unwrap();
+    let (got_n, got_a) = r.render_gbuffer(N as u32, N as u32).unwrap();
+    assert_eq!(got_n, want_n);
+    assert_eq!(got_a.albedo, want_a.albedo);
+    assert_eq!(got_a.depth, want_a.depth);
+    assert_eq!(got_a.object_id, want_a.object_id);
+    assert_eq!(got_a.material_id, want_a.material_id);
+    assert_eq!(got_a.coverage, want_a.coverage);
+}

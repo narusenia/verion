@@ -8,6 +8,7 @@
 #include "ggx_albedo.slang"
 #include "sheen_albedo.slang"
 #include "dielectric_albedo.slang"
+#include "tex_heap.slang"
 
 RaytracingAccelerationStructure scene;
 StructuredBuffer<float> positions;  // xyz per vertex, all meshes concatenated
@@ -26,16 +27,15 @@ StructuredBuffer<uint> params;      // 0 width, 1 height, 2 tan(fov/2), 3 apertu
                                     // (float), 34 adaptive minimum samples, 35 megakernel samples per dispatch, 36 ReSTIR DI enable,
                                     // 37 ReSTIR initial candidates per pixel, 38 ReSTIR history cap (samples a reused reservoir counts for),
                                     // 39 / 40 lens shift x and y (floats, half-image extents), 41 virtual main light present, 42 transparent background, 43 seed (offsets the random streams),
-                                    // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits)
+                                    // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits), 81 has_translucent
 RWStructuredBuffer<float> accum;    // running radiance sum, xyz per pixel
 StructuredBuffer<float> emitters;   // 16 words per emissive world-space triangle: p0, p1, p2, radiance rgb, area, selection pdf, 2 pad
-StructuredBuffer<float> emitCdf;    // cumulative selection probability per emitter triangle, last entry 1
+StructuredBuffer<float> emitCdf;    // O(1) alias table (prob, alias_bits) per emitter triangle
 StructuredBuffer<float> envPixels;  // environment map rgb per texel (scale applied), latitude-longitude, row-major from the top
-StructuredBuffer<float> envMarginal; // cumulative probability per row of luminance * sin(theta), last entry 1
-StructuredBuffer<float> envCond;    // cumulative probability per column within each row, last entry of each row 1
+StructuredBuffer<float> envMarginal; // O(1) alias table over rows of luminance * sin(theta)
+StructuredBuffer<float> envCond;    // O(1) alias table per row within columns
 StructuredBuffer<float> uvs;        // uv per vertex, all meshes concatenated (zero when a mesh has none)
-StructuredBuffer<float> texels;     // rgb texels, each texture's mip chain level 0 first
-StructuredBuffer<uint> texInfo;     // 4 words per texture: texel offset, width, height, mip level count
+StructuredBuffer<uint> texInfo;     // 4 words per texture: 0, width, height, mip level count
 StructuredBuffer<float> vnormals;   // xyz per vertex, all meshes concatenated (zero when a mesh has none)
 RWStructuredBuffer<float> lighting; // used only when params[28] != 0; 65 floats per pixel, running sums of the first-hit
                                     // lighting split: direct diffuse, indirect diffuse, specular, transmission, emission (rgb each),
@@ -288,32 +288,20 @@ float envPdf(float3 d)
     return lum(envTexel(i, j)) * pf(26);
 }
 
+uint sampleAlias(StructuredBuffer<float> table, uint base, uint n, float u)
+{
+    float x = u * float(n);
+    uint i = min(uint(x), n - 1u);
+    float f = x - float(i);
+    return f < table[base + 2u * i] ? i : asuint(table[base + 2u * i + 1u]);
+}
+
 float3 envSample(float u1, float u2, float u3, float u4, out float pdf, out float3 le)
 {
     uint w = params[24];
     uint h = params[25];
-    uint lo = 0;
-    uint hi = h - 1;
-    while (lo < hi)
-    {
-        uint mid = (lo + hi) / 2;
-        if (envMarginal[mid] >= u1)
-            hi = mid;
-        else
-            lo = mid + 1;
-    }
-    uint j = lo;
-    lo = 0;
-    hi = w - 1;
-    while (lo < hi)
-    {
-        uint mid = (lo + hi) / 2;
-        if (envCond[j * w + mid] >= u2)
-            hi = mid;
-        else
-            lo = mid + 1;
-    }
-    uint i = lo;
+    uint j = sampleAlias(envMarginal, 0u, h, u1);
+    uint i = sampleAlias(envCond, j * w * 2u, w, u2);
     float phi = ((i + u3) / w - 0.5) * 2.0 * PI;
     float theta = ((j + u4) / h) * PI;
     float st = sin(theta);
@@ -323,53 +311,15 @@ float3 envSample(float u1, float u2, float u3, float u4, out float pdf, out floa
 }
 
 
-float3 texelAt(uint base, uint w, uint h, int x, int y)
-{
-    uint xi = uint(((x % int(w)) + int(w)) % int(w));
-    uint yi = uint(((y % int(h)) + int(h)) % int(h));
-    uint o = 3 * (base + yi * w + xi);
-    return float3(texels[o], texels[o + 1], texels[o + 2]);
-}
-
-float3 bilinear(uint base, uint w, uint h, float2 uv)
-{
-    float fx = uv.x * w - 0.5;
-    float fy = uv.y * h - 0.5;
-    int x0 = int(floor(fx));
-    int y0 = int(floor(fy));
-    float tx = fx - x0;
-    float ty = fy - y0;
-    float3 a = lerp(texelAt(base, w, h, x0, y0), texelAt(base, w, h, x0 + 1, y0), tx);
-    float3 b = lerp(texelAt(base, w, h, x0, y0 + 1), texelAt(base, w, h, x0 + 1, y0 + 1), tx);
-    return lerp(a, b, ty);
-}
-
-// Repeat-wrapped trilinear lookup. `footprint` is the width of the ray cone in uv units.
+// Repeat-wrapped hardware trilinear lookup. `footprint` is the width of the ray cone in uv units.
 float3 sampleTexture(uint tex, float2 uv, float footprint)
 {
-    uint ti = tex * 4;
-    uint base = texInfo[ti];
-    uint w = texInfo[ti + 1];
-    uint h = texInfo[ti + 2];
-    uint levels = texInfo[ti + 3];
-    float lod = clamp(log2(max(footprint * float(max(w, h)), 1.0e-8)), 0.0, float(levels - 1));
-    uint l0 = uint(floor(lod));
-    float t = lod - float(l0);
-    uint off = base;
-    uint lw = w;
-    uint lh = h;
-    for (uint k = 0; k < l0; k++)
-    {
-        off += lw * lh;
-        lw = max(lw / 2, 1u);
-        lh = max(lh / 2, 1u);
-    }
-    float3 a = bilinear(off, lw, lh, uv);
-    if (l0 + 1 >= levels || t <= 0.0)
-        return a;
-    off += lw * lh;
-    float3 b = bilinear(off, max(lw / 2, 1u), max(lh / 2, 1u), uv);
-    return lerp(a, b, t);
+    uint ti = tex * 4u;
+    uint w = texInfo[ti + 1u];
+    uint h = texInfo[ti + 2u];
+    uint levels = texInfo[ti + 3u];
+    float lod = clamp(log2(max(footprint * float(max(w, h)), 1.0e-8)), 0.0, float(levels - 1u));
+    return texHeap.textures[NonUniformResourceIndex(tex)].SampleLevel(texHeap.linearSampler, uv, lod).rgb;
 }
 
 struct Surface
@@ -596,6 +546,7 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
 // the ray, so it needs no random stream and differs between samples because the ray does.
 bool occluded(float3 o, float3 d, float tmax)
 {
+    bool noTranslucent = (params[81] == 0);
     for (uint layer = 0; layer < 8; layer++)
     {
         RayDesc ray;
@@ -608,6 +559,8 @@ bool occluded(float3 o, float3 d, float tmax)
         while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return false;
+        if (noTranslucent)
+            return true;
         float opacity = opacityAt(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
         if (opacity >= 1.0)
             return true;
@@ -789,16 +742,7 @@ RestirPick restirDI(uint pixel, uint recv, float3 p, float3 n, float pHitT, Surf
         float ue = rng.next();
         float ua = rng.next();
         float ub = rng.next();
-        uint lo = 0;
-        uint hi = emitterCount - 1;
-        while (lo < hi)
-        {
-            uint mid = (lo + hi) / 2;
-            if (emitCdf[mid] >= ue)
-                hi = mid;
-            else
-                lo = mid + 1;
-        }
+        uint lo = sampleAlias(emitCdf, 0u, emitterCount, ue);
         uint o = lo * 16;
         float3 a = float3(emitters[o], emitters[o + 1], emitters[o + 2]);
         float3 b = float3(emitters[o + 3], emitters[o + 4], emitters[o + 5]);
@@ -1078,11 +1022,14 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float b1 = (d22 * dot(e3, e1) - d12 * dot(e3, e2)) / den;
         float b2 = (d11 * dot(e3, e2) - d12 * dot(e3, e1)) / den;
 
-        float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
-        if (opacity < 1.0 && rng.next() >= opacity)
+        if (params[81] != 0)
         {
-            org = hit + dir * 1.0e-4;
-            break;
+            float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
+            if (opacity < 1.0 && rng.next() >= opacity)
+            {
+                org = hit + dir * 1.0e-4;
+                break;
+            }
         }
         // shortcut: fixed 1e-4 ray offset assumes unit-scale scenes, scale it with scene bounds later.
         float3 p = hit + ng * 1.0e-4;
@@ -1362,16 +1309,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
             float ue = rng.next();
             float ua = rng.next();
             float ub = rng.next();
-            uint lo = 0;
-            uint hi = emitterCount - 1;
-            while (lo < hi)
-            {
-                uint mid = (lo + hi) / 2;
-                if (emitCdf[mid] >= ue)
-                    hi = mid;
-                else
-                    lo = mid + 1;
-            }
+            uint lo = sampleAlias(emitCdf, 0u, emitterCount, ue);
             uint e = lo * 16;
             float3 a = float3(emitters[e], emitters[e + 1], emitters[e + 2]);
             float3 b = float3(emitters[e + 3], emitters[e + 4], emitters[e + 5]);

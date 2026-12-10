@@ -395,58 +395,77 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     let mean_spp = sample_count.as_ref().map_or(acc.samples() as f64, |n| {
         n.iter().map(|&n| n as f64).sum::<f64>() / n.len() as f64
     });
-    let mut beauty = acc.mean();
-    let mut lighting = acc.lighting();
+    let gpu_stylize = args.mode == Mode::Stylized && !args.denoise;
+    let mut beauty = if gpu_stylize { Vec::new() } else { acc.mean() };
+    let mut lighting = if args.lighting_aovs || (args.mode == Mode::Stylized && !gpu_stylize) {
+        acc.lighting()
+    } else {
+        None
+    };
     let render_s = t.elapsed().as_secs_f64();
 
     let t = Instant::now();
-    let normals = renderer
-        .render_normals(w, h)
-        .map_err(|e| format!("normals: {e:?}"))?;
-    let aov = renderer
-        .render_aovs(w, h)
-        .map_err(|e| format!("aovs: {e:?}"))?;
+    let (normals, aov) = renderer
+        .ensure_gbuffer(&mut acc)
+        .map_err(|e| format!("gbuffer: {e:?}"))?;
     let aov_s = t.elapsed().as_secs_f64();
     let memory = Backend::memory(&ctx);
     peak = peak.max(memory.allocated);
 
-    let mut denoiser = if args.denoise {
-        Some(
-            verion_denoise::Denoiser::load_on(match args.denoise_device {
-                DenoiseDevice::Cpu => verion_denoise::Device::Cpu,
-                DenoiseDevice::Cuda => verion_denoise::Device::Cuda,
-                DenoiseDevice::Hip => verion_denoise::Device::Hip,
-                DenoiseDevice::Metal => verion_denoise::Device::Metal,
-            })
-            .map_err(|e| e.to_string())?,
-        )
+    let (denoise_s, stylize_s) = if gpu_stylize {
+        if scene.materials().iter().all(|m| m.stylization.is_empty()) {
+            eprintln!("warning: no material has stylization layers; the output equals Reference");
+        }
+        let t = Instant::now();
+        let post_grade = verion_gpu::PostGrade {
+            exposure: grade.exposure,
+            saturation: grade.saturation,
+            white_balance: grade.white_balance,
+        };
+        beauty = renderer
+            .render_stylized(&mut acc, &scene, &post_grade)
+            .map_err(|e| format!("stylize: {e:?}"))?;
+        (0.0, t.elapsed().as_secs_f64())
     } else {
-        None
+        let mut denoiser = if args.denoise {
+            Some(
+                verion_denoise::Denoiser::load_on(match args.denoise_device {
+                    DenoiseDevice::Cpu => verion_denoise::Device::Cpu,
+                    DenoiseDevice::Cuda => verion_denoise::Device::Cuda,
+                    DenoiseDevice::Hip => verion_denoise::Device::Hip,
+                    DenoiseDevice::Metal => verion_denoise::Device::Metal,
+                })
+                .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        if args.mode == Mode::Stylized && scene.materials().iter().all(|m| m.stylization.is_empty())
+        {
+            eprintln!("warning: no material has stylization layers; the output equals Reference");
+        }
+        let times = verion_render::finish(
+            verion_render::PostInput {
+                scene: &scene,
+                mode: args.mode.core(),
+                width: w as usize,
+                height: h as usize,
+                normals: &normals,
+                aov: &aov,
+                grade: &grade,
+                denoise: denoiser.as_mut().map(|d| {
+                    let stage = match args.denoise_stage {
+                        DenoiseStage::Input => verion_render::DenoiseStage::Input,
+                        DenoiseStage::Output => verion_render::DenoiseStage::Output,
+                    };
+                    (d, stage)
+                }),
+            },
+            &mut beauty,
+            lighting.as_mut(),
+        )?;
+        (times.denoise_s, times.stylize_s)
     };
-    if args.mode == Mode::Stylized && scene.materials().iter().all(|m| m.stylization.is_empty()) {
-        eprintln!("warning: no material has stylization layers; the output equals Reference");
-    }
-    let times = verion_render::finish(
-        verion_render::PostInput {
-            scene: &scene,
-            mode: args.mode.core(),
-            width: w as usize,
-            height: h as usize,
-            normals: &normals,
-            aov: &aov,
-            grade: &grade,
-            denoise: denoiser.as_mut().map(|d| {
-                let stage = match args.denoise_stage {
-                    DenoiseStage::Input => verion_render::DenoiseStage::Input,
-                    DenoiseStage::Output => verion_render::DenoiseStage::Output,
-                };
-                (d, stage)
-            }),
-        },
-        &mut beauty,
-        lighting.as_mut(),
-    )?;
-    let (denoise_s, stylize_s) = (times.denoise_s, times.stylize_s);
 
     let space = scene.working_space();
     let frame = ExrFrame {

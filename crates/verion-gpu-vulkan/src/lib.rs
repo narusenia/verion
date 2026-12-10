@@ -9,6 +9,7 @@ mod pipeline;
 mod reflect;
 mod renderer;
 mod shaders;
+mod texture;
 
 pub use context::{DeviceInfo, SerSupport, VulkanContext};
 pub use renderer::{Accumulation, Renderer};

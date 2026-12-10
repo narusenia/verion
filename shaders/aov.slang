@@ -3,15 +3,15 @@
 // shortcut: the texture lookup and barycentrics are copied from pathtrace.slang (level 0 only);
 // share them through an include when a third kernel needs them.
 
+#include "include/tex_heap.slang"
+
 RaytracingAccelerationStructure scene;
 StructuredBuffer<float> positions;  // xyz per vertex, all meshes concatenated
 StructuredBuffer<uint> indices;     // triangle vertex indices, all meshes concatenated
 StructuredBuffer<uint> instances;   // 16 words each: vertex offset, index offset, material, emitter base, 12 floats (row-major 3x4)
-StructuredBuffer<float> camera;     // width, height, tan(fov/2), pad, 12 floats (camera-to-world 3x4)
+StructuredBuffer<float> camera;     // width, height, tan(fov/2), has_translucent, 12 floats (camera-to-world 3x4)
 StructuredBuffer<float> materials;  // 24 words each; 0..2 base color, 10 = base color texture + 1 (0 = none), 15 clearcoat, 16 its roughness, 17 sheen roughness, 18..20 sheen color, 21 dispersion, 22 opacity, 23 opacity texture + 1
 StructuredBuffer<float> uvs;        // uv per vertex (zero when a mesh has none)
-StructuredBuffer<uint> texInfo;     // 4 words per texture: texel offset, width, height, mip level count
-StructuredBuffer<float> texels;     // rgb texels, each texture's mip chain level 0 first
 RWStructuredBuffer<float> albedoDepth; // rgb albedo then depth (distance along the camera's forward axis), per pixel
 RWStructuredBuffer<uint> objectIds;    // instance index + 1 per pixel, 0 where the ray misses
 RWStructuredBuffer<uint> materialIds;  // material index + 1 per pixel, 0 where the ray misses
@@ -30,29 +30,6 @@ float3 transformPoint(StructuredBuffer<uint> buf, uint base, float3 p)
     return r;
 }
 
-float3 texelAt(uint base, uint w, uint h, int x, int y)
-{
-    uint xi = uint(((x % int(w)) + int(w)) % int(w));
-    uint yi = uint(((y % int(h)) + int(h)) % int(h));
-    uint o = 3 * (base + yi * w + xi);
-    return float3(texels[o], texels[o + 1], texels[o + 2]);
-}
-
-float3 bilinear(uint base, uint w, uint h, float2 uv)
-{
-    float fx = uv.x * w - 0.5;
-    float fy = uv.y * h - 0.5;
-    int x0 = int(floor(fx));
-    int y0 = int(floor(fy));
-    float tx = fx - x0;
-    float ty = fy - y0;
-    float3 a = lerp(texelAt(base, w, h, x0, y0), texelAt(base, w, h, x0 + 1, y0), tx);
-    float3 b = lerp(texelAt(base, w, h, x0, y0 + 1), texelAt(base, w, h, x0 + 1, y0 + 1), tx);
-    return lerp(a, b, ty);
-}
-
-// Camera-space unit direction through pixel position `px` (in pixels), and its world-space direction in `dir`.
-// Opacity of a triangle hit: the material factor times the opacity texture's red channel at the hit's UV.
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
     uint mi = instances[instIdx * 16 + 2] * 24;
@@ -65,8 +42,8 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
         float2 uv0 = float2(uvs[2 * (indices[tri] + vo)], uvs[2 * (indices[tri] + vo) + 1]);
         float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
         float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
-        uint ti = (tex - 1) * 4;
-        op *= bilinear(texInfo[ti], texInfo[ti + 1], texInfo[ti + 2], uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0)).x;
+        float2 uv = uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0);
+        op *= texHeap.textures[NonUniformResourceIndex(tex - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).x;
     }
     return op;
 }
@@ -142,13 +119,13 @@ void aov(uint3 tid : SV_DispatchThreadID)
             float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
             float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
             float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
-            uint ti = (texBase - 1) * 4;
-            albedo *= bilinear(texInfo[ti], texInfo[ti + 1], texInfo[ti + 2], uv);
+            albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).rgb;
         }
     }
 
     // Coverage: a 4x4 stratified grid inside the pixel, so an edge gets partial alpha.
     float cover = 0.0;
+    bool hasTranslucent = camera[3] != 0.0;
     for (uint k = 0; k < 16; k++)
     {
         float2 sp = float2(tid.x + (k % 4 + 0.5) / 4.0, tid.y + (k / 4 + 0.5) / 4.0);
@@ -169,6 +146,11 @@ void aov(uint3 tid : SV_DispatchThreadID)
             while (sq.Proceed()) { }
             if (sq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
                 break;
+            if (!hasTranslucent)
+            {
+                seen = 1.0;
+                break;
+            }
             float op = opacityAt(sq.CommittedInstanceIndex(), sq.CommittedPrimitiveIndex(), sq.CommittedTriangleBarycentrics());
             seen += through * op;
             through *= 1.0 - op;

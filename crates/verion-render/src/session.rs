@@ -274,40 +274,67 @@ impl<B: RayTracingBackend> Session<B> {
         let (w, h) = (s.width, s.height);
         let stylize = post && s.mode == Mode::Stylized;
         let denoise = post.then_some(s.denoise).flatten();
-        if (aovs || stylize || denoise.is_some()) && run.aovs.is_none() {
-            let normals = self
+        let gpu_stylize = stylize && denoise.is_none();
+
+        if (aovs || (!gpu_stylize && (stylize || denoise.is_some()))) && run.aovs.is_none() {
+            let (normals, a) = self
                 .renderer
-                .render_normals(w, h)
-                .map_err(|e| format!("normals: {e:?}"))?;
-            let a = self
-                .renderer
-                .render_aovs(w, h)
-                .map_err(|e| format!("aovs: {e:?}"))?;
+                .ensure_gbuffer(&mut run.acc)
+                .map_err(|e| format!("gbuffer: {e:?}"))?;
             run.aovs = Some((normals, a));
         }
-        let mut beauty = run.acc.mean();
-        let mut lighting = run.acc.lighting();
+
         let mut times = PostTimes::default();
-        if post && let Some((normals, a)) = &run.aovs {
+        let mut beauty;
+        let mut lighting;
+
+        if gpu_stylize {
             let scene = lock(&self.scene);
-            let denoise = match (denoise, self.denoiser.as_mut()) {
-                (Some(d), Some((_, den))) => Some((den, d.stage)),
-                _ => None,
+            let grade = verion_gpu::PostGrade {
+                exposure: s.grade.exposure,
+                saturation: s.grade.saturation,
+                white_balance: s.grade.white_balance,
             };
-            times = finish(
-                PostInput {
-                    scene: &scene,
-                    mode: s.mode,
-                    width: w as usize,
-                    height: h as usize,
-                    normals,
-                    aov: a,
-                    grade: &s.grade,
-                    denoise,
-                },
-                &mut beauty,
-                lighting.as_mut(),
-            )?;
+            let t = std::time::Instant::now();
+            beauty = self
+                .renderer
+                .render_stylized(&mut run.acc, &scene, &grade)
+                .map_err(|e| format!("stylize: {e:?}"))?;
+            times.stylize_s = t.elapsed().as_secs_f64();
+            drop(scene);
+            lighting = if s.lighting_aovs {
+                run.acc.lighting()
+            } else {
+                None
+            };
+        } else {
+            beauty = run.acc.mean();
+            lighting = if s.lighting_aovs || stylize {
+                run.acc.lighting()
+            } else {
+                None
+            };
+            if post && let Some((normals, a)) = &run.aovs {
+                let scene = lock(&self.scene);
+                let denoise = match (denoise, self.denoiser.as_mut()) {
+                    (Some(d), Some((_, den))) => Some((den, d.stage)),
+                    _ => None,
+                };
+                times = finish(
+                    PostInput {
+                        scene: &scene,
+                        mode: s.mode,
+                        width: w as usize,
+                        height: h as usize,
+                        normals,
+                        aov: a,
+                        grade: &s.grade,
+                        denoise,
+                    },
+                    &mut beauty,
+                    lighting.as_mut(),
+                )?;
+            }
         }
         let (normal, albedo, depth, object_id, material_id, coverage) = match run.aovs.as_ref() {
             Some((n, a)) => (

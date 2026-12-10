@@ -77,7 +77,7 @@ pub fn finish(
     if let Some((d, stage)) = denoise.as_mut() {
         match (mode, lighting.as_deref_mut()) {
             (Mode::Stylized, Some(l)) if *stage == DenoiseStage::Input => l
-                .for_each_radiance(|p| d.denoise(p, aux, w, h))
+                .denoise_radiance(|planes| d.denoise_many(planes, aux, w, h))
                 .map_err(err)?,
             (Mode::Reference | Mode::Interactive, _) => {
                 d.denoise(beauty, aux, w, h).map_err(err)?

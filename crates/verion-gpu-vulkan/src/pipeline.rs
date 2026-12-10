@@ -7,6 +7,7 @@ use crate::{
     Error, VulkanContext,
     buffer::Buffer,
     reflect::{self, Binding, Kind},
+    texture::TextureSet,
 };
 
 /// Binding of the parameter block in the path tracer's kernels. It is a dynamic storage buffer:
@@ -19,6 +20,8 @@ pub struct Pipeline {
     pub bindings: Vec<Binding>,
     dynamic: Option<u32>,
     set_layout: vk::DescriptorSetLayout,
+    set1_layout: Option<vk::DescriptorSetLayout>,
+    pub has_set1: bool,
     pub layout: vk::PipelineLayout,
     pub raw: vk::Pipeline,
 }
@@ -36,33 +39,53 @@ impl Pipeline {
         let bindings = reflect::bindings(spv).map_err(|e| Error::Shader(format!("{name}: {e}")))?;
         let words = reflect::words(spv);
         let d = &ctx.0.device;
-        let layout_bindings: Vec<_> = bindings
+        let set0_bindings: Vec<_> = bindings
             .iter()
+            .filter(|b| b.set == 0)
             .map(|b| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(b.binding)
-                    .descriptor_count(1)
+                    .descriptor_count(b.count)
                     .stage_flags(vk::ShaderStageFlags::COMPUTE)
                     .descriptor_type(descriptor_type(*b, dynamic))
             })
             .collect();
+        let has_set1 = bindings.iter().any(|b| b.set == 1);
         // SAFETY: every object is destroyed in `drop` or on the error paths below.
         unsafe {
             let set_layout = d.create_descriptor_set_layout(
-                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&layout_bindings),
+                &vk::DescriptorSetLayoutCreateInfo::default().bindings(&set0_bindings),
                 None,
             )?;
-            let sets = [set_layout];
+            let set1_layout = if has_set1 {
+                Some(TextureSet::create_set_layout(d).inspect_err(|_| {
+                    d.destroy_descriptor_set_layout(set_layout, None);
+                })?)
+            } else {
+                None
+            };
+            let mut sets = vec![set_layout];
+            if let Some(l1) = set1_layout {
+                sets.push(l1);
+            }
             let layout = d
                 .create_pipeline_layout(
                     &vk::PipelineLayoutCreateInfo::default().set_layouts(&sets),
                     None,
                 )
-                .inspect_err(|_| d.destroy_descriptor_set_layout(set_layout, None))?;
+                .inspect_err(|_| {
+                    if let Some(l1) = set1_layout {
+                        d.destroy_descriptor_set_layout(l1, None);
+                    }
+                    d.destroy_descriptor_set_layout(set_layout, None);
+                })?;
             let module = d
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
                 .inspect_err(|_| {
                     d.destroy_pipeline_layout(layout, None);
+                    if let Some(l1) = set1_layout {
+                        d.destroy_descriptor_set_layout(l1, None);
+                    }
                     d.destroy_descriptor_set_layout(set_layout, None);
                 })?;
             let entries = [vk::SpecializationMapEntry::default()
@@ -92,11 +115,16 @@ impl Pipeline {
                     bindings,
                     dynamic,
                     set_layout,
+                    set1_layout,
+                    has_set1,
                     layout,
                     raw: p[0],
                 }),
                 Err((_, e)) => {
                     d.destroy_pipeline_layout(layout, None);
+                    if let Some(l1) = set1_layout {
+                        d.destroy_descriptor_set_layout(l1, None);
+                    }
                     d.destroy_descriptor_set_layout(set_layout, None);
                     Err(Error::Shader(format!("{name}: {e}")))
                 }
@@ -112,6 +140,8 @@ fn descriptor_type(b: Binding, dynamic: Option<u32>) -> vk::DescriptorType {
             vk::DescriptorType::STORAGE_BUFFER_DYNAMIC
         }
         Kind::StorageBuffer => vk::DescriptorType::STORAGE_BUFFER,
+        Kind::SampledImage => vk::DescriptorType::SAMPLED_IMAGE,
+        Kind::Sampler => vk::DescriptorType::SAMPLER,
     }
 }
 
@@ -122,6 +152,9 @@ impl Drop for Pipeline {
         unsafe {
             d.destroy_pipeline(self.raw, None);
             d.destroy_pipeline_layout(self.layout, None);
+            if let Some(l1) = self.set1_layout {
+                d.destroy_descriptor_set_layout(l1, None);
+            }
             d.destroy_descriptor_set_layout(self.set_layout, None);
         }
     }
@@ -181,7 +214,7 @@ impl Descriptors {
                     .descriptor_pool(self.pool)
                     .set_layouts(&layouts),
             )?[0];
-            for b in &pipeline.bindings {
+            for b in pipeline.bindings.iter().filter(|b| b.set == 0) {
                 let res = resources
                     .iter()
                     .find(|(n, _)| *n == b.binding)

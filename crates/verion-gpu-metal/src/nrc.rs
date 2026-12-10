@@ -79,9 +79,9 @@ impl NrcNet {
             g: zeros(ctx, PARAMS)?,
             m: zeros(ctx, PARAMS)?,
             v: zeros(ctx, PARAMS)?,
-            train: pipeline(ctx, TRAIN_MSL, "nrc_train")?,
-            adam: pipeline(ctx, ADAM_MSL, "nrc_adam")?,
-            infer: pipeline(ctx, INFER_MSL, "nrc_infer")?,
+            train: pipeline(ctx, TRAIN_MSL, "nrc_train")?.state,
+            adam: pipeline(ctx, ADAM_MSL, "nrc_adam")?.state,
+            infer: pipeline(ctx, INFER_MSL, "nrc_infer")?.state,
             bounds: [min[0], min[1], min[2], 1.0 / extent],
             step: 0,
         })

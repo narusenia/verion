@@ -74,27 +74,86 @@ impl Blas {
         positions: &[[f32; 3]],
         indices: &[u32],
     ) -> Result<Self, Error> {
-        if indices.is_empty() || !indices.len().is_multiple_of(3) {
-            return Err(Error::Resource(
-                "index count must be a non-zero multiple of 3",
-            ));
+        let mut built = Self::build_all(ctx, &[(positions, indices)])?;
+        Ok(built.pop().unwrap())
+    }
+
+    /// Builds multiple BLASes in one command buffer so the GPU synchronizes once.
+    pub fn build_all(
+        ctx: &MetalContext,
+        meshes: &[(&[[f32; 3]], &[u32])],
+    ) -> Result<Vec<Self>, Error> {
+        if meshes.is_empty() {
+            return Ok(Vec::new());
         }
-        if indices.iter().any(|&i| i as usize >= positions.len()) {
-            return Err(Error::Resource("index out of range"));
+        struct Job {
+            _vertices: Obj<dyn MTLBuffer>,
+            _indices: Obj<dyn MTLBuffer>,
+            desc: Retained<MTLPrimitiveAccelerationStructureDescriptor>,
+            accel: Obj<dyn MTLAccelerationStructure>,
+            scratch: Obj<dyn MTLBuffer>,
         }
-        let vertices = shared_buffer(ctx, positions)?;
-        let index_buf = shared_buffer(ctx, indices)?;
-        let tri = MTLAccelerationStructureTriangleGeometryDescriptor::descriptor();
-        tri.setVertexBuffer(Some(&vertices));
-        tri.setVertexStride(size_of::<[f32; 3]>());
-        tri.setIndexBuffer(Some(&index_buf));
-        tri.setIndexType(MTLIndexType::UInt32);
-        tri.setTriangleCount(indices.len() / 3);
-        let desc = MTLPrimitiveAccelerationStructureDescriptor::descriptor();
-        desc.setGeometryDescriptors(Some(&NSArray::from_retained_slice(&[
-            Retained::into_super(tri),
-        ])));
-        build(ctx, &desc).map(Self)
+        let mut jobs = Vec::with_capacity(meshes.len());
+        for &(positions, indices) in meshes {
+            if indices.is_empty() || !indices.len().is_multiple_of(3) {
+                return Err(Error::Resource(
+                    "index count must be a non-zero multiple of 3",
+                ));
+            }
+            if indices.iter().any(|&i| i as usize >= positions.len()) {
+                return Err(Error::Resource("index out of range"));
+            }
+            let vertices = shared_buffer(ctx, positions)?;
+            let index_buf = shared_buffer(ctx, indices)?;
+            let tri = MTLAccelerationStructureTriangleGeometryDescriptor::descriptor();
+            tri.setVertexBuffer(Some(&vertices));
+            tri.setVertexStride(size_of::<[f32; 3]>());
+            tri.setIndexBuffer(Some(&index_buf));
+            tri.setIndexType(MTLIndexType::UInt32);
+            tri.setTriangleCount(indices.len() / 3);
+            let desc = MTLPrimitiveAccelerationStructureDescriptor::descriptor();
+            desc.setGeometryDescriptors(Some(&NSArray::from_retained_slice(&[
+                Retained::into_super(tri),
+            ])));
+            let sizes = ctx.device.accelerationStructureSizesWithDescriptor(&desc);
+            let accel = ctx
+                .device
+                .newAccelerationStructureWithSize(sizes.accelerationStructureSize)
+                .ok_or(Error::Resource("acceleration structure"))?;
+            let scratch = ctx
+                .device
+                .newBufferWithLength_options(
+                    sizes.buildScratchBufferSize,
+                    MTLResourceOptions::StorageModePrivate,
+                )
+                .ok_or(Error::Resource("build scratch buffer"))?;
+            jobs.push(Job {
+                _vertices: vertices,
+                _indices: index_buf,
+                desc,
+                accel,
+                scratch,
+            });
+        }
+        let cb = ctx
+            .queue
+            .commandBuffer()
+            .ok_or(Error::Resource("command buffer"))?;
+        let enc = cb
+            .accelerationStructureCommandEncoder()
+            .ok_or(Error::Resource("acceleration structure encoder"))?;
+        for job in &jobs {
+            enc.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
+                &job.accel,
+                &job.desc,
+                &job.scratch,
+                0,
+            );
+        }
+        enc.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+        Ok(jobs.into_iter().map(|j| Self(j.accel)).collect())
     }
 
     pub fn raw(&self) -> &ProtocolObject<dyn MTLAccelerationStructure> {

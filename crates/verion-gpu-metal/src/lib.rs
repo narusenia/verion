@@ -4,6 +4,7 @@
 mod accel;
 mod nrc;
 mod renderer;
+mod texture;
 
 pub use accel::{Blas, Instance, Tlas};
 pub use nrc::{NRC_SAMPLE_WORDS, NrcNet};

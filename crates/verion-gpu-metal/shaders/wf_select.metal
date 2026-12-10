@@ -22,38 +22,38 @@ float pf_0(uint i_0, KernelContext_0 thread* kernelContext_0)
 }
 
 
-#line 1581
+#line 1519
 bool pixelActive_0(uint p_0, KernelContext_0 thread* kernelContext_1)
 {
     uint _S1 = 3U * p_0;
 
-#line 1583
+#line 1521
     float device* _S2 = kernelContext_1->pixelStats_0+_S1;
 
-#line 1583
+#line 1521
     float n_0 = *_S2;
     if((*_S2) < float(kernelContext_1->params_0[int(34)]))
     {
 
-#line 1585
+#line 1523
         return true;
     }
 
-#line 1586
+#line 1524
     float mean_0 = *(kernelContext_1->pixelStats_0+(_S1 + 1U)) / n_0;
 
     float _S3 = sqrt(max(*(kernelContext_1->pixelStats_0+(_S1 + 2U)) / n_0 - mean_0 * mean_0, 0.0f) * n_0 / (n_0 - 1.0f) / n_0);
 
-#line 1588
+#line 1526
     float _S4 = pf_0(33U, kernelContext_1);
 
-#line 1588
+#line 1526
     return _S3 > (_S4 * max(mean_0, 0.05000000074505806f));
 }
 
 
 #line 7 "shaders/wf_select.slang"
-[[kernel]] void wf_select(uint3 tid_0 [[thread_position_in_grid]], uint device* params_1 [[buffer(6)]], float device* pixelStats_1 [[buffer(18)]], uint device* counts_1 [[buffer(24)]], uint device* queueOut_1 [[buffer(23)]])
+[[kernel]] void wf_select(uint3 tid_0 [[thread_position_in_grid]], uint device* params_1 [[buffer(7)]], float device* pixelStats_1 [[buffer(18)]], uint device* counts_1 [[buffer(24)]], uint device* queueOut_1 [[buffer(23)]])
 {
 
 #line 7

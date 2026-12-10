@@ -7,8 +7,8 @@
 //! less than writing and reading it.
 
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLDevice, MTLResourceOptions, MTLSize,
+    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLComputeCommandEncoder, MTLDevice,
+    MTLResourceOptions, MTLSize,
 };
 
 use verion_gpu::{
@@ -16,7 +16,9 @@ use verion_gpu::{
     wavefront::{GROUP, Sizes},
 };
 
-use super::{Accumulation, CommandBuffer, Encoder, Obj, Renderer, pipeline, pipeline_with};
+use super::{
+    Accumulation, CommandBuffer, Encoder, Obj, Pipeline, Renderer, pipeline, pipeline_with,
+};
 use crate::{Error, MetalContext};
 
 const ARGS_MSL: &str = include_str!("../../shaders/wf_args.metal");
@@ -25,10 +27,10 @@ const SHADE_MSL: &str = include_str!("../../shaders/wf_shade.metal");
 const SELECT_MSL: &str = include_str!("../../shaders/wf_select.metal");
 
 pub(super) struct Pipelines {
-    args: Obj<dyn MTLComputePipelineState>,
-    extend: Obj<dyn MTLComputePipelineState>,
-    shade: Obj<dyn MTLComputePipelineState>,
-    select: Obj<dyn MTLComputePipelineState>,
+    args: Pipeline,
+    extend: Pipeline,
+    shade: Pipeline,
+    select: Pipeline,
 }
 
 impl Pipelines {
@@ -106,7 +108,7 @@ impl Renderer {
         params[31] = (w * h) as u32;
         // (stage, command buffer) in submission order; stage 0 is extend (with its args), 1 shade.
         let mut done: Vec<(usize, CommandBuffer)> = Vec::new();
-        let (mut cb, mut enc) = self.open_encoder(acc, &p.extend)?;
+        let (mut cb, mut enc) = self.open_encoder(acc, &p.shade)?;
         let mut stage_of_cb = 0;
         let b = acc
             .wavefront
@@ -126,12 +128,12 @@ impl Renderer {
                         enc.endEncoding();
                         cb.commit();
                         done.push((stage_of_cb, cb));
-                        (cb, enc) = self.open_encoder(acc, &p.extend)?;
+                        (cb, enc) = self.open_encoder(acc, &p.shade)?;
                     }
                     stage_of_cb = stage;
                     bind(&enc, b, params, d);
-                    enc.setComputePipelineState(pipe);
-                    if pipe == &p.select {
+                    enc.setComputePipelineState(&pipe.state);
+                    if std::ptr::eq(pipe, &p.select) {
                         // The depth-0 queue is what wf_select writes.
                         // SAFETY: binding 23 is `queueOut` in wf_state.slang.
                         unsafe { enc.setBuffer_offset_atIndex(Some(&b.queues[0]), 0, 23) };
@@ -147,7 +149,7 @@ impl Renderer {
                                 depth: 1,
                             },
                         );
-                    } else if pipe == &p.args {
+                    } else if std::ptr::eq(pipe, &p.args) {
                         enc.dispatchThreads_threadsPerThreadgroup(size(1), size(1));
                     } else {
                         // SAFETY: `args` holds 3 words per depth, written by the args dispatch above.
@@ -186,7 +188,7 @@ fn size(n: usize) -> MTLSize {
 }
 
 /// Binds the wavefront buffers (`shaders/include/wf_state.slang`, 20..25), the queues of depth `d`
-/// and the parameter block. Bindings stay with the encoder, so this is redone for each new one.
+/// and the parameter block (`[[buffer(7)]]`). Bindings stay with the encoder, so this is redone for each new one.
 fn bind(enc: &Encoder, b: &Buffers, params: &[u32; PARAM_WORDS], d: usize) {
     // SAFETY: the indices match the slang declarations; `params` outlives the call and Metal copies it.
     unsafe {
@@ -199,7 +201,7 @@ fn bind(enc: &Encoder, b: &Buffers, params: &[u32; PARAM_WORDS], d: usize) {
         enc.setBytes_length_atIndex(
             std::ptr::NonNull::from(params).cast(),
             size_of_val(params),
-            6,
+            7,
         );
     }
 }

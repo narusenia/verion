@@ -124,16 +124,7 @@ float3 nrcDirect(NrcVertex v, inout Rng rng)
         float ue = rng.next();
         float ua = rng.next();
         float ub = rng.next();
-        uint lo = 0;
-        uint hi = emitterCount - 1;
-        while (lo < hi)
-        {
-            uint mid = (lo + hi) / 2;
-            if (emitCdf[mid] >= ue)
-                hi = mid;
-            else
-                lo = mid + 1;
-        }
+        uint lo = sampleAlias(emitCdf, 0u, emitterCount, ue);
         uint e = lo * 16;
         float3 a = float3(emitters[e], emitters[e + 1], emitters[e + 2]);
         float3 b = float3(emitters[e + 3], emitters[e + 4], emitters[e + 5]);

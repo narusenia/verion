@@ -179,15 +179,24 @@ impl VulkanContext {
                     if v12.buffer_device_address == vk::FALSE {
                         missing.push("bufferDeviceAddress");
                     }
+                    if v12.shader_sampled_image_array_non_uniform_indexing == vk::FALSE {
+                        missing.push("shaderSampledImageArrayNonUniformIndexing");
+                    }
+                    if v12.descriptor_binding_partially_bound == vk::FALSE {
+                        missing.push("descriptorBindingPartiallyBound");
+                    }
                 }
 
                 let families = instance.get_physical_device_queue_family_properties(physical);
                 let family = families
                     .iter()
-                    .position(|f| f.queue_flags.contains(vk::QueueFlags::COMPUTE))
+                    .position(|f| {
+                        f.queue_flags
+                            .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+                    })
                     .map(|i| i as u32);
                 if family.is_none() {
-                    missing.push("a compute queue");
+                    missing.push("a graphics+compute queue");
                 }
                 let family_index = family.unwrap_or(0);
                 let valid_bits = families
@@ -270,7 +279,10 @@ impl VulkanContext {
         let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
             .acceleration_structure(true);
         let mut query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
-        let mut v12 = vk::PhysicalDeviceVulkan12Features::default().buffer_device_address(true);
+        let mut v12 = vk::PhysicalDeviceVulkan12Features::default()
+            .buffer_device_address(true)
+            .shader_sampled_image_array_non_uniform_indexing(true)
+            .descriptor_binding_partially_bound(true);
         let names: Vec<*const c_char> = best.extensions.iter().map(|n| n.as_ptr()).collect();
         let create = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)

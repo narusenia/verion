@@ -4,8 +4,10 @@
 
 pub mod pack;
 pub mod readback;
+pub mod stylize;
 pub mod wavefront;
 
+pub use stylize::PostGrade;
 use verion_scene::{Camera, Changes, LIGHT_SLOTS, Scene};
 
 /// A ray-tracing path tracer on one GPU API.
@@ -61,6 +63,30 @@ pub trait RayTracingBackend: Sized {
     fn render_normals(&self, width: u32, height: u32) -> Result<Vec<[f32; 3]>, Self::Error>;
     /// Albedo, depth and ids of the first hit through each pixel centre.
     fn render_aovs(&self, width: u32, height: u32) -> Result<Aovs, Self::Error>;
+    /// Normals and primary-hit AOVs together in one pass.
+    fn render_gbuffer(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<(Vec<[f32; 3]>, Aovs), Self::Error> {
+        Ok((
+            self.render_normals(width, height)?,
+            self.render_aovs(width, height)?,
+        ))
+    }
+    /// Ensures GPU-side primary-hit buffers are cached on `acc` and returns their host copies.
+    fn ensure_gbuffer(
+        &self,
+        acc: &mut Self::Accumulation,
+    ) -> Result<(Vec<[f32; 3]>, Aovs), Self::Error>;
+    /// Runs the Stylization and PostProcess passes on the GPU directly from `acc`'s lighting AOVs
+    /// and cached G-Buffer, reading back only the final beauty image.
+    fn render_stylized(
+        &self,
+        acc: &mut Self::Accumulation,
+        scene: &Scene,
+        grade: &PostGrade,
+    ) -> Result<Vec<[f32; 3]>, Self::Error>;
 }
 
 /// The neural radiance cache (M7, REQ-ACC-004): the second vertex of a diffuse path asks a small network for the
@@ -246,13 +272,37 @@ pub struct LightingAovs {
 }
 
 impl LightingAovs {
-    /// Calls `f` on every radiance plane (the five parts, then `light_u` and `light_s` per used
-    /// slot), writing back what it leaves, e.g. a denoiser. The ratios (response, direction,
-    /// visibility) carry no radiance scale and are left alone.
+    /// Calls `f` on every non-zero radiance plane (the non-zero parts among the five, then
+    /// `light_u` and `light_s` per used slot), writing back what it leaves, e.g. a denoiser.
+    /// Zero planes stay zero without invoking `f`.
     pub fn for_each_radiance<E>(
         &mut self,
         mut f: impl FnMut(&mut [[f32; 3]]) -> Result<(), E>,
     ) -> Result<(), E> {
+        self.denoise_radiance(|planes| {
+            for p in planes {
+                f(p)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Calls `f` once with all non-zero radiance planes together, so a denoiser can reuse its
+    /// filter and auxiliary buffers across them.
+    pub fn denoise_radiance<E>(
+        &mut self,
+        f: impl FnOnce(&mut [&mut [[f32; 3]]]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut slot_planes: Vec<(bool, usize, Vec<[f32; 3]>)> = Vec::new();
+        for (is_spec, slots) in [(false, &self.light_u), (true, &self.light_s)] {
+            for k in 0..LIGHT_SLOTS {
+                let plane: Vec<[f32; 3]> = slots.iter().map(|s| s[k]).collect();
+                if plane.iter().any(|p| *p != [0.0; 3]) {
+                    slot_planes.push((is_spec, k, plane));
+                }
+            }
+        }
+        let mut refs: Vec<&mut [[f32; 3]]> = Vec::new();
         for part in [
             &mut self.direct_diffuse,
             &mut self.indirect_diffuse,
@@ -260,17 +310,24 @@ impl LightingAovs {
             &mut self.transmission,
             &mut self.emission,
         ] {
-            f(part)?;
-        }
-        for slots in [&mut self.light_u, &mut self.light_s] {
-            for k in 0..LIGHT_SLOTS {
-                let mut plane: Vec<[f32; 3]> = slots.iter().map(|s| s[k]).collect();
-                if plane.iter().all(|p| *p == [0.0; 3]) {
-                    continue; // an unused slot
-                }
-                f(&mut plane)?;
-                slots.iter_mut().zip(plane).for_each(|(s, p)| s[k] = p);
+            if part.iter().any(|p| *p != [0.0; 3]) {
+                refs.push(part.as_mut_slice());
             }
+        }
+        for (_, _, plane) in &mut slot_planes {
+            refs.push(plane.as_mut_slice());
+        }
+        if refs.is_empty() {
+            return Ok(());
+        }
+        f(&mut refs)?;
+        for (is_spec, k, plane) in slot_planes {
+            let slots = if is_spec {
+                &mut self.light_s
+            } else {
+                &mut self.light_u
+            };
+            slots.iter_mut().zip(plane).for_each(|(s, p)| s[k] = p);
         }
         Ok(())
     }

@@ -1,33 +1,35 @@
 //! Uploads a Scene IR snapshot and renders AOVs with the Slang-generated kernels.
 
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ffi::c_void,
     ptr::NonNull,
 };
 
+mod stylize;
 mod wavefront;
 
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLDataType, MTLDevice, MTLFunctionConstantValues, MTLLibrary,
-    MTLResourceOptions, MTLResourceUsage, MTLSize,
+    MTLArgumentEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLDataType, MTLDevice, MTLFunction,
+    MTLFunctionConstantValues, MTLLibrary, MTLResourceOptions, MTLResourceUsage, MTLSize,
 };
 use verion_scene::{Camera, Changes, Scene};
 
 use verion_gpu::{
     Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings,
-    RayTracingBackend, Restir, UpdateReport,
+    PostGrade, RayTracingBackend, Restir, UpdateReport,
     pack::{self, MeshRange, PARAM_WORDS, SceneInfo, View},
     readback,
 };
 
-use crate::{Blas, Error, Instance, MetalContext, NrcNet, Obj, Tlas};
+use crate::{Blas, Error, Instance, MetalContext, NrcNet, Obj, Tlas, texture::TextureSet};
 
 const NORMALS_MSL: &str = include_str!("../shaders/normals.metal");
 const AOV_MSL: &str = include_str!("../shaders/aov.metal");
+const GBUFFER_MSL: &str = include_str!("../shaders/gbuffer.metal");
 const PATHTRACE_MSL: &str = include_str!("../shaders/pathtrace.metal");
 const COLLECT_MSL: &str = include_str!("../shaders/nrc_collect.metal");
 const VALIDATE_MSL: &str = include_str!("../shaders/nrc_validate.metal");
@@ -77,11 +79,13 @@ pub(crate) fn upload<T: Copy>(ctx: &MetalContext, data: &[T]) -> Result<Obj<dyn 
     .ok_or(Error::Resource("buffer"))
 }
 
-pub(crate) fn pipeline(
-    ctx: &MetalContext,
-    msl: &str,
-    entry: &str,
-) -> Result<Obj<dyn MTLComputePipelineState>, Error> {
+pub(crate) struct Pipeline {
+    pub(crate) state: Obj<dyn MTLComputePipelineState>,
+    tex_encoder: Option<Obj<dyn MTLArgumentEncoder>>,
+    tex_cache: RefCell<Option<(u64, Obj<dyn MTLBuffer>)>>,
+}
+
+pub(crate) fn pipeline(ctx: &MetalContext, msl: &str, entry: &str) -> Result<Pipeline, Error> {
     pipeline_with(ctx, msl, entry, true, true)
 }
 
@@ -95,7 +99,7 @@ fn pipeline_with(
     entry: &str,
     restir_compiled: bool,
     nrc_compiled: bool,
-) -> Result<Obj<dyn MTLComputePipelineState>, Error> {
+) -> Result<Pipeline, Error> {
     let lib = ctx
         .device
         .newLibraryWithSource_options_error(&NSString::from_str(msl), None)
@@ -122,9 +126,19 @@ fn pipeline_with(
         lib.newFunctionWithName(&name)
             .ok_or_else(|| Error::Shader(format!("entry point `{entry}` not found")))?
     };
-    ctx.device
+    let tex_encoder = msl
+        .contains("TexHeap_default_0")
+        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang (`shaders/include/tex_heap.slang`).
+        .then(|| unsafe { func.newArgumentEncoderWithBufferIndex(0) });
+    let state = ctx
+        .device
         .newComputePipelineStateWithFunction_error(&func)
-        .map_err(|e| Error::Shader(e.to_string()))
+        .map_err(|e| Error::Shader(e.to_string()))?;
+    Ok(Pipeline {
+        state,
+        tex_encoder,
+        tex_cache: RefCell::new(None),
+    })
 }
 
 /// Environment map tables for importance sampling (empty when the scene has none).
@@ -153,16 +167,17 @@ pub struct Renderer {
     env: EnvMap,
     uvs: Obj<dyn MTLBuffer>,
     vnormals: Obj<dyn MTLBuffer>,
-    texels: Obj<dyn MTLBuffer>,
+    textures: TextureSet,
     tex_info: Obj<dyn MTLBuffer>,
     info: SceneInfo,
     view: View,
     multiscatter: bool,
-    normals: Obj<dyn MTLComputePipelineState>,
-    aov: Obj<dyn MTLComputePipelineState>,
+    normals: OnceCell<Result<Pipeline, Error>>,
+    aov: OnceCell<Result<Pipeline, Error>>,
+    gbuffer: OnceCell<Result<Pipeline, Error>>,
     /// Indexed by whether ReSTIR is compiled in (`restirCompiled`); compiled on first use.
     /// Indexed by `variant`: ReSTIR in bit 0, the neural radiance cache in bit 1.
-    pathtrace: [OnceCell<Result<Obj<dyn MTLComputePipelineState>, Error>>; 4],
+    pathtrace: [OnceCell<Result<Pipeline, Error>>; 4],
     /// Bound in place of the lighting buffer when an accumulation has none.
     no_lighting: Obj<dyn MTLBuffer>,
     integrator: Integrator,
@@ -176,11 +191,15 @@ pub struct Renderer {
     nrc: Option<NrcSettings>,
     /// The cache's network, made when the first accumulation needs it and dropped when the scene is edited.
     nrc_net: RefCell<Option<NrcNet>>,
-    collect: OnceCell<Result<Obj<dyn MTLComputePipelineState>, Error>>,
-    validate: OnceCell<Result<Obj<dyn MTLComputePipelineState>, Error>>,
+    collect: OnceCell<Result<Pipeline, Error>>,
+    validate: OnceCell<Result<Pipeline, Error>>,
     nrc_val: RefCell<Validation>,
     /// Corner of the cube around the scene and its side, for the cache's positions.
     bounds: ([f32; 3], f32),
+    /// Incremented whenever the view or scene changes, to invalidate cached G-Buffers.
+    camera_rev: Cell<u64>,
+    stylize_pipes: OnceCell<Result<stylize::Pipelines, Error>>,
+    stylize_tables: RefCell<Option<stylize::StylizeTables>>,
 }
 
 impl Renderer {
@@ -192,11 +211,12 @@ impl Renderer {
     /// a geometry update does not pay for shader compilation again.
     fn build(ctx: &MetalContext, scene: &Scene, reuse: Option<&mut Self>) -> Result<Self, Error> {
         let packed = pack::pack(scene).map_err(Error::Scene)?;
-        let blases = scene
+        let mesh_inputs: Vec<_> = scene
             .meshes()
             .iter()
-            .map(|mesh| Blas::build(ctx, mesh.positions(), mesh.indices()))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|mesh| (mesh.positions(), mesh.indices()))
+            .collect();
+        let blases = Blas::build_all(ctx, &mesh_inputs)?;
         let tlas_instances: Vec<Instance> = packed
             .tlas
             .iter()
@@ -207,16 +227,20 @@ impl Renderer {
             .collect();
         let blas_refs: Vec<&Blas> = blases.iter().collect();
         let tlas = Tlas::build(ctx, &blas_refs, &tlas_instances)?;
+        let tex_rev = reuse.as_ref().map_or(1, |old| old.textures.rev() + 1);
+        let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images, tex_rev)?;
         let pipelines = match reuse {
             Some(old) => (
-                old.normals.clone(),
-                old.aov.clone(),
+                std::mem::take(&mut old.normals),
+                std::mem::take(&mut old.aov),
+                std::mem::take(&mut old.gbuffer),
                 std::mem::take(&mut old.pathtrace),
                 std::mem::take(&mut old.wavefront),
             ),
             None => (
-                pipeline(ctx, NORMALS_MSL, "normals")?,
-                pipeline(ctx, AOV_MSL, "aov")?,
+                OnceCell::new(),
+                OnceCell::new(),
+                OnceCell::new(),
                 Default::default(),
                 Default::default(),
             ),
@@ -241,7 +265,7 @@ impl Renderer {
             },
             uvs: upload(ctx, &packed.uvs)?,
             vnormals: upload(ctx, &packed.vnormals)?,
-            texels: upload(ctx, &packed.texels)?,
+            textures,
             tex_info: upload(ctx, &packed.tex_info)?,
             emitters: upload(ctx, &packed.emitters)?,
             emit_cdf: upload(ctx, &packed.emit_cdf)?,
@@ -250,14 +274,15 @@ impl Renderer {
             multiscatter: true,
             normals: pipelines.0,
             aov: pipelines.1,
-            pathtrace: pipelines.2,
+            gbuffer: pipelines.2,
+            pathtrace: pipelines.3,
             no_lighting: upload::<f32>(ctx, &[])?,
             integrator: Integrator::default(),
             stage_timing: false,
             adaptive: None,
             restir: None,
             seed: 0,
-            wavefront: pipelines.3,
+            wavefront: pipelines.4,
             nrc: None,
             nrc_net: RefCell::new(None),
             collect: OnceCell::new(),
@@ -266,6 +291,9 @@ impl Renderer {
             bounds: scene.bounds().map_or(([0.0; 3], 1.0), |(lo, hi)| {
                 (lo, (0..3).map(|a| hi[a] - lo[a]).fold(1.0e-3, f32::max))
             }),
+            camera_rev: Cell::new(1),
+            stylize_pipes: OnceCell::new(),
+            stylize_tables: RefCell::new(None),
         })
     }
 
@@ -276,10 +304,11 @@ impl Renderer {
     /// Applies scene edits, redoing only what `pack::UpdatePlan` says (REQ-ACC-003).
     pub fn update(&mut self, scene: &Scene, changes: &Changes) -> Result<UpdateReport, Error> {
         let plan = pack::UpdatePlan::new(changes);
-        // What the cache learned is about the scene as it was; it learns again from scratch (M7 item 6 measures following instead).
         if !changes.is_empty() {
             *self.nrc_net.get_mut() = None;
             *self.nrc_val.get_mut() = Validation::default();
+            self.camera_rev.set(self.camera_rev.get() + 1);
+            *self.stylize_tables.get_mut() = None;
         }
         let mut report = UpdateReport::default();
         if plan.camera {
@@ -342,10 +371,13 @@ impl Renderer {
             let mut m = pack::pack_materials(scene, false).map_err(Error::Scene)?;
             report.bytes_uploaded += size_of_val(&m.materials[..]);
             self.materials = upload(&self.ctx, &m.materials)?;
+            self.info.has_translucent = m.has_translucent;
             if m.images != self.texture_images {
                 m = pack::pack_materials(scene, true).map_err(Error::Scene)?;
-                report.bytes_uploaded += size_of_val(&m.texels[..]) + size_of_val(&m.tex_info[..]);
-                self.texels = upload(&self.ctx, &m.texels)?;
+                self.textures =
+                    TextureSet::from_scene(&self.ctx, scene, &m.images, self.textures.rev() + 1)?;
+                report.bytes_uploaded +=
+                    self.textures.uploaded_bytes() + size_of_val(&m.tex_info[..]);
                 self.tex_info = upload(&self.ctx, &m.tex_info)?;
                 self.texture_images = m.images;
             }
@@ -430,6 +462,7 @@ pub struct Accumulation {
     /// GPU seconds of the neural radiance cache's training so far, and its memory.
     train_seconds: f64,
     nrc_bytes: usize,
+    gbuffer: Option<stylize::GbufferBuffers>,
 }
 
 impl Accumulation {
@@ -448,11 +481,35 @@ impl Accumulation {
 }
 
 impl Renderer {
+    pub(crate) fn bind_tex_heap(
+        &self,
+        enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+        pipe: &Pipeline,
+    ) -> Result<(), Error> {
+        let Some(arg_enc) = &pipe.tex_encoder else {
+            return Ok(());
+        };
+        let rev = self.textures.rev();
+        let mut cache = pipe.tex_cache.borrow_mut();
+        let needs_encode = cache.as_ref().is_none_or(|(r, _)| *r != rev);
+        if needs_encode {
+            *cache = Some((
+                rev,
+                self.textures.encode_argument_buffer(&self.ctx, arg_enc)?,
+            ));
+        }
+        let buf = &cache.as_ref().unwrap().1;
+        // SAFETY: `[[buffer(0)]]` is `texHeap` on every kernel that declares `TexHeap_default_0`.
+        unsafe { enc.setBuffer_offset_atIndex(Some(buf), 0, 0) };
+        self.textures.use_resources(enc);
+        Ok(())
+    }
+
     /// A command buffer and a compute encoder with the path tracer's bindings 0..19 set.
     fn open_encoder(
         &self,
         acc: &Accumulation,
-        pipe: &Obj<dyn MTLComputePipelineState>,
+        pipe: &Pipeline,
     ) -> Result<(CommandBuffer, Encoder), Error> {
         let cb = self
             .ctx
@@ -462,7 +519,7 @@ impl Renderer {
         let enc = cb
             .computeCommandEncoder()
             .ok_or(Error::Resource("compute encoder"))?;
-        enc.setComputePipelineState(pipe);
+        enc.setComputePipelineState(&pipe.state);
         let nrc_params = if self.nrc.is_some() {
             self.nrc_net.borrow().as_ref().map(|n| n.params().clone())
         } else {
@@ -471,24 +528,25 @@ impl Renderer {
         for blas in self.tlas.blases() {
             enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
         }
-        // SAFETY: indices match the `[[buffer(n)]]` order in the generated MSL (scene, positions,
-        // indices, instances, materials, lights, params, accum, emitters, emit_cdf, env pixels, marginal, conditional, uvs, texels, texInfo, vnormals, lighting, pixelStats, restir). Dispatches in one encoder run in
-        // order, so the `+=` on `accum` never races.
+        self.bind_tex_heap(&enc, pipe)?;
+        // SAFETY: indices match the `[[buffer(n)]]` order in the generated MSL (texHeap, scene,
+        // positions, indices, instances, materials, lights, params, accum, emitters, emit_cdf, env
+        // pixels, marginal, conditional, uvs, texInfo, vnormals, lighting, pixelStats, restir).
+        // Dispatches in one encoder run in order, so the `+=` on `accum` never races.
         unsafe {
-            enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 0);
-            enc.setBuffer_offset_atIndex(Some(&self.positions), 0, 1);
-            enc.setBuffer_offset_atIndex(Some(&self.indices), 0, 2);
-            enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 3);
-            enc.setBuffer_offset_atIndex(Some(&self.materials), 0, 4);
-            enc.setBuffer_offset_atIndex(Some(&self.lights), 0, 5);
-            enc.setBuffer_offset_atIndex(Some(&acc.buffer), 0, 7);
-            enc.setBuffer_offset_atIndex(Some(&self.emitters), 0, 8);
-            enc.setBuffer_offset_atIndex(Some(&self.emit_cdf), 0, 9);
-            enc.setBuffer_offset_atIndex(Some(&self.env.pixels), 0, 10);
-            enc.setBuffer_offset_atIndex(Some(&self.env.marginal), 0, 11);
-            enc.setBuffer_offset_atIndex(Some(&self.env.conditional), 0, 12);
-            enc.setBuffer_offset_atIndex(Some(&self.uvs), 0, 13);
-            enc.setBuffer_offset_atIndex(Some(&self.texels), 0, 14);
+            enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 1);
+            enc.setBuffer_offset_atIndex(Some(&self.positions), 0, 2);
+            enc.setBuffer_offset_atIndex(Some(&self.indices), 0, 3);
+            enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 4);
+            enc.setBuffer_offset_atIndex(Some(&self.materials), 0, 5);
+            enc.setBuffer_offset_atIndex(Some(&self.lights), 0, 6);
+            enc.setBuffer_offset_atIndex(Some(&acc.buffer), 0, 8);
+            enc.setBuffer_offset_atIndex(Some(&self.emitters), 0, 9);
+            enc.setBuffer_offset_atIndex(Some(&self.emit_cdf), 0, 10);
+            enc.setBuffer_offset_atIndex(Some(&self.env.pixels), 0, 11);
+            enc.setBuffer_offset_atIndex(Some(&self.env.marginal), 0, 12);
+            enc.setBuffer_offset_atIndex(Some(&self.env.conditional), 0, 13);
+            enc.setBuffer_offset_atIndex(Some(&self.uvs), 0, 14);
             enc.setBuffer_offset_atIndex(Some(&self.tex_info), 0, 15);
             enc.setBuffer_offset_atIndex(Some(&self.vnormals), 0, 16);
             enc.setBuffer_offset_atIndex(
@@ -550,10 +608,10 @@ impl Renderer {
             p[6] = self.nrc_net.borrow().as_ref().map_or(1, NrcNet::next_step);
             p[31] = s.batch;
             let (cb, enc) = self.open_encoder(acc, pipe)?;
-            // SAFETY: 20 is `nrcSamples` of `shaders/nrc_collect.slang`; `p` outlives the call and Metal copies it.
+            // SAFETY: 20 is `nrcSamples` and 7 is `params` of `shaders/nrc_collect.slang`; `p` outlives the call and Metal copies it.
             unsafe {
                 enc.setBuffer_offset_atIndex(Some(&batch), 0, 20);
-                enc.setBytes_length_atIndex(NonNull::from(&p).cast(), size_of_val(&p), 6);
+                enc.setBytes_length_atIndex(NonNull::from(&p).cast(), size_of_val(&p), 7);
             }
             enc.dispatchThreads_threadsPerThreadgroup(
                 MTLSize {
@@ -606,10 +664,10 @@ impl Renderer {
         p[6] = self.nrc_net.borrow().as_ref().map_or(1, NrcNet::next_step);
         p[31] = NRC_VAL_SAMPLES;
         let (cb, enc) = self.open_encoder(acc, pipe)?;
-        // SAFETY: 20 is `nrcVal` of `shaders/nrc_validate.slang`; `p` outlives the call and Metal copies it.
+        // SAFETY: 20 is `nrcVal` and 7 is `params` of `shaders/nrc_validate.slang`; `p` outlives the call and Metal copies it.
         unsafe {
             enc.setBuffer_offset_atIndex(Some(&out), 0, 20);
-            enc.setBytes_length_atIndex(NonNull::from(&p).cast(), size_of_val(&p), 6);
+            enc.setBytes_length_atIndex(NonNull::from(&p).cast(), size_of_val(&p), 7);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {
@@ -681,12 +739,12 @@ impl Renderer {
                 SAMPLES_PER_DISPATCH
             });
             k += params[35];
-            // SAFETY: the block outlives the call and Metal copies it.
+            // SAFETY: the block outlives the call and Metal copies it; `params` is at `[[buffer(7)]]`.
             unsafe {
                 enc.setBytes_length_atIndex(
                     NonNull::from(&*params).cast::<c_void>(),
                     size_of_val(params),
-                    6,
+                    7,
                 );
             }
             enc.dispatchThreads_threadsPerThreadgroup(
@@ -808,6 +866,7 @@ impl RayTracingBackend for Renderer {
     /// accumulation afterwards; samples gathered from the old camera no longer match.
     fn set_camera(&mut self, cam: &Camera) {
         self.view = View::new(cam);
+        self.camera_rev.set(self.camera_rev.get() + 1);
     }
 
     /// Turns the multiple-scattering compensation of rough metals on (the default) or off. Off gives
@@ -884,7 +943,12 @@ impl RayTracingBackend for Renderer {
         let enc = cb
             .computeCommandEncoder()
             .ok_or(Error::Resource("compute encoder"))?;
-        enc.setComputePipelineState(&self.normals);
+        let pipe = self
+            .normals
+            .get_or_init(|| pipeline(&self.ctx, NORMALS_MSL, "normals"))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        enc.setComputePipelineState(&pipe.state);
         for blas in self.tlas.blases() {
             enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
         }
@@ -928,7 +992,12 @@ impl RayTracingBackend for Renderer {
         if width == 0 || height == 0 {
             return Err(Error::Scene("image size must be non-zero".into()));
         }
-        let camera = upload(&self.ctx, &self.view.camera_record(width, height))?;
+        let camera = upload(
+            &self.ctx,
+            &self
+                .view
+                .camera_record_with_translucent(width, height, self.info.has_translucent),
+        )?;
 
         let pixels = width as usize * height as usize;
         let buffer = |bytes: usize| {
@@ -950,26 +1019,31 @@ impl RayTracingBackend for Renderer {
         let enc = cb
             .computeCommandEncoder()
             .ok_or(Error::Resource("compute encoder"))?;
-        enc.setComputePipelineState(&self.aov);
+        let pipe = self
+            .aov
+            .get_or_init(|| pipeline(&self.ctx, AOV_MSL, "aov"))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        enc.setComputePipelineState(&pipe.state);
         for blas in self.tlas.blases() {
             enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
         }
-        // SAFETY: indices match the `[[buffer(n)]]` order in the generated MSL (scene, positions,
-        // indices, instances, camera, materials, uvs, texInfo, texels, albedoDepth, objectIds, materialIds, coverage).
+        self.bind_tex_heap(&enc, pipe)?;
+        // SAFETY: indices match the `[[buffer(n)]]` order in the generated MSL (texHeap, scene,
+        // positions, indices, instances, camera, materials, uvs, albedoDepth, objectIds,
+        // materialIds, coverage).
         unsafe {
-            enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 0);
-            enc.setBuffer_offset_atIndex(Some(&self.positions), 0, 1);
-            enc.setBuffer_offset_atIndex(Some(&self.indices), 0, 2);
-            enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 3);
-            enc.setBuffer_offset_atIndex(Some(&camera), 0, 4);
-            enc.setBuffer_offset_atIndex(Some(&self.materials), 0, 5);
-            enc.setBuffer_offset_atIndex(Some(&self.uvs), 0, 6);
-            enc.setBuffer_offset_atIndex(Some(&self.tex_info), 0, 7);
-            enc.setBuffer_offset_atIndex(Some(&self.texels), 0, 8);
-            enc.setBuffer_offset_atIndex(Some(&albedo_depth), 0, 9);
-            enc.setBuffer_offset_atIndex(Some(&ids), 0, 10);
-            enc.setBuffer_offset_atIndex(Some(&material_ids), 0, 11);
-            enc.setBuffer_offset_atIndex(Some(&coverage), 0, 12);
+            enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 1);
+            enc.setBuffer_offset_atIndex(Some(&self.positions), 0, 2);
+            enc.setBuffer_offset_atIndex(Some(&self.indices), 0, 3);
+            enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 4);
+            enc.setBuffer_offset_atIndex(Some(&camera), 0, 5);
+            enc.setBuffer_offset_atIndex(Some(&self.materials), 0, 6);
+            enc.setBuffer_offset_atIndex(Some(&self.uvs), 0, 7);
+            enc.setBuffer_offset_atIndex(Some(&albedo_depth), 0, 8);
+            enc.setBuffer_offset_atIndex(Some(&ids), 0, 9);
+            enc.setBuffer_offset_atIndex(Some(&material_ids), 0, 10);
+            enc.setBuffer_offset_atIndex(Some(&coverage), 0, 11);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {
@@ -1007,6 +1081,124 @@ impl RayTracingBackend for Renderer {
             material_id: mids.to_vec(),
             coverage: cov.to_vec(),
         })
+    }
+
+    fn render_gbuffer(&self, width: u32, height: u32) -> Result<(Vec<[f32; 3]>, Aovs), Error> {
+        if width == 0 || height == 0 {
+            return Err(Error::Scene("image size must be non-zero".into()));
+        }
+        let pipe = self
+            .gbuffer
+            .get_or_init(|| pipeline(&self.ctx, GBUFFER_MSL, "gbuffer"))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let camera = upload(
+            &self.ctx,
+            &self
+                .view
+                .camera_record_with_translucent(width, height, self.info.has_translucent),
+        )?;
+
+        let pixels = width as usize * height as usize;
+        let buffer = |bytes: usize| {
+            self.ctx
+                .device
+                .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
+                .ok_or(Error::Resource("output buffer"))
+        };
+        let normals_out = buffer(pixels * size_of::<[f32; 3]>())?;
+        let albedo_depth = buffer(pixels * size_of::<[f32; 4]>())?;
+        let ids = buffer(pixels * size_of::<u32>())?;
+        let material_ids = buffer(pixels * size_of::<u32>())?;
+        let coverage = buffer(pixels * size_of::<f32>())?;
+
+        let cb = self
+            .ctx
+            .queue
+            .commandBuffer()
+            .ok_or(Error::Resource("command buffer"))?;
+        let enc = cb
+            .computeCommandEncoder()
+            .ok_or(Error::Resource("compute encoder"))?;
+        enc.setComputePipelineState(&pipe.state);
+        for blas in self.tlas.blases() {
+            enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
+        }
+        self.bind_tex_heap(&enc, pipe)?;
+        // SAFETY: indices match the `[[buffer(n)]]` order in `shaders/gbuffer.slang`.
+        unsafe {
+            enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 1);
+            enc.setBuffer_offset_atIndex(Some(&self.positions), 0, 2);
+            enc.setBuffer_offset_atIndex(Some(&self.indices), 0, 3);
+            enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 4);
+            enc.setBuffer_offset_atIndex(Some(&camera), 0, 5);
+            enc.setBuffer_offset_atIndex(Some(&self.materials), 0, 6);
+            enc.setBuffer_offset_atIndex(Some(&self.uvs), 0, 7);
+            enc.setBuffer_offset_atIndex(Some(&self.vnormals), 0, 8);
+            enc.setBuffer_offset_atIndex(Some(&normals_out), 0, 9);
+            enc.setBuffer_offset_atIndex(Some(&albedo_depth), 0, 10);
+            enc.setBuffer_offset_atIndex(Some(&ids), 0, 11);
+            enc.setBuffer_offset_atIndex(Some(&material_ids), 0, 12);
+            enc.setBuffer_offset_atIndex(Some(&coverage), 0, 13);
+        }
+        enc.dispatchThreads_threadsPerThreadgroup(
+            MTLSize {
+                width: width as usize,
+                height: height as usize,
+                depth: 1,
+            },
+            MTLSize {
+                width: 8,
+                height: 8,
+                depth: 1,
+            },
+        );
+        enc.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+
+        // SAFETY: buffers hold `pixels` outputs and the command buffer has completed.
+        let (ns, ad, ids, mids, cov) = unsafe {
+            (
+                std::slice::from_raw_parts(
+                    normals_out.contents().as_ptr().cast::<f32>(),
+                    pixels * 3,
+                ),
+                std::slice::from_raw_parts(
+                    albedo_depth.contents().as_ptr().cast::<f32>(),
+                    pixels * 4,
+                ),
+                std::slice::from_raw_parts(ids.contents().as_ptr().cast::<u32>(), pixels),
+                std::slice::from_raw_parts(material_ids.contents().as_ptr().cast::<u32>(), pixels),
+                std::slice::from_raw_parts(coverage.contents().as_ptr().cast::<f32>(), pixels),
+            )
+        };
+        let ad = ad.as_chunks::<4>().0;
+        Ok((
+            ns.as_chunks::<3>().0.to_vec(),
+            Aovs {
+                albedo: ad.iter().map(|p| [p[0], p[1], p[2]]).collect(),
+                depth: ad.iter().map(|p| p[3]).collect(),
+                object_id: ids.to_vec(),
+                material_id: mids.to_vec(),
+                coverage: cov.to_vec(),
+            },
+        ))
+    }
+
+    fn ensure_gbuffer(&self, acc: &mut Accumulation) -> Result<(Vec<[f32; 3]>, Aovs), Error> {
+        self.ensure_gbuffer_gpu(acc)?;
+        let pixels = acc.width as usize * acc.height as usize;
+        Ok(acc.gbuffer.as_ref().unwrap().read_host(pixels))
+    }
+
+    fn render_stylized(
+        &self,
+        acc: &mut Accumulation,
+        scene: &Scene,
+        grade: &PostGrade,
+    ) -> Result<Vec<[f32; 3]>, Error> {
+        self.run_stylized(acc, scene, grade)
     }
 
     /// Traces `samples` more paths per pixel into `acc` and waits for the GPU.
@@ -1161,6 +1353,7 @@ impl RayTracingBackend for Renderer {
             restir: None,
             train_seconds: 0.0,
             nrc_bytes: 0,
+            gbuffer: None,
         })
     }
 }

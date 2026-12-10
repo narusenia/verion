@@ -291,15 +291,12 @@ impl App {
         let ctx = Backend::context().map_err(|e| format!("GPU ray tracing is required: {e}"))?;
         let renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
         let (w, h) = (args.width, args.height);
-        let acc = renderer
+        let mut acc = renderer
             .new_accumulation(w, h, true)
             .map_err(|e| format!("render: {e:?}"))?;
-        let normals = renderer
-            .render_normals(w, h)
-            .map_err(|e| format!("normals: {e:?}"))?;
-        let aov = renderer
-            .render_aovs(w, h)
-            .map_err(|e| format!("aovs: {e:?}"))?;
+        let (normals, aov) = renderer
+            .ensure_gbuffer(&mut acc)
+            .map_err(|e| format!("gbuffer: {e:?}"))?;
         let orbit = Orbit::about(scene.camera(), Self::scene_bounds(&scene).map(|b| b.0));
         let tris = |i: &verion_scene::Instance| scene.meshes()[i.mesh.index()].indices().len() / 3;
         let stats = Stats {
@@ -368,21 +365,17 @@ impl App {
 
     /// The first-hit AOVs belong to the camera and the size.
     fn fetch_aovs(&mut self) {
-        let (w, h) = (self.width, self.height);
-        match (
-            self.renderer.render_normals(w, h),
-            self.renderer.render_aovs(w, h),
-        ) {
-            (Ok(n), Ok(a)) => (self.normals, self.aov) = (n, a),
-            (n, a) => eprintln!("aovs: {:?}", n.err().or(a.err())),
+        match self.renderer.ensure_gbuffer(&mut self.acc) {
+            Ok((n, a)) => (self.normals, self.aov) = (n, a),
+            Err(e) => eprintln!("aovs: {e:?}"),
         }
         self.aov_stale = false;
     }
 
     /// New AOVs and a new accumulation, for a change of size, scene or renderer.
     fn refresh_aovs(&mut self) {
-        self.fetch_aovs();
         self.restart();
+        self.fetch_aovs();
     }
 
     /// Pushes the scene camera (orbit pose plus lens) to the renderer. The AOVs only matter to the
@@ -542,7 +535,7 @@ impl App {
             };
             let (w, h) = (self.width as usize, self.height as usize);
             let result = match light.as_mut() {
-                Some(l) => l.for_each_radiance(|p| d.denoise(p, aux, w, h)),
+                Some(l) => l.denoise_radiance(|planes| d.denoise_many(planes, aux, w, h)),
                 None => d.denoise(&mut beauty, aux, w, h),
             };
             if let Err(e) = result {
@@ -574,6 +567,20 @@ impl App {
                 self.aov.depth.iter().map(|d| [d / far; 3]).collect()
             }
             View::Beauty => {
+                if self.stylized && !self.denoise_ready() && self.acc.samples() > 0 {
+                    let grade = verion_gpu::PostGrade {
+                        exposure: self.grade.exposure,
+                        saturation: self.grade.saturation,
+                        white_balance: self.grade.white_balance,
+                    };
+                    match self
+                        .renderer
+                        .render_stylized(&mut self.acc, &self.scene, &grade)
+                    {
+                        Ok(b) => return b,
+                        Err(e) => eprintln!("stylize: {e:?}"),
+                    }
+                }
                 let (mut beauty, lighting) = self.beauty_inputs();
                 if let (true, Some(l)) = (self.stylized, lighting) {
                     beauty = verion_stylization::stylize_image(

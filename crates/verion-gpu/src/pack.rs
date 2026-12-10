@@ -11,8 +11,10 @@ use crate::{Adaptive, Restir};
 
 /// Path length limit. Radiance beyond it is dropped, so closed furnaces read slightly dark.
 pub const MAX_DEPTH: u32 = 8;
+/// Maximum number of material textures in `TexHeap` (`shaders/include/tex_heap.slang`).
+pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
-pub const PARAM_WORDS: usize = 81;
+pub const PARAM_WORDS: usize = 82;
 pub const MATERIAL_WORDS: usize = 24;
 pub const LIGHT_WORDS: usize = 16;
 
@@ -67,6 +69,8 @@ pub struct SceneInfo {
     pub virtual_light: bool,
     /// Camera rays that miss return black (`Scene::transparent_background`).
     pub transparent_background: bool,
+    /// Any material in the scene has `opacity < 1` or an opacity texture (skips `opacityAt` when false).
+    pub has_translucent: bool,
 }
 
 /// The camera as the shaders read it, replaceable without touching the rest of the scene.
@@ -98,10 +102,20 @@ impl View {
     /// The camera record of the normal and AOV kernels, with the image size filled in and the lens
     /// shift appended at 16 and 17.
     pub fn camera_record(&self, width: u32, height: u32) -> [f32; 18] {
+        self.camera_record_with_translucent(width, height, true)
+    }
+
+    pub fn camera_record_with_translucent(
+        &self,
+        width: u32,
+        height: u32,
+        has_translucent: bool,
+    ) -> [f32; 18] {
         let mut record = [0.0; 18];
         record[..16].copy_from_slice(&self.camera);
         record[0] = width as f32;
         record[1] = height as f32;
+        record[3] = if has_translucent { 1.0 } else { 0.0 };
         record[16..].copy_from_slice(&self.shift);
         record
     }
@@ -120,8 +134,7 @@ pub struct Packed {
     pub emitters: Vec<f32>,
     pub emit_cdf: Vec<f32>,
     pub env: Env,
-    pub texels: Vec<f32>,
-    /// 4 words per texture: texel offset, width, height, mip level count.
+    /// 4 words per texture: 0, width, height, mip level count.
     pub tex_info: Vec<u32>,
     /// Image index per texture slot.
     pub texture_images: Vec<usize>,
@@ -140,7 +153,57 @@ fn luminance(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// Sampling tables over `luminance * sin(theta)`: a marginal CDF over rows and one CDF per row.
+/// Vose's Alias Method table: `[prob, alias_bits]` pairs (2 floats per entry) for O(1) discrete sampling.
+fn build_alias_table(weights: &[f64]) -> Vec<f32> {
+    let n = weights.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let total: f64 = weights.iter().sum();
+    if total <= 0.0 {
+        let mut out = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            out.push(1.0);
+            out.push(f32::from_bits(i as u32));
+        }
+        return out;
+    }
+    let scale = n as f64 / total;
+    let mut scaled: Vec<f64> = weights.iter().map(|&w| w * scale).collect();
+    let mut small = Vec::new();
+    let mut large = Vec::new();
+    for (i, &p) in scaled.iter().enumerate() {
+        if p < 1.0 {
+            small.push(i);
+        } else {
+            large.push(i);
+        }
+    }
+    let mut prob = vec![1.0f32; n];
+    let mut alias = vec![0u32; n];
+    while let (Some(l), Some(g)) = (small.pop(), large.pop()) {
+        prob[l] = scaled[l] as f32;
+        alias[l] = g as u32;
+        scaled[g] = (scaled[g] + scaled[l]) - 1.0;
+        if scaled[g] < 1.0 {
+            small.push(g);
+        } else {
+            large.push(g);
+        }
+    }
+    for g in large.into_iter().chain(small) {
+        prob[g] = 1.0;
+        alias[g] = g as u32;
+    }
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        out.push(prob[i]);
+        out.push(f32::from_bits(alias[i]));
+    }
+    out
+}
+
+/// Sampling tables over `luminance * sin(theta)`: an alias table over rows and one per row.
 fn build_env(scene: &Scene) -> Result<Env, String> {
     let mut maps = scene.lights().iter().filter_map(|l| match *l {
         Light::EnvironmentMap { image, scale } => Some((image, scale)),
@@ -161,7 +224,7 @@ fn build_env(scene: &Scene) -> Result<Env, String> {
     let pixels: Vec<f32> = image.pixels().iter().flatten().map(|v| v * scale).collect();
 
     let mut rows = vec![0.0f64; h];
-    let mut conditional = vec![0.0f32; w * h];
+    let mut conditional = Vec::with_capacity(w * h * 2);
     for (j, row) in rows.iter_mut().enumerate() {
         let sin_theta = (((j as f64) + 0.5) / h as f64 * std::f64::consts::PI).sin();
         let weights: Vec<f64> = (0..w)
@@ -174,31 +237,13 @@ fn build_env(scene: &Scene) -> Result<Env, String> {
             })
             .collect();
         *row = weights.iter().sum();
-        let mut running = 0.0;
-        for (i, wgt) in weights.iter().enumerate() {
-            running += wgt;
-            // A black row is never chosen; a uniform CDF keeps the search well defined anyway.
-            conditional[j * w + i] = if *row > 0.0 {
-                (running / *row) as f32
-            } else {
-                (i + 1) as f32 / w as f32
-            };
-        }
-        conditional[j * w + w - 1] = 1.0;
+        conditional.extend(build_alias_table(&weights));
     }
     let total: f64 = rows.iter().sum();
     if total <= 0.0 {
         return Ok(Env::default()); // an all-black map lights nothing
     }
-    let mut running = 0.0;
-    let mut marginal: Vec<f32> = rows
-        .iter()
-        .map(|r| {
-            running += r / total;
-            running as f32
-        })
-        .collect();
-    marginal[h - 1] = 1.0;
+    let marginal = build_alias_table(&rows);
     let pdf_scale = ((w * h) as f64 / (2.0 * std::f64::consts::PI.powi(2) * total)) as f32;
     Ok(Env {
         pixels,
@@ -210,32 +255,50 @@ fn build_env(scene: &Scene) -> Result<Env, String> {
     })
 }
 
-/// Box-filtered mip chain of `image`, level 0 first. Returns the texels (rgb) and the level count.
-fn mip_chain(image: &Image) -> (Vec<f32>, u32) {
-    let (mut w, mut h) = (image.width() as usize, image.height() as usize);
-    let mut level = image.pixels().to_vec();
-    let mut texels = Vec::new();
-    let mut levels = 0;
-    loop {
-        texels.extend(level.iter().flatten());
-        levels += 1;
-        if w == 1 && h == 1 {
-            return (texels, levels);
-        }
-        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        let mut next = Vec::with_capacity(nw * nh);
-        for y in 0..nh {
-            for x in 0..nw {
-                let mut sum = [0.0f32; 3];
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let p = level[(2 * y + dy).min(h - 1) * w + (2 * x + dx).min(w - 1)];
-                    sum.iter_mut().zip(p).for_each(|(s, v)| *s += v);
-                }
-                next.push(sum.map(|s| s / 4.0));
-            }
-        }
-        (level, w, h) = (next, nw, nh);
+/// Mipmap level count for a `w x h` texture (`floor(log2(max(w, h))) + 1`).
+pub fn mip_level_count(w: u32, h: u32) -> u32 {
+    w.max(h).max(1).ilog2() + 1
+}
+
+/// Converts an `f32` to IEEE 754 binary16 (round to nearest, ties to even).
+pub fn f32_to_f16(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let mant = bits & 0x007f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if mant != 0 { 0x0200 } else { 0 };
     }
+    let unb = exp - 127 + 15;
+    if unb >= 31 {
+        return sign | 0x7c00;
+    }
+    if unb <= 0 {
+        if unb < -10 {
+            return sign;
+        }
+        let m = mant | 0x0080_0000;
+        let shift = (14 - unb) as u32;
+        let half_m = m >> shift;
+        let round_bit = 1u32 << (shift - 1);
+        let rem = m & ((1u32 << shift) - 1);
+        let inc = u32::from(rem > round_bit || (rem == round_bit && (half_m & 1) != 0));
+        return sign | ((half_m + inc) as u16);
+    }
+    let half_m = mant >> 13;
+    let rem = mant & 0x1fff;
+    let inc = u32::from(rem > 0x1000 || (rem == 0x1000 && (half_m & 1) != 0));
+    sign | (((unb as u32) << 10) + half_m + inc) as u16
+}
+
+/// Packs an RGB `Image` as `RGBA16Float` (alpha = 1.0) for hardware 2D textures.
+pub fn pack_rgba16f(image: &Image) -> Vec<u16> {
+    let one = f32_to_f16(1.0);
+    let mut out = Vec::with_capacity(image.pixels().len() * 4);
+    for &[r, g, b] in image.pixels() {
+        out.extend([f32_to_f16(r), f32_to_f16(g), f32_to_f16(b), one]);
+    }
+    out
 }
 
 /// Vertex tables of every mesh, concatenated.
@@ -290,7 +353,7 @@ pub struct Emitters {
 
 impl Emitters {
     pub fn count(&self) -> u32 {
-        self.cdf.len() as u32
+        (self.cdf.len() / 2) as u32
     }
 }
 
@@ -334,10 +397,8 @@ pub fn pack_emitters(scene: &Scene) -> Emitters {
             ]);
         }
     }
-    // Selection probability proportional to emitted power; the CDF drives light sampling.
+    // Selection probability proportional to emitted power; the alias table drives O(1) light sampling.
     let total: f32 = powers.iter().sum();
-    let mut cdf = Vec::with_capacity(powers.len());
-    let mut running = 0.0;
     for (record, power) in words
         .as_chunks_mut::<EMITTER_WORDS>()
         .0
@@ -345,12 +406,9 @@ pub fn pack_emitters(scene: &Scene) -> Emitters {
         .zip(&powers)
     {
         record[13] = power / total;
-        running += power / total;
-        cdf.push(running);
     }
-    if let Some(last) = cdf.last_mut() {
-        *last = 1.0;
-    }
+    let weights: Vec<f64> = powers.iter().map(|&p| f64::from(p)).collect();
+    let cdf = build_alias_table(&weights);
     Emitters { words, cdf, bases }
 }
 
@@ -383,19 +441,18 @@ pub fn pack_instances(
 /// The material table and the textures it refers to.
 pub struct Materials {
     pub materials: Vec<f32>,
-    pub texels: Vec<f32>,
-    /// 4 words per texture: texel offset, width, height, mip level count.
+    /// 4 words per texture: 0, width, height, mip level count.
     pub tex_info: Vec<u32>,
     /// Image index per texture slot, to tell whether the texture tables changed.
     pub images: Vec<usize>,
+    /// Whether any material has `opacity < 1` or an opacity texture.
+    pub has_translucent: bool,
 }
 
-/// With `textures` false the mip chains are not built (`texels` and `tex_info` stay empty): an
-/// update compares `images` first and pays for the textures only when they changed.
+/// Packs material parameters and texture dimensions. Texture pixel upload and mipmap generation
+/// happen on the GPU backend (`TextureSet`).
 pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String> {
-    // Every referenced image becomes one texture with a full mip chain.
     let mut texture_of: HashMap<usize, u32> = HashMap::new();
-    let mut texels: Vec<f32> = Vec::new();
     let mut tex_info: Vec<u32> = Vec::new();
     let mut images: Vec<usize> = Vec::new();
     let mut texture = |id: Option<ImageId>| -> Result<f32, String> {
@@ -408,15 +465,16 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
                     .get(id.index())
                     .ok_or("material refers to a missing image")?;
                 let slot = texture_of.len() as u32;
+                if slot as usize >= MAX_TEXTURES {
+                    return Err(format!("scene exceeds {MAX_TEXTURES} material textures"));
+                }
                 if textures {
-                    let (chain, levels) = mip_chain(image);
                     tex_info.extend([
-                        (texels.len() / 3) as u32,
+                        0,
                         image.width(),
                         image.height(),
-                        levels,
+                        mip_level_count(image.width(), image.height()),
                     ]);
-                    texels.extend(chain);
                 }
                 texture_of.insert(id.index(), slot);
                 images.push(id.index());
@@ -426,8 +484,12 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         Ok(slot as f32 + 1.0)
     };
     let mut materials = Vec::with_capacity(scene.materials().len() * MATERIAL_WORDS);
+    let mut has_translucent = false;
     for m in scene.materials() {
         let b = &m.base;
+        if b.opacity < 1.0 || b.opacity_texture.is_some() {
+            has_translucent = true;
+        }
         let (c, e) = (b.base_color, b.emission);
         let tex = [
             texture(b.base_color_texture)?,
@@ -466,9 +528,9 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
     debug_assert_eq!(materials.len(), scene.materials().len() * MATERIAL_WORDS);
     Ok(Materials {
         materials,
-        texels,
         tex_info,
         images,
+        has_translucent,
     })
 }
 
@@ -695,7 +757,12 @@ pub fn pack_lights(scene: &Scene) -> LightTable {
 }
 
 /// The scene-wide constants for the current lights and emitters.
-pub fn scene_info(light_table: &LightTable, emitters: &Emitters, env: &Env) -> SceneInfo {
+pub fn scene_info(
+    light_table: &LightTable,
+    emitters: &Emitters,
+    env: &Env,
+    has_translucent: bool,
+) -> SceneInfo {
     SceneInfo {
         light_count: light_table.count as u32,
         emitter_count: emitters.count(),
@@ -705,6 +772,7 @@ pub fn scene_info(light_table: &LightTable, emitters: &Emitters, env: &Env) -> S
         sky: light_table.sky,
         virtual_light: light_table.virtual_light,
         transparent_background: light_table.transparent_background,
+        has_translucent,
     }
 }
 
@@ -733,7 +801,7 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
     let m = pack_materials(scene, true)?;
     let light_table = pack_lights(scene);
     let env = build_env(scene)?;
-    let info = scene_info(&light_table, &emitters, &env);
+    let info = scene_info(&light_table, &emitters, &env, m.has_translucent);
     Ok(Packed {
         positions: g.positions,
         indices: g.indices,
@@ -745,7 +813,6 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
         emitters: emitters.words,
         emit_cdf: emitters.cdf,
         env,
-        texels: m.texels,
         tex_info: m.tex_info,
         texture_images: m.images,
         meshes: g.meshes,
@@ -860,6 +927,7 @@ pub fn base_params(
     params[40] = view.shift[1].to_bits();
     params[28] = lighting as u32;
     params[29] = multiscatter as u32;
+    params[81] = info.has_translucent as u32;
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();
@@ -967,12 +1035,20 @@ mod tests {
     }
 
     #[test]
-    fn mip_chain_ends_at_one_texel_and_averages() {
-        let image = Image::new(2, 2, vec![[1.0; 3], [3.0; 3], [5.0; 3], [7.0; 3]]).unwrap();
-        let (texels, levels) = mip_chain(&image);
-        assert_eq!(levels, 2);
-        assert_eq!(texels.len(), (4 + 1) * 3);
-        assert_eq!(&texels[12..], &[4.0; 3]);
+    fn mip_level_count_and_f16_packing() {
+        assert_eq!(mip_level_count(1, 1), 1);
+        assert_eq!(mip_level_count(2, 2), 2);
+        assert_eq!(mip_level_count(4096, 2048), 13);
+        assert_eq!(f32_to_f16(0.0), 0x0000);
+        assert_eq!(f32_to_f16(1.0), 0x3c00);
+        assert_eq!(f32_to_f16(-1.0), 0xbc00);
+        assert_eq!(f32_to_f16(0.5), 0x3800);
+        let img = Image::new(2, 1, vec![[1.0, 0.5, 0.0], [0.25, 2.0, 0.0]]).unwrap();
+        let packed = pack_rgba16f(&img);
+        assert_eq!(packed.len(), 8);
+        assert_eq!(packed[3], 0x3c00);
+        assert_eq!(packed[4], f32_to_f16(0.25));
+        assert_eq!(packed[5], f32_to_f16(2.0));
     }
 
     #[test]
@@ -986,6 +1062,7 @@ mod tests {
             sky: [0.1, 0.2, 0.3],
             virtual_light: false,
             transparent_background: false,
+            has_translucent: false,
         };
         let view = View::new(&Camera::default());
         let p = base_params(
@@ -1008,5 +1085,26 @@ mod tests {
         let p = base_params(&info, &view, (64, 32), false, false, None, Some(gi));
         assert_eq!(p[36], 3);
         assert_eq!(f32::from_bits(p[21]), 0.2);
+    }
+
+    #[test]
+    fn alias_table_reproduces_the_discrete_distribution() {
+        let weights = [1.0, 2.0, 0.0, 7.0, 3.5];
+        let table = build_alias_table(&weights);
+        let n = weights.len();
+        assert_eq!(table.len(), n * 2);
+        let mut probs = vec![0.0f64; n];
+        for i in 0..n {
+            let p = f64::from(table[2 * i]);
+            let a = table[2 * i + 1].to_bits() as usize;
+            assert!((0.0..=1.0).contains(&p));
+            assert!(a < n);
+            probs[i] += p / n as f64;
+            probs[a] += (1.0 - p) / n as f64;
+        }
+        let total: f64 = weights.iter().sum();
+        for (got, w) in probs.iter().zip(weights) {
+            assert!((got - w / total).abs() < 1e-6, "{got} vs {}", w / total);
+        }
     }
 }

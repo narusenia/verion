@@ -2,13 +2,16 @@
 //! shaders with ray query). One `accumulate` is one submission: every dispatch of it is recorded
 //! up front, each reading its own slice of the parameter buffer through a dynamic offset.
 
-use std::{cell::OnceCell, time::Instant};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    time::Instant,
+};
 
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 use verion_gpu::{
-    Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings, RESTIR_FLOATS_PER_PIXEL,
-    RayTracingBackend, Restir, UpdateReport,
+    Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings, PostGrade,
+    RESTIR_FLOATS_PER_PIXEL, RayTracingBackend, Restir, UpdateReport,
     pack::{self, MAX_DEPTH, PARAM_WORDS, SceneInfo, View},
     readback,
     wavefront::Stage,
@@ -21,8 +24,10 @@ use crate::{
     accel::{self, Accel},
     buffer::{Buffer, Upload, bytes_of},
     pipeline::{Descriptors, PARAMS_BINDING, Pipeline, Res},
+    texture::TextureSet,
 };
 
+mod stylize;
 mod wavefront;
 
 /// Most samples one megakernel thread takes in a row; the same as Metal's, see there.
@@ -75,7 +80,7 @@ pub struct Renderer {
     env_conditional: Buffer,
     uvs: Buffer,
     vnormals: Buffer,
-    texels: Buffer,
+    textures: TextureSet,
     tex_info: Buffer,
     /// Bound in place of the lighting and statistics buffers an accumulation does not have.
     dummy: Buffer,
@@ -84,6 +89,7 @@ pub struct Renderer {
     multiscatter: bool,
     normals: Pipeline,
     aov: Pipeline,
+    gbuffer: Pipeline,
     /// Indexed by whether ReSTIR is compiled in (`restirCompiled`), so a renderer without it
     /// runs a kernel without its registers. Compiled on first use.
     pathtrace: [OnceCell<Result<Pipeline, Error>>; 2],
@@ -95,6 +101,9 @@ pub struct Renderer {
     seed: u32,
     /// Compiled on first use, so megakernel-only users skip the compile; indexed like `pathtrace`.
     wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 2],
+    camera_rev: Cell<u64>,
+    stylize_pipes: OnceCell<Result<stylize::Pipelines, Error>>,
+    stylize_tables: RefCell<Option<stylize::StylizeTables>>,
 }
 
 impl Renderer {
@@ -115,9 +124,9 @@ impl Renderer {
         let env_conditional = up.buffer(&packed.env.conditional, STORAGE, "env conditional")?;
         let uvs = up.buffer(&packed.uvs, STORAGE, "uvs")?;
         let vnormals = up.buffer(&packed.vnormals, STORAGE, "vertex normals")?;
-        let texels = up.buffer(&packed.texels, STORAGE, "texels")?;
         let tex_info = up.buffer(&packed.tex_info, STORAGE, "texture info")?;
         up.flush()?;
+        let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images)?;
         let blases = accel::build_blases(ctx, &positions, &indices, &packed.meshes)?;
         let tlas = accel::build_tlas(ctx, &blases, &packed.tlas)?;
         let pipe = |name, dynamic| Pipeline::new(ctx, name, spirv(name), dynamic, false);
@@ -140,7 +149,7 @@ impl Renderer {
             env_conditional,
             uvs,
             vnormals,
-            texels,
+            textures,
             tex_info,
             dummy: ctx.zeroed(16, STORAGE, "dummy")?,
             info: packed.info,
@@ -148,6 +157,7 @@ impl Renderer {
             multiscatter: true,
             normals: pipe("normals", None)?,
             aov: pipe("aov", None)?,
+            gbuffer: pipe("gbuffer", None)?,
             pathtrace: [OnceCell::new(), OnceCell::new()],
             integrator: Integrator::default(),
             stage_timing: false,
@@ -155,6 +165,9 @@ impl Renderer {
             restir: None,
             seed: 0,
             wavefront: [OnceCell::new(), OnceCell::new()],
+            camera_rev: Cell::new(1),
+            stylize_pipes: OnceCell::new(),
+            stylize_tables: RefCell::new(None),
         })
     }
 
@@ -162,7 +175,7 @@ impl Renderer {
         self.adaptive
     }
 
-    /// Bindings 0..19 of the path tracer's kernels (`shaders/include/pt_core.slang`).
+    /// Bindings 0..18 of the path tracer's kernels (`shaders/include/pt_core.slang`, Set 0).
     fn path_resources<'a>(
         &'a self,
         acc: &'a Accumulation,
@@ -183,19 +196,18 @@ impl Renderer {
             (11, Res::Buffer(&self.env_marginal)),
             (12, Res::Buffer(&self.env_conditional)),
             (13, Res::Buffer(&self.uvs)),
-            (14, Res::Buffer(&self.texels)),
-            (15, Res::Buffer(&self.tex_info)),
-            (16, Res::Buffer(&self.vnormals)),
+            (14, Res::Buffer(&self.tex_info)),
+            (15, Res::Buffer(&self.vnormals)),
             (
-                17,
+                16,
                 Res::Buffer(acc.lighting.as_ref().unwrap_or(&self.dummy)),
             ),
             (
-                18,
+                17,
                 Res::Buffer(acc.pixel_stats.as_ref().unwrap_or(&self.dummy)),
             ),
             (
-                19,
+                18,
                 Res::Buffer(acc.restir.as_ref().map_or(&self.dummy, |r| &r.0)),
             ),
         ]
@@ -214,14 +226,25 @@ impl Renderer {
             // SAFETY: the pipeline, set and every buffer outlive the submission, which is waited for.
             unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline.raw);
-                d.cmd_bind_descriptor_sets(
-                    cmd,
-                    vk::PipelineBindPoint::COMPUTE,
-                    pipeline.layout,
-                    0,
-                    &[set],
-                    &[],
-                );
+                if pipeline.has_set1 {
+                    d.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::COMPUTE,
+                        pipeline.layout,
+                        0,
+                        &[set, self.textures.set],
+                        &[],
+                    );
+                } else {
+                    d.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::COMPUTE,
+                        pipeline.layout,
+                        0,
+                        &[set],
+                        &[],
+                    );
+                }
                 d.cmd_dispatch(cmd, groups(width, 8), groups(height, 8), 1);
             }
         })
@@ -229,7 +252,13 @@ impl Renderer {
 
     fn camera_buffer(&self, width: u32, height: u32) -> Result<Buffer, Error> {
         let mut up = Upload::new(&self.ctx);
-        let camera = up.buffer(&self.view.camera_record(width, height), STORAGE, "camera")?;
+        let camera = up.buffer(
+            &self
+                .view
+                .camera_record_with_translucent(width, height, self.info.has_translucent),
+            STORAGE,
+            "camera",
+        )?;
         up.flush()?;
         Ok(camera)
     }
@@ -256,6 +285,7 @@ pub struct Accumulation {
     /// ReSTIR only: the reservoirs (80 floats per pixel, `RESTIR_FLOATS_PER_PIXEL`), the setting the
     /// accumulation started with, and their size in bytes.
     restir: Option<(Buffer, Restir, usize)>,
+    gbuffer: Option<stylize::GbufferBuffers>,
 }
 
 impl Accumulation {
@@ -332,7 +362,7 @@ impl verion_gpu::Accumulation for Accumulation {
     }
 }
 
-/// The path tracer's bindings plus the wavefront's (`shaders/include/wf_state.slang`, 20..25):
+/// The path tracer's bindings plus the wavefront's (`shaders/include/wf_state.slang`, 19..24):
 /// queue `parity` is read, `out` is written.
 fn wf_resources<'a>(
     path: &[(u32, Res<'a>)],
@@ -342,12 +372,12 @@ fn wf_resources<'a>(
 ) -> Vec<(u32, Res<'a>)> {
     let mut r = path.to_vec();
     r.extend([
-        (20, Res::Buffer(&w.state)),
-        (21, Res::Buffer(&w.hits)),
-        (22, Res::Buffer(&w.queues[parity])),
-        (23, Res::Buffer(out)),
-        (24, Res::Buffer(&w.counts)),
-        (25, Res::Buffer(&w.args)),
+        (19, Res::Buffer(&w.state)),
+        (20, Res::Buffer(&w.hits)),
+        (21, Res::Buffer(&w.queues[parity])),
+        (22, Res::Buffer(out)),
+        (23, Res::Buffer(&w.counts)),
+        (24, Res::Buffer(&w.args)),
     ]);
     r
 }
@@ -380,6 +410,7 @@ impl RayTracingBackend for Renderer {
 
     fn set_camera(&mut self, cam: &Camera) {
         self.view = View::new(cam);
+        self.camera_rev.set(self.camera_rev.get() + 1);
     }
 
     fn set_multiscatter(&mut self, on: bool) {
@@ -427,6 +458,10 @@ impl RayTracingBackend for Renderer {
     /// held here, so replacing a buffer is enough.
     fn update(&mut self, scene: &Scene, changes: &Changes) -> Result<UpdateReport, Error> {
         let plan = pack::UpdatePlan::new(changes);
+        if !changes.is_empty() {
+            self.camera_rev.set(self.camera_rev.get() + 1);
+            *self.stylize_tables.get_mut() = None;
+        }
         let mut report = UpdateReport::default();
         if plan.camera {
             self.view = View::new(scene.camera());
@@ -470,10 +505,11 @@ impl RayTracingBackend for Renderer {
             let mut m = pack::pack_materials(scene, false).map_err(Error::Scene)?;
             report.bytes_uploaded += size(m.materials.len());
             self.materials = put(&ctx, &m.materials, STORAGE, "materials")?;
+            self.info.has_translucent = m.has_translucent;
             if m.images != self.texture_images {
                 m = pack::pack_materials(scene, true).map_err(Error::Scene)?;
-                report.bytes_uploaded += size(m.texels.len() + m.tex_info.len());
-                self.texels = put(&ctx, &m.texels, STORAGE, "texels")?;
+                self.textures = TextureSet::from_scene(&ctx, scene, &m.images)?;
+                report.bytes_uploaded += self.textures.uploaded_bytes() + size(m.tex_info.len());
                 self.tex_info = put(&ctx, &m.tex_info, STORAGE, "texture info")?;
                 self.texture_images = m.images;
             }
@@ -556,6 +592,7 @@ impl RayTracingBackend for Renderer {
             pixel_stats: None,
             adaptive: None,
             restir: None,
+            gbuffer: None,
         })
     }
 
@@ -775,14 +812,25 @@ impl RayTracingBackend for Renderer {
                         stamp(vk::PipelineStageFlags::TOP_OF_PIPE, 2 * i as u32);
                     }
                     d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe.raw);
-                    d.cmd_bind_descriptor_sets(
-                        cmd,
-                        vk::PipelineBindPoint::COMPUTE,
-                        pipe.layout,
-                        0,
-                        &[set],
-                        &[(s.block as u64 * stride) as u32],
-                    );
+                    if pipe.has_set1 {
+                        d.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::COMPUTE,
+                            pipe.layout,
+                            0,
+                            &[set, self.textures.set],
+                            &[(s.block as u64 * stride) as u32],
+                        );
+                    } else {
+                        d.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::COMPUTE,
+                            pipe.layout,
+                            0,
+                            &[set],
+                            &[(s.block as u64 * stride) as u32],
+                        );
+                    }
                     match (s.stage, acc.wavefront.as_ref()) {
                         (None | Some(Stage::Select), _) => {
                             d.cmd_dispatch(cmd, groups(w, 8), groups(h, 8), 1)
@@ -923,12 +971,10 @@ impl RayTracingBackend for Renderer {
                 (4, Res::Buffer(&camera)),
                 (5, Res::Buffer(&self.materials)),
                 (6, Res::Buffer(&self.uvs)),
-                (7, Res::Buffer(&self.tex_info)),
-                (8, Res::Buffer(&self.texels)),
-                (9, Res::Buffer(&albedo_depth)),
-                (10, Res::Buffer(&ids)),
-                (11, Res::Buffer(&material_ids)),
-                (12, Res::Buffer(&coverage)),
+                (7, Res::Buffer(&albedo_depth)),
+                (8, Res::Buffer(&ids)),
+                (9, Res::Buffer(&material_ids)),
+                (10, Res::Buffer(&coverage)),
             ],
             (width, height),
         )?;
@@ -941,5 +987,67 @@ impl RayTracingBackend for Renderer {
             material_id: self.ctx.read_u32(&material_ids, pixels)?,
             coverage: self.ctx.read_f32(&coverage, pixels)?,
         })
+    }
+
+    fn render_gbuffer(&self, width: u32, height: u32) -> Result<(Vec<[f32; 3]>, Aovs), Error> {
+        if width == 0 || height == 0 {
+            return Err(Error::Scene("image size must be non-zero".into()));
+        }
+        let camera = self.camera_buffer(width, height)?;
+        let pixels = width as usize * height as usize;
+        let normals_out = self.ctx.zeroed(pixels as u64 * 12, RESULT, "normals")?;
+        let albedo_depth = self
+            .ctx
+            .zeroed(pixels as u64 * 16, RESULT, "albedo and depth")?;
+        let ids = self.ctx.zeroed(pixels as u64 * 4, RESULT, "object ids")?;
+        let material_ids = self.ctx.zeroed(pixels as u64 * 4, RESULT, "material ids")?;
+        let coverage = self.ctx.zeroed(pixels as u64 * 4, RESULT, "coverage")?;
+        self.run_once(
+            &self.gbuffer,
+            &[
+                (0, Res::Accel(self.tlas.raw)),
+                (1, Res::Buffer(&self.positions)),
+                (2, Res::Buffer(&self.indices)),
+                (3, Res::Buffer(&self.instances)),
+                (4, Res::Buffer(&camera)),
+                (5, Res::Buffer(&self.materials)),
+                (6, Res::Buffer(&self.uvs)),
+                (7, Res::Buffer(&self.vnormals)),
+                (8, Res::Buffer(&normals_out)),
+                (9, Res::Buffer(&albedo_depth)),
+                (10, Res::Buffer(&ids)),
+                (11, Res::Buffer(&material_ids)),
+                (12, Res::Buffer(&coverage)),
+            ],
+            (width, height),
+        )?;
+        let ns = self.ctx.read_f32(&normals_out, pixels * 3)?;
+        let ad = self.ctx.read_f32(&albedo_depth, pixels * 4)?;
+        let ad = ad.as_chunks::<4>().0;
+        Ok((
+            ns.as_chunks::<3>().0.to_vec(),
+            Aovs {
+                albedo: ad.iter().map(|p| [p[0], p[1], p[2]]).collect(),
+                depth: ad.iter().map(|p| p[3]).collect(),
+                object_id: self.ctx.read_u32(&ids, pixels)?,
+                material_id: self.ctx.read_u32(&material_ids, pixels)?,
+                coverage: self.ctx.read_f32(&coverage, pixels)?,
+            },
+        ))
+    }
+
+    fn ensure_gbuffer(&self, acc: &mut Accumulation) -> Result<(Vec<[f32; 3]>, Aovs), Error> {
+        self.ensure_gbuffer_gpu(acc)?;
+        let pixels = acc.pixels();
+        acc.gbuffer.as_ref().unwrap().read_host(&self.ctx, pixels)
+    }
+
+    fn render_stylized(
+        &self,
+        acc: &mut Accumulation,
+        scene: &Scene,
+        grade: &PostGrade,
+    ) -> Result<Vec<[f32; 3]>, Error> {
+        self.run_stylized(acc, scene, grade)
     }
 }
