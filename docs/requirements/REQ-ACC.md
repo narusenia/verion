@@ -35,13 +35,14 @@ Albedo / Normal 等の AOV を供給してデノイズする。まず OIDN。Met
 
 ### 説明
 
-DI → GI を M5 で導入し、PT は M8 の Temporal 再利用と合わせて導入を判断する（ADR-0016。M7 の NRC の測定では決まらなかった）。可視性・PDF・再投影の整合を保つ。
+DI → GI（Motion Vector による動画の時間再投影込み）を実装・採用し、ReSTIR PT は M8 の動画・多バウンス室内実測に基づき不採用とした（ADR-0016、ADR-0025）。可視性・PDF・再投影の整合を保つ。
 
 ### 受入条件
 
-- [x] 同画質到達時間が改善することを実測する（REQ-PERF-001。Metal で多光源・間接光が支配的なシーンで 1.8〜4.9 倍。ADR-0016）
+- [x] 同画質到達時間が改善することを実測する（REQ-PERF-001。Metal 静止画で 1.8〜4.9 倍・ADR-0016、動画 16 spp で raw 比 MAE -38% / flicker -45%）
 - [x] 鏡面・屈折・Motion Blur・DoF では Fallback する（ガラスを通る経路は GI の再利用から外す。Metal のテストで確認）
 - [x] Vulkan でも同じことが動く（RTX 3080 で GPU テスト通過）
+- [x] ReSTIR PT の採否を実測に基づき記録する（ADR-0025: 不採用）
 - [ ] Octane との同画質到達時間を比較する（Blender 連携後に、Blender 用の無料版 Octane で同種のシーンを組んで比べる）
 
 ### 依存要件
@@ -80,12 +81,12 @@ Camera / Material / Light / Transform / Mesh Deformation / Resolution の変更�
 
 ### 説明
 
-NVIDIA は CUDA、Apple は Metal Tensor を評価する。学習・推論コスト込みで速くならない場合は無効化する。物理 Radiance と後段のスタイル変換を分離する。M7。
+選択式の機能（既定は無効、`--nrc` で有効化）。Metal で実装し、静止画（ADR-0022）および動画の継続学習（ADR-0026）を実測した結果、学習・推論コスト込みでは長経路の静止画室内シーンに効果が限られるため、汎用既定にはしない。物理 Radiance と後段のスタイル変換を分離する。M7〜M8。
 
 ### 受入条件
 
-- [ ] 学習・推論時間込みで Time to Quality が改善する
-- [ ] Specular・Caustics・変更直後の領域は物理 PT に Fallback する
+- [x] 学習・推論時間込みで Time to Quality を実測し、既定無効・選択式とする判断を ADR に記録する（ADR-0022、ADR-0026）
+- [x] Specular・Caustics・信頼度不足タイル・材質/形状変更直後の領域は物理 PT に Fallback する（`nrc_validate`、`tests/update.rs` で確認）
 
 ### 依存要件
 
