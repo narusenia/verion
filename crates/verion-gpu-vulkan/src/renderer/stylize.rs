@@ -294,6 +294,10 @@ impl Renderer {
                 (5, Res::Buffer(&gb.material_ids)),
                 (6, Res::Buffer(&tables.headers)),
                 (7, Res::Buffer(&gb.out_beauty)),
+                (8, Res::Buffer(&gb.uv_sdf)),
+                (9, Res::Buffer(&gb.coverage)),
+                (10, Res::Buffer(&tables.tex_info)),
+                (11, Res::Buffer(&tables.texels)),
             ],
         )?;
 

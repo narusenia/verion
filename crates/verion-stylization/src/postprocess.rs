@@ -1,7 +1,7 @@
 //! PostProcess passes (REQ-STY-011): screen-space passes that run after the per-pixel
 //! `stylize` and read neighboring pixels. Non-physical; Reference mode never calls them.
 
-use verion_scene::{Material, StylizationLayer};
+use verion_scene::{Image, Material, StylizationLayer};
 
 /// Primary-hit AOVs a post pass reads. Every slice has `width * height` entries, row-major from
 /// the top-left, and a miss is zero in every field (see the renderer's `Aovs`).
@@ -16,17 +16,19 @@ pub struct PostFrame<'a> {
     pub object_id: &'a [u32],
     /// Material index plus one; 0 is the background.
     pub material_id: &'a [u32],
+    /// Sub-pixel silhouette coverage in `0..=1` (`&[]` when unused, treated as 1.0).
+    pub coverage: &'a [f32],
+    /// Primary-hit UVs for outline width masks (`&[]` when unused).
+    pub uv: &'a [[f32; 2]],
+    /// Scene images for `OutlineStyle::width_mask` (`&[]` when unused).
+    pub images: &'a [Image],
 }
 
-/// Draws each material's `OutlineStyle` (REQ-STY-009, minimal version) over `beauty`, with the
-/// opacity `HybridSurface::outline`. A pixel is an outline pixel when a neighbor within `width`
-/// pixels is background, is farther by more than `depth_threshold` (relative), or, on the same
-/// object, has a normal more than `crease_angle` away. So the line lands on the nearer object and
-/// the background is never touched. Panics when a slice length differs from `material_id.len()`
-/// or an id is out of range.
-///
-/// shortcut: the line width is in pixels, so it thins out as the resolution grows, and thin faces
-/// or shallow creases can be missed; scale it with the resolution when that matters.
+/// Draws each material's `OutlineStyle` (REQ-STY-009, M8 item 10) over `beauty`, with the opacity
+/// `HybridSurface::outline`. Supports temporal anti-aliasing (`smoothness` ramps on depth, normal,
+/// radial distance and sub-pixel `coverage`), perspective `distance_fade` with sub-pixel opacity
+/// thinning, and per-UV `width_mask` textures. The line lands on the nearer object and never
+/// touches the background.
 pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
     let n = f.material_id.len();
     if n == 0 {
@@ -61,35 +63,96 @@ pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
         let Some((opacity, style)) = mat_styles[id as usize - 1] else {
             return px;
         };
-        let (x, y) = ((i % f.width) as i32, (i / f.width) as i32);
-        let r = style.width.ceil() as i32;
+        let my_depth = f.depth[i];
+        let mut eff_w = style.width;
+        if style.distance_fade > 0.0 && my_depth > 0.0 {
+            eff_w *= (style.distance_fade / my_depth).clamp(0.0, 1.0);
+        }
+        if let Some(mask_id) = style.width_mask
+            && let Some(img) = f.images.get(mask_id.index())
+        {
+            let uv = f.uv.get(i).copied().unwrap_or([0.0; 2]);
+            let u = uv[0] - uv[0].floor();
+            let v = uv[1] - uv[1].floor();
+            eff_w *= super::bilinear(img, u, v)[0].clamp(0.0, 1.0);
+        }
+        if eff_w <= 1.0e-4 {
+            return px;
+        }
+        let width_alpha = eff_w.clamp(0.0, 1.0);
+        let search_w = eff_w.max(1.0);
+        let sm = style.smoothness;
+        let max_d = search_w + sm;
+        let max_d2 = max_d * max_d;
+        let r = max_d.ceil() as i32;
         let min_cos = style.crease_angle.to_radians().cos();
-        let mut edge = false;
+        let (x, y) = ((i % f.width) as i32, (i / f.width) as i32);
+
+        let mut edge_alpha = 0.0f32;
+        if sm > 0.0
+            && let Some(&cov) = f.coverage.get(i)
+            && cov > 0.0
+            && cov < 1.0
+        {
+            edge_alpha = ((1.0 - cov) * 2.0).clamp(0.0, 1.0);
+        }
+
         'scan: for dy in -r..=r {
+            let ny = y + dy;
+            if ny < 0 || (ny as usize) >= height {
+                continue;
+            }
             for dx in -r..=r {
-                let (nx, ny) = (x + dx, y + dy);
-                let inside =
-                    nx >= 0 && ny >= 0 && (nx as usize) < f.width && (ny as usize) < height;
-                if (dx, dy) == (0, 0)
-                    || !inside
-                    || (dx * dx + dy * dy) as f32 > style.width * style.width
-                {
+                if (dx, dy) == (0, 0) {
+                    continue;
+                }
+                let d2 = (dx * dx + dy * dy) as f32;
+                if d2 > max_d2 {
+                    continue;
+                }
+                let nx = x + dx;
+                if nx < 0 || (nx as usize) >= f.width {
+                    continue;
+                }
+                let d = d2.sqrt();
+                let w_rad = if sm > 0.0 {
+                    ((max_d - d) / sm).clamp(0.0, 1.0)
+                } else {
+                    (d <= search_w) as u8 as f32
+                };
+                if w_rad <= 0.0 {
                     continue;
                 }
                 let j = ny as usize * f.width + nx as usize;
-                let same_object = f.object_id[j] == f.object_id[i];
-                let cos = (0..3).map(|c| f.normal[i][c] * f.normal[j][c]).sum::<f32>();
-                if f.material_id[j] == 0
-                    || f.depth[j] > f.depth[i] * (1.0 + style.depth_threshold)
-                    || (same_object && cos < min_cos)
-                {
-                    edge = true;
+                let e_sil = (f.material_id[j] == 0) as u8 as f32;
+                let rel = (f.depth[j] - my_depth) / my_depth.max(1.0e-6);
+                let e_depth = if sm > 0.0 {
+                    let band = (style.depth_threshold * sm).max(1.0e-4);
+                    super::smoothstep(style.depth_threshold, style.depth_threshold + band, rel)
+                } else {
+                    (rel > style.depth_threshold) as u8 as f32
+                };
+                let e_crease = if f.object_id[j] == f.object_id[i] {
+                    let cos = (0..3).map(|c| f.normal[i][c] * f.normal[j][c]).sum::<f32>();
+                    if sm > 0.0 {
+                        let band = 0.15 * sm;
+                        super::smoothstep(min_cos, min_cos - band, cos)
+                    } else {
+                        (cos < min_cos) as u8 as f32
+                    }
+                } else {
+                    0.0
+                };
+                let e = e_sil.max(e_depth).max(e_crease) * w_rad;
+                edge_alpha = edge_alpha.max(e);
+                if edge_alpha >= 1.0 {
                     break 'scan;
                 }
             }
         }
-        if edge {
-            std::array::from_fn(|c| px[c] + (style.color[c] - px[c]) * opacity)
+        let alpha = (opacity * width_alpha * edge_alpha).clamp(0.0, 1.0);
+        if alpha > 0.0 {
+            std::array::from_fn(|c| px[c] + (style.color[c] - px[c]) * alpha)
         } else {
             px
         }
@@ -469,6 +532,9 @@ mod tests {
             normal: &normal,
             object_id: &object_id,
             material_id: &material_id,
+            coverage: &[],
+            uv: &[],
+            images: &[],
         };
         outline(materials, &frame, &mut img);
         img.iter().map(|c| c[0]).collect()
@@ -542,5 +608,61 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run(&[none], &row, 1.0), [1.0; 4]);
+    }
+
+    #[test]
+    fn outline_distance_fade_width_mask_and_smooth_ramps_prevent_popping() {
+        // Distance fade: at depth=4 with distance_fade=2, width=1 attenuates to 0.5 -> opacity 0.5.
+        let far_obj = (4.0, 1, 0.0, 1);
+        let faded_mat = material(
+            1.0,
+            OutlineStyle {
+                distance_fade: 2.0,
+                ..style(1.0)
+            },
+        );
+        let out = run(&[faded_mat], &[BG, far_obj, far_obj], 1.0);
+        assert!((out[1] - 0.5).abs() < 1e-5, "{out:?}");
+
+        // Width mask: 0.0 suppresses the outline completely, 0.5 halves sub-pixel opacity.
+        let mask_img = Image::new(2, 1, vec![[0.0; 3], [0.5; 3]]).unwrap();
+        let mut s = verion_scene::Scene::new();
+        let mask_id = s.add_image(mask_img.clone());
+        let masked_mat = material(
+            1.0,
+            OutlineStyle {
+                width_mask: Some(mask_id),
+                ..style(1.0)
+            },
+        );
+        let mut img = vec![[1.0; 3]; 3];
+        outline(
+            &[masked_mat],
+            &PostFrame {
+                width: 3,
+                depth: &[0.0, 1.0, 1.0],
+                normal: &[[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+                object_id: &[0, 1, 1],
+                material_id: &[0, 1, 1],
+                coverage: &[],
+                uv: &[[0.0; 2], [0.0, 0.5], [1.0, 0.5]],
+                images: std::slice::from_ref(&mask_img),
+            },
+            &mut img,
+        );
+        assert!(
+            (img[1][0] - 1.0).abs() < 1e-5,
+            "mask=0 suppresses line: {img:?}"
+        );
+
+        // Smoothness ramp: depth jump just above threshold ramps smoothly instead of popping to 1.
+        let near = (1.0, 1, 0.0, 1);
+        let mid = (1.06, 2, 0.0, 1); // rel=0.06, within [0.05, 0.075] for smoothness=0.5
+        let smooth_out = run(&[material(1.0, style(1.0))], &[near, mid], 1.0);
+        assert!(
+            smooth_out[0] > 0.1 && smooth_out[0] < 0.9,
+            "smooth depth ramp should be partial, got {}",
+            smooth_out[0]
+        );
     }
 }

@@ -343,6 +343,11 @@ fn layer_ui(ui: &mut Ui, layer: &mut StylizationLayer, id: usize, images: &[Imag
             slider(ui, &mut o.width, 1.0..=8.0, "width px");
             unit(ui, &mut o.depth_threshold, "depth thresh");
             slider(ui, &mut o.crease_angle, 0.0..=180.0, "crease deg");
+            unit(ui, &mut o.smoothness, "smoothness");
+            slider(ui, &mut o.distance_fade, 0.0..=50.0, "dist fade");
+            if let Some(id) = o.width_mask {
+                kv(ui, "width mask", format!("image {}", id.index()));
+            }
         }
         StylizationLayer::MatCap(mc) => {
             kv(ui, "image", format!("image {}", mc.image.index()));

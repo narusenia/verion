@@ -572,7 +572,7 @@ float3 bilinearTex_0(uint texSlot_0, float u_0, float v_0, KernelContext_0 threa
     uint _S44 = matId_0 - 1U;
 
 #line 196
-    uint ho_0 = _S44 * 16U;
+    uint ho_0 = _S44 * 20U;
     float _S45 = (as_type<float>(((&kernelContext_2)->stylizeHeaders_0[ho_0])));
     float _S46 = (as_type<float>(((&kernelContext_2)->stylizeHeaders_0[ho_0 + 1U])));
     float hGi_0 = (as_type<float>(((&kernelContext_2)->stylizeHeaders_0[ho_0 + 2U])));

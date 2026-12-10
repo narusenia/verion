@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use verion_scene::{HighlightShape, ImageId, Material, Scene, StylizationLayer};
 
 /// Words per material header in `stylizeHeaders`.
-pub const HEADER_WORDS: usize = 16;
+pub const HEADER_WORDS: usize = 20;
 /// Words per stylization layer record in `stylizeLayers`.
 pub const LAYER_WORDS: usize = 16;
 /// Words of the stylize parameter block (`stylizeParams`).
@@ -267,6 +267,9 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
             h[12] = st.width.to_bits();
             h[13] = st.depth_threshold.to_bits();
             h[14] = st.crease_angle.to_radians().cos().to_bits();
+            h[15] = st.smoothness.to_bits();
+            h[16] = st.distance_fade.to_bits();
+            h[17] = st.width_mask.map_or(0, &mut add_image);
         }
         headers.extend_from_slice(&h);
     }

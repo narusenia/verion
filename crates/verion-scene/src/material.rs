@@ -385,8 +385,8 @@ impl StylizedSpecular {
     }
 }
 
-/// Lines on silhouettes and creases, drawn in a post pass from the Depth, Normal and ID AOVs
-/// (REQ-STY-009, minimal version). Opacity comes from `HybridSurface::outline`.
+/// Lines on silhouettes and creases, drawn in a post pass from the Depth, Normal, ID and Coverage
+/// AOVs (REQ-STY-009, M8 item 10). Opacity comes from `HybridSurface::outline`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutlineStyle {
     /// Linear RGB in the working space, each `>= 0`.
@@ -397,6 +397,14 @@ pub struct OutlineStyle {
     pub depth_threshold: f32,
     /// Angle in degrees between neighboring normals that makes a crease, in `0..=180`.
     pub crease_angle: f32,
+    /// Edge anti-aliasing and threshold ramp width, in `0..=1` (0 is hard binary, 0.5 default).
+    /// Suppresses temporal edge popping and crawling in animation (REQ-QA-003).
+    pub smoothness: f32,
+    /// World-space distance beyond which width attenuates as `distance_fade / depth`
+    /// (`>= 0`; 0 disables distance attenuation).
+    pub distance_fade: f32,
+    /// Optional linear grayscale mask (red channel in `0..=1`) multiplying outline width by UV.
+    pub width_mask: Option<ImageId>,
 }
 
 impl Default for OutlineStyle {
@@ -406,6 +414,9 @@ impl Default for OutlineStyle {
             width: 2.0,
             depth_threshold: 0.05,
             crease_angle: 45.0,
+            smoothness: 0.5,
+            distance_fade: 0.0,
+            width_mask: None,
         }
     }
 }
@@ -421,7 +432,12 @@ impl OutlineStyle {
         if !(0.0..=180.0).contains(&self.crease_angle) {
             return Err(StylizationError::OutOfRange("outline.crease_angle"));
         }
-        unit_range("outline.depth_threshold", self.depth_threshold)
+        unit_range("outline.depth_threshold", self.depth_threshold)?;
+        unit_range("outline.smoothness", self.smoothness)?;
+        if !(self.distance_fade.is_finite() && self.distance_fade >= 0.0) {
+            return Err(StylizationError::OutOfRange("outline.distance_fade"));
+        }
+        Ok(())
     }
 }
 

@@ -405,7 +405,7 @@ impl Renderer {
         );
 
         enc.setComputePipelineState(&pipes.postprocess);
-        // SAFETY: bindings 0..7 match `shaders/postprocess.slang`.
+        // SAFETY: bindings 0..11 match `shaders/postprocess.slang`.
         unsafe {
             enc.setBytes_length_atIndex(
                 std::ptr::NonNull::from(&params).cast(),
@@ -419,6 +419,10 @@ impl Renderer {
             enc.setBuffer_offset_atIndex(Some(&gb.material_ids), 0, 5);
             enc.setBuffer_offset_atIndex(Some(&tables.headers), 0, 6);
             enc.setBuffer_offset_atIndex(Some(&gb.out_beauty), 0, 7);
+            enc.setBuffer_offset_atIndex(Some(&gb.uv_sdf), 0, 8);
+            enc.setBuffer_offset_atIndex(Some(&gb.coverage), 0, 9);
+            enc.setBuffer_offset_atIndex(Some(&tables.tex_info), 0, 10);
+            enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 11);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {

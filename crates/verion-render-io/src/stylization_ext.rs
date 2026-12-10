@@ -173,10 +173,31 @@ pub fn parse_with(
     }
     if let Some(v) = root.get("outlineStyle") {
         let o = v.as_object().ok_or("outlineStyle must be an object")?;
-        let known = ["color", "width", "depthThreshold", "creaseAngle"];
+        let known = [
+            "color",
+            "width",
+            "depthThreshold",
+            "creaseAngle",
+            "smoothness",
+            "distanceFade",
+            "widthMask",
+        ];
         warn_unknown("outlineStyle", o.keys(), &known, &mut warnings);
         let d = OutlineStyle::default();
         let get = |k: &str, default| number(o.get(k), default, &format!("outlineStyle.{k}"));
+        let mut width_mask = None;
+        if let Some(t) = o.get("widthMask") {
+            let index = t
+                .as_object()
+                .and_then(|m| m.get("index"))
+                .and_then(Value::as_u64)
+                .ok_or("outlineStyle.widthMask.index must be a non-negative integer")?;
+            match resolve(index as usize, false)? {
+                Some(image) => width_mask = Some(image),
+                None => warnings
+                    .push("outlineStyle.widthMask ignored: its texture could not be used".into()),
+            }
+        }
         layers.push(StylizationLayer::OutlineStyle(OutlineStyle {
             color: match o.get("color") {
                 Some(c) => rgb(c, "outlineStyle.color", space)?,
@@ -185,6 +206,9 @@ pub fn parse_with(
             width: get("width", d.width)?,
             depth_threshold: get("depthThreshold", d.depth_threshold)?,
             crease_angle: get("creaseAngle", d.crease_angle)?,
+            smoothness: get("smoothness", d.smoothness)?,
+            distance_fade: get("distanceFade", d.distance_fade)?,
+            width_mask,
         }));
     }
     if let Some(v) = root.get("matcap") {
@@ -609,6 +633,18 @@ mod tests {
         assert!(parse_str(r#"{"outlineStyle":{"creaseAngle":200}}"#).is_err());
         assert!(parse_str(r#"{"outlineStyle":{"depthThreshold":2}}"#).is_err());
         assert!(parse_str(r#"{"outlineStyle":{"color":[1,-1,1]}}"#).is_err());
+        assert!(parse_str(r#"{"outlineStyle":{"smoothness":1.5}}"#).is_err());
+        assert!(parse_str(r#"{"outlineStyle":{"distanceFade":-1}}"#).is_err());
+        let (layers, warnings) = parse_str(
+            r#"{"outlineStyle":{"smoothness":0.8,"distanceFade":4.0,"widthMask":{"index":0}}}"#,
+        )
+        .unwrap();
+        assert!(warnings.is_empty());
+        let StylizationLayer::OutlineStyle(o) = &layers[0] else {
+            panic!()
+        };
+        assert_eq!((o.smoothness, o.distance_fade), (0.8, 4.0));
+        assert!(o.width_mask.is_some());
     }
 
     #[test]

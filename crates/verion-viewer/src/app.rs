@@ -16,7 +16,8 @@ type Backend = verion_gpu_metal::Renderer;
 #[cfg(not(target_os = "macos"))]
 type Backend = verion_gpu_vulkan::Renderer;
 type Accumulation = <Backend as RayTracingBackend>::Accumulation;
-use verion_scene::{Camera, Light, Material, Oetf, OutputTransform, Scene, ToneMap};
+use verion_render_io::SceneAnimation;
+use verion_scene::{Camera, FrameTime, Light, Material, Oetf, OutputTransform, Scene, ToneMap};
 use verion_stylization::{ColorGrade, Frame, PostFrame};
 
 use crate::{
@@ -246,6 +247,17 @@ pub struct App {
     hover: Option<(usize, usize)>,
     orbit: Orbit,
     home: Camera,
+    /// When true, `focus_distance` tracks `orbit.dist`; unlock for independent DoF focus.
+    focus_locked: bool,
+    focus_distance: f32,
+    /// Shutter open fraction in `0..=1` for physical camera motion blur (0 = off, 0.5 = 180 deg).
+    shutter: f32,
+    /// Animation clip imported from glTF (if present), plus timeline playback state.
+    animation: Option<SceneAnimation>,
+    anim_time: f32,
+    anim_fps: f32,
+    anim_playing: bool,
+    frame_counter: u32,
     /// Bounding-box center and half-diagonal of the instances.
     bounds: Option<(V3, f32)>,
     /// The camera moved recently: samples are kept small and the AOVs wait.
@@ -293,6 +305,7 @@ impl App {
             eprintln!("warning: {w}");
         }
         let mut scene = import.scene;
+        let animation = import.animation;
         if *scene.camera() == Camera::default() {
             scene.frame_camera();
         }
@@ -307,6 +320,7 @@ impl App {
             .ensure_gbuffer(&mut acc)
             .map_err(|e| format!("gbuffer: {e:?}"))?;
         let orbit = Orbit::about(scene.camera(), Self::scene_bounds(&scene).map(|b| b.0));
+        let focus_distance = scene.camera().focus_distance.max(0.01);
         let tris = |i: &verion_scene::Instance| scene.meshes()[i.mesh.index()].indices().len() / 3;
         let stats = Stats {
             meshes: scene.meshes().len(),
@@ -362,6 +376,14 @@ impl App {
             shown: Vec::new(),
             hover: None,
             orbit,
+            focus_locked: true,
+            focus_distance,
+            shutter: 0.0,
+            animation,
+            anim_time: 0.0,
+            anim_fps: 24.0,
+            anim_playing: false,
+            frame_counter: 0,
             material: 0,
             instance: 0,
             clipboard: None,
@@ -395,9 +417,31 @@ impl App {
     /// stylized and AOV views, so for the beauty pass they are redone once the camera settles;
     /// reading them back every frame is what makes flying choppy.
     fn move_camera(&mut self) {
-        let cam = self.orbit.camera(self.scene.camera());
-        self.scene.set_camera(cam);
-        self.renderer.set_camera(&cam);
+        let prev_cam = *self.scene.camera();
+        let mut cam = self.orbit.camera(&prev_cam);
+        if !self.focus_locked {
+            cam.focus_distance = self.focus_distance.max(1e-3);
+        } else {
+            self.focus_distance = cam.focus_distance;
+        }
+        if self.shutter > 0.0 {
+            let dt = 1.0 / self.anim_fps.max(1.0);
+            let f0 = self.frame_counter;
+            let f1 = f0 + 1;
+            self.frame_counter = f1;
+            self.scene.set_frame_time(FrameTime::at(f0, f0 as f32 * dt));
+            self.scene.advance_frame(
+                FrameTime::at(f1, f1 as f32 * dt).with_shutter(0.0, self.shutter * dt),
+            );
+            self.scene.set_camera(cam);
+            let changes = self.scene.take_changes();
+            if let Err(e) = self.renderer.update(&self.scene, &changes) {
+                eprintln!("update: {e:?}");
+            }
+        } else {
+            self.scene.set_camera(cam);
+            self.renderer.set_camera(&cam);
+        }
         self.last_move = Instant::now();
         if self.view == View::Beauty && !self.stylized {
             self.aov_stale = true;
@@ -405,6 +449,81 @@ impl App {
         } else {
             self.refresh_aovs();
         }
+    }
+
+    /// Evaluates the glTF animation at `time` (seconds), optionally populating `prev_frame` for
+    /// physical camera motion blur when `self.shutter > 0`.
+    fn seek_animation(&mut self, time: f32) {
+        let Some(anim) = self.animation.clone() else {
+            return;
+        };
+        let dur = anim.duration();
+        let t = if dur > 0.0 { time.clamp(0.0, dur) } else { 0.0 };
+        self.anim_time = t;
+        let dt = 1.0 / self.anim_fps.max(1.0);
+        let frame = (t * self.anim_fps).round() as u32;
+        let lens = *self.scene.camera();
+        let restore_lens = |scene: &mut Scene, focus_locked: bool, focus_distance: f32| {
+            let mut c = *scene.camera();
+            c.vertical_fov = lens.vertical_fov;
+            c.aperture_radius = lens.aperture_radius;
+            if !focus_locked {
+                c.focus_distance = focus_distance.max(1e-3);
+            }
+            scene.set_camera(c);
+        };
+        if self.shutter > 0.0 && t > 0.0 {
+            let prev_t = (t - dt).max(0.0);
+            anim.apply(&mut self.scene, prev_t);
+            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
+            self.scene
+                .set_frame_time(FrameTime::at(frame.saturating_sub(1), prev_t));
+            self.scene
+                .advance_frame(FrameTime::at(frame, t).with_shutter(0.0, self.shutter * dt));
+            anim.apply(&mut self.scene, t);
+            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
+        } else {
+            self.scene.reset_temporal_history();
+            self.scene.set_frame_time(FrameTime::at(frame, t));
+            anim.apply(&mut self.scene, t);
+            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
+        }
+        let cam = *self.scene.camera();
+        if cam.transform != lens.transform {
+            self.orbit = Orbit::about(&cam, self.center());
+        }
+        let changes = self.scene.take_changes();
+        if let Err(e) = self.renderer.update(&self.scene, &changes) {
+            eprintln!("update: {e:?}");
+        }
+        self.refresh_aovs();
+    }
+
+    /// Updates the renderer's shutter fraction and clears `prev_frame` when motion blur is off.
+    fn sync_shutter(&mut self) {
+        if self.animation.is_some() {
+            let t = self.anim_time;
+            self.seek_animation(t);
+            return;
+        }
+        if self.shutter <= 0.0 {
+            self.scene.reset_temporal_history();
+            let ft = self.scene.frame_time();
+            self.scene.set_frame_time(FrameTime::at(ft.frame, ft.time));
+        } else if let Some(prev) = self.scene.prev_frame() {
+            let dt = (self.scene.frame_time().time - prev.frame_time.time)
+                .abs()
+                .max(1.0 / self.anim_fps.max(1.0));
+            let ft = self.scene.frame_time();
+            self.scene.set_frame_time(
+                FrameTime::at(ft.frame, ft.time).with_shutter(0.0, self.shutter * dt),
+            );
+        }
+        let changes = self.scene.take_changes();
+        if let Err(e) = self.renderer.update(&self.scene, &changes) {
+            eprintln!("update: {e:?}");
+        }
+        self.restart();
     }
 
     /// Sends the scene edits made since the last call to the renderer, which redoes only what they
@@ -457,6 +576,8 @@ impl App {
     fn reset_camera(&mut self) {
         self.scene.set_camera(self.home);
         self.orbit = Orbit::about(&self.home, self.center());
+        self.focus_locked = true;
+        self.focus_distance = self.home.focus_distance.max(0.01);
         self.move_camera();
     }
 
@@ -636,6 +757,9 @@ impl App {
                             normal: &self.normals,
                             object_id: &self.aov.object_id,
                             material_id: &self.aov.material_id,
+                            coverage: &self.aov.coverage,
+                            uv: &self.aov.uv,
+                            images: self.scene.images(),
                         },
                         &mut beauty,
                     );
@@ -942,12 +1066,79 @@ impl App {
         let mut changed = (fov - shown).abs() > 0.006;
         cam.vertical_fov = fov.to_radians();
         changed |= widgets::slider(ui, &mut cam.aperture_radius, 0.0..=0.5, "aperture");
+        if widgets::checkbox(ui, &mut self.focus_locked, "Lock focus to orbit") {
+            if self.focus_locked {
+                self.focus_distance = self.orbit.dist;
+            }
+            changed = true;
+        }
+        let mut focus = if self.focus_locked {
+            self.orbit.dist
+        } else {
+            self.focus_distance
+        };
+        if widgets::log_slider(ui, &mut focus, 0.01..=1000.0, "focus dist") {
+            self.focus_locked = false;
+            self.focus_distance = focus;
+            changed = true;
+        }
+        ui.label(
+            RichText::new("Alt+Click viewport to focus on a surface")
+                .small()
+                .color(MUTED),
+        );
         let mut dist = self.orbit.dist;
         if widgets::log_slider(ui, &mut dist, 0.01..=1000.0, "distance") {
             self.orbit.dist = dist;
             changed = true;
         }
         widgets::log_slider(ui, &mut self.speed, 0.1..=10.0, "fly speed");
+        let shutter_changed = widgets::slider(ui, &mut self.shutter, 0.0..=1.0, "shutter");
+        if shutter_changed {
+            self.sync_shutter();
+        }
+        if self.shutter > 0.0
+            && self.animation.is_none()
+            && self.scene.prev_frame().is_some()
+            && ui.button("Clear motion blur").clicked()
+        {
+            self.scene.reset_temporal_history();
+            let changes = self.scene.take_changes();
+            let _ = self.renderer.update(&self.scene, &changes);
+            self.restart();
+        }
+        if let Some(anim) = &self.animation
+            && anim.duration() > 0.0
+        {
+            let dur = anim.duration();
+            ui.separator();
+            ui.horizontal(|ui| {
+                let label = if self.anim_playing { "Pause" } else { "Play" };
+                if ui.button(label).clicked() {
+                    self.anim_playing = !self.anim_playing;
+                }
+                ui.add(
+                    egui::DragValue::new(&mut self.anim_fps)
+                        .range(1.0..=120.0)
+                        .speed(1.0)
+                        .suffix(" fps"),
+                );
+            });
+            let mut t = self.anim_time;
+            if widgets::slider(ui, &mut t, 0.0..=dur, "time s") {
+                self.anim_playing = false;
+                self.seek_animation(t);
+            }
+            kv(
+                ui,
+                "frame",
+                format!(
+                    "{} / {}",
+                    (self.anim_time * self.anim_fps).round() as u64,
+                    (dur * self.anim_fps).round() as u64
+                ),
+            );
+        }
         let eye = self.orbit.eye();
         kv(
             ui,
@@ -1390,9 +1581,22 @@ impl App {
                 if r.clicked_by(PointerButton::Primary)
                     && let Some((x, y)) = self.hover
                 {
-                    let id = self.aov.material_id[y * self.width as usize + x];
-                    if id > 0 {
-                        self.material = id as usize - 1;
+                    let idx = y * self.width as usize + x;
+                    if ctx.input(|i| i.modifiers.alt) {
+                        if self.aov_stale {
+                            self.fetch_aovs();
+                        }
+                        let depth = self.aov.depth[idx];
+                        if depth > 0.0 {
+                            self.focus_locked = false;
+                            self.focus_distance = depth;
+                            self.move_camera();
+                        }
+                    } else {
+                        let id = self.aov.material_id[idx];
+                        if id > 0 {
+                            self.material = id as usize - 1;
+                        }
                     }
                 }
                 self.navigate(ctx, &r, rect);
@@ -1513,7 +1717,7 @@ impl App {
     }
 
     fn help(&mut self, ctx: &egui::Context) {
-        let rows: [(&str, &str); 14] = [
+        let rows: [(&str, &str); 15] = [
             ("W A S D / arrows", "fly forward / left / back / right"),
             ("Q / E", "down / up"),
             ("Shift / Ctrl", "faster x4 / slower x0.25"),
@@ -1523,6 +1727,7 @@ impl App {
             ("Wheel / pinch", "dolly"),
             ("Click", "pick the material under the cursor"),
             ("F / R", "frame the scene / reset the camera"),
+            ("Alt + Click", "focus DoF on the clicked surface"),
             ("1 2 3 4 5", "Beauty / Albedo / Normal / Depth / Samples"),
             ("T", "toggle stylization"),
             ("Space / Backspace", "pause / restart accumulation"),
@@ -1555,6 +1760,14 @@ impl eframe::App for App {
         let dt = now.duration_since(self.last_tick).as_secs_f32().max(1e-4);
         self.last_tick = now;
         self.fps += (1.0 / dt - self.fps) * 0.1;
+        if self.anim_playing
+            && let Some(anim) = &self.animation
+            && anim.duration() > 0.0
+        {
+            let next = (self.anim_time + dt) % anim.duration();
+            self.seek_animation(next);
+            ctx.request_repaint();
+        }
         let moving = self.last_move.elapsed() < MOTION_SETTLE;
         if self.aov_stale {
             if moving {

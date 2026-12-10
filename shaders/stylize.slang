@@ -23,7 +23,7 @@ static const float PI = 3.14159265358979323846;
 static const uint LIGHTING_STRIDE = 65;
 static const uint SLOT_WORDS = 12;
 static const uint LIGHT_SLOTS = 4;
-static const uint HEADER_WORDS = 16;
+static const uint HEADER_WORDS = 20;
 static const uint LAYER_WORDS = 16;
 
 static const uint LAYER_TOON_RAMP = 0;

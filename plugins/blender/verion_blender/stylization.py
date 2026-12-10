@@ -102,6 +102,9 @@ class VerionStyle(bpy.types.PropertyGroup):
     outline_width: FloatProperty(name="Width", description="Pixels", default=2.0, min=1.0, max=8.0)
     outline_depth: _unit("Depth Threshold", 0.05)
     outline_crease: FloatProperty(name="Crease Angle", description="Degrees", default=45.0, min=0.0, max=180.0)
+    outline_smoothness: _unit("Smoothness", 0.5, "Temporal anti-aliasing and edge ramp width (0 = hard binary)")
+    outline_distance_fade: FloatProperty(name="Distance Fade", description="World distance beyond which outline width attenuates (0 = off)", default=0.0, min=0.0, soft_max=50.0)
+    outline_width_mask: PointerProperty(name="Width Mask", description="Optional linear grayscale mask multiplying line width by UV", type=bpy.types.Image)
 
     use_matcap: BoolProperty(name="MatCap", default=False)
     matcap_texture: PointerProperty(name="Image", type=bpy.types.Image)
@@ -190,8 +193,19 @@ class VerionStyle(bpy.types.PropertyGroup):
             if ok:
                 d["stylizedSpecular"] = s
         if self.use_outline_style:
-            d["outlineStyle"] = {"color": list(self.outline_color), "width": self.outline_width,
-                                 "depthThreshold": self.outline_depth, "creaseAngle": self.outline_crease}
+            os = {
+                "color": list(self.outline_color),
+                "width": self.outline_width,
+                "depthThreshold": self.outline_depth,
+                "creaseAngle": self.outline_crease,
+                "smoothness": self.outline_smoothness,
+                "distanceFade": self.outline_distance_fade,
+            }
+            if self.outline_width_mask is not None:
+                t = texture(self.outline_width_mask, "Outline Style")
+                if t is not None:
+                    os["widthMask"] = t
+            d["outlineStyle"] = os
         if self.use_matcap:
             t = texture(self.matcap_texture, "MatCap")
             if t is not None:
@@ -391,6 +405,12 @@ def _spec(col, st, node=None):
         _draw_ramp(col, st.spec_ramp, "spec_ramp", node)
 
 
+def _outline(col, st, node=None):
+    for p in ("outline_color", "outline_width", "outline_depth", "outline_crease", "outline_smoothness", "outline_distance_fade"):
+        col.prop(st, p)
+    col.template_ID(st, "outline_width_mask", open="image.open")
+
+
 def _matcap(col, st, node=None):
     col.template_ID(st, "matcap_texture", open="image.open")
     col.prop(st, "matcap_strength")
@@ -421,7 +441,7 @@ LAYERS = (
     ("shadow", "Shadow Palette", "use_shadow_palette", (), None, _shadow),
     ("rim", "Rim Light", "use_rim", ("rim_color", "rim_width", "rim_feather", "rim_follow_light", "rim_strength"), None, None),
     ("spec", "Stylized Specular", "use_specular_shape", (), None, _spec),
-    ("outline", "Outline Style", "use_outline_style", ("outline_color", "outline_width", "outline_depth", "outline_crease"), None, None),
+    ("outline", "Outline Style", "use_outline_style", (), None, _outline),
     ("matcap", "MatCap", "use_matcap", (), None, _matcap),
     ("face_shadow", "Face Shadow", "use_face_shadow", (), None, _face_shadow),
     ("hair_highlight", "Hair Highlight", "use_hair_highlight", (), None, _hair_highlight),

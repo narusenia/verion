@@ -132,6 +132,9 @@ pub fn finish(
                 normal: normals,
                 object_id: &aov.object_id,
                 material_id: &aov.material_id,
+                coverage: &aov.coverage,
+                uv: &aov.uv,
+                images: scene.images(),
             },
             beauty,
         );

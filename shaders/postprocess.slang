@@ -9,10 +9,45 @@ StructuredBuffer<uint> objectIds;
 StructuredBuffer<uint> materialIds;
 StructuredBuffer<uint> stylizeHeaders;
 RWStructuredBuffer<float> outBeauty;
+StructuredBuffer<float> uvSdf;
+StructuredBuffer<float> coverage;
+StructuredBuffer<uint> stylizeTexInfo;
+StructuredBuffer<float> stylizeTexels;
 
-static const uint HEADER_WORDS = 16;
+static const uint HEADER_WORDS = 20;
 
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+float smoothstepRust(float e0, float e1, float x)
+{
+    float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+float3 bilinearTex(uint texSlot, float u, float v)
+{
+    uint ti = (texSlot - 1u) * 3u;
+    uint off = stylizeTexInfo[ti];
+    uint w = stylizeTexInfo[ti + 1];
+    uint h = stylizeTexInfo[ti + 2];
+    float x = clamp(u * float(w) - 0.5, 0.0, float(w - 1u));
+    float y = clamp(v * float(h) - 0.5, 0.0, float(h - 1u));
+    uint x0 = uint(x);
+    uint y0 = uint(y);
+    uint x1 = min(x0 + 1u, w - 1u);
+    uint y1 = min(y0 + 1u, h - 1u);
+    float fx = x - float(x0);
+    float fy = y - float(y0);
+    uint o00 = 3u * (off + y0 * w + x0);
+    uint o10 = 3u * (off + y0 * w + x1);
+    uint o01 = 3u * (off + y1 * w + x0);
+    uint o11 = 3u * (off + y1 * w + x1);
+    float3 c00 = float3(stylizeTexels[o00], stylizeTexels[o00 + 1], stylizeTexels[o00 + 2]);
+    float3 c10 = float3(stylizeTexels[o10], stylizeTexels[o10 + 1], stylizeTexels[o10 + 2]);
+    float3 c01 = float3(stylizeTexels[o01], stylizeTexels[o01 + 1], stylizeTexels[o01 + 2]);
+    float3 c11 = float3(stylizeTexels[o11], stylizeTexels[o11 + 1], stylizeTexels[o11 + 2]);
+    return lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy);
+}
 
 float3 sampleColor(uint w, uint h, float x, float y)
 {
@@ -118,40 +153,82 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
             float lineW = asfloat(stylizeHeaders[ho + 12]);
             float depthThresh = asfloat(stylizeHeaders[ho + 13]);
             float minCos = asfloat(stylizeHeaders[ho + 14]);
-            int r = int(ceil(lineW));
-            float w2 = lineW * lineW;
+            float sm = asfloat(stylizeHeaders[ho + 15]);
+            float distFade = asfloat(stylizeHeaders[ho + 16]);
+            uint maskSlot = stylizeHeaders[ho + 17];
             float myDepth = albedoDepth[4 * pixel + 3];
-            uint myObj = objectIds[pixel];
-            float3 myN = float3(normals[3 * pixel], normals[3 * pixel + 1], normals[3 * pixel + 2]);
-            bool edge = false;
-            for (int dy = -r; dy <= r && !edge; dy++)
+            float effW = lineW;
+            if (distFade > 0.0 && myDepth > 0.0)
+                effW *= clamp(distFade / myDepth, 0.0, 1.0);
+            if (maskSlot > 0u)
             {
-                int ny = int(tid.y) + dy;
-                if (ny < 0 || ny >= int(h))
-                    continue;
-                for (int dx = -r; dx <= r; dx++)
+                float uWrap = uvSdf[3 * pixel] - floor(uvSdf[3 * pixel]);
+                float vWrap = uvSdf[3 * pixel + 1] - floor(uvSdf[3 * pixel + 1]);
+                effW *= clamp(bilinearTex(maskSlot, uWrap, vWrap).x, 0.0, 1.0);
+            }
+            if (effW > 1.0e-4)
+            {
+                float widthAlpha = clamp(effW, 0.0, 1.0);
+                float searchW = max(effW, 1.0);
+                float maxD = searchW + sm;
+                float maxD2 = maxD * maxD;
+                int r = int(ceil(maxD));
+                uint myObj = objectIds[pixel];
+                float3 myN = float3(normals[3 * pixel], normals[3 * pixel + 1], normals[3 * pixel + 2]);
+                float edgeAlpha = 0.0;
+                if (sm > 0.0)
                 {
-                    if (dx == 0 && dy == 0)
+                    float cov = coverage[pixel];
+                    if (cov > 0.0 && cov < 1.0)
+                        edgeAlpha = clamp((1.0 - cov) * 2.0, 0.0, 1.0);
+                }
+                for (int dy = -r; dy <= r && edgeAlpha < 1.0; dy++)
+                {
+                    int ny = int(tid.y) + dy;
+                    if (ny < 0 || ny >= int(h))
                         continue;
-                    if (float(dx * dx + dy * dy) > w2)
-                        continue;
-                    int nx = int(tid.x) + dx;
-                    if (nx < 0 || nx >= int(w))
-                        continue;
-                    uint j = uint(ny) * w + uint(nx);
-                    uint nMat = materialIds[j];
-                    float nDepth = albedoDepth[4 * j + 3];
-                    bool sameObj = objectIds[j] == myObj;
-                    float3 nN = float3(normals[3 * j], normals[3 * j + 1], normals[3 * j + 2]);
-                    if (nMat == 0u || nDepth > myDepth * (1.0 + depthThresh) || (sameObj && dot(myN, nN) < minCos))
+                    for (int dx = -r; dx <= r; dx++)
                     {
-                        edge = true;
-                        break;
+                        if (dx == 0 && dy == 0)
+                            continue;
+                        float d2 = float(dx * dx + dy * dy);
+                        if (d2 > maxD2)
+                            continue;
+                        int nx = int(tid.x) + dx;
+                        if (nx < 0 || nx >= int(w))
+                            continue;
+                        float d = sqrt(d2);
+                        float wRad = sm > 0.0 ? clamp((maxD - d) / sm, 0.0, 1.0) : (d <= searchW ? 1.0 : 0.0);
+                        if (wRad <= 0.0)
+                            continue;
+                        uint j = uint(ny) * w + uint(nx);
+                        uint nMat = materialIds[j];
+                        float nDepth = albedoDepth[4 * j + 3];
+                        bool sameObj = objectIds[j] == myObj;
+                        float3 nN = float3(normals[3 * j], normals[3 * j + 1], normals[3 * j + 2]);
+                        float eSil = nMat == 0u ? 1.0 : 0.0;
+                        float rel = (nDepth - myDepth) / max(myDepth, 1.0e-6);
+                        float eDepth = sm > 0.0
+                            ? smoothstepRust(depthThresh, depthThresh + max(depthThresh * sm, 1.0e-4), rel)
+                            : (rel > depthThresh ? 1.0 : 0.0);
+                        float eCrease = 0.0;
+                        if (sameObj)
+                        {
+                            float ndot = dot(myN, nN);
+                            eCrease = sm > 0.0
+                                ? smoothstepRust(minCos, minCos - 0.15 * sm, ndot)
+                                : (ndot < minCos ? 1.0 : 0.0);
+                        }
+                        float e = max(eSil, max(eDepth, eCrease)) * wRad;
+                        edgeAlpha = max(edgeAlpha, e);
+                        if (edgeAlpha >= 1.0)
+                            break;
                     }
                 }
+                float alpha = clamp(opacity * widthAlpha * edgeAlpha, 0.0, 1.0);
+                if (alpha > 0.0)
+                    col = lerp(col, lineCol, alpha);
             }
-            if (edge)
-                col = lerp(col, lineCol, opacity);
         }
     }
 

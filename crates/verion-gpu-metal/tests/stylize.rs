@@ -105,6 +105,9 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
                 width: 2.0,
                 depth_threshold: 0.05,
                 crease_angle: 45.0,
+                smoothness: 0.5,
+                distance_fade: 3.0,
+                width_mask: Some(tex),
             }),
         ],
         ..Default::default()
@@ -148,7 +151,7 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
                 [-half, half, z],
             ],
             Some(vec![[0.0, 0.0, 1.0]; 4]),
-            None,
+            Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
             vec![0, 1, 2, 0, 2, 3],
         )
         .unwrap()
@@ -241,6 +244,9 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
             normal: &normals,
             object_id: &aov.object_id,
             material_id: &aov.material_id,
+            coverage: &aov.coverage,
+            uv: &aov.uv,
+            images: s.images(),
         },
         &mut cpu,
     );
@@ -483,5 +489,111 @@ fn gpu_face_shadow_and_hair_highlight_match_cpu_and_stay_smooth_under_motion() {
     assert!(
         frame_rms < 0.25,
         "small light/head motion should change smoothly, rms={frame_rms}"
+    );
+}
+
+#[test]
+fn smooth_outline_reduces_temporal_flicker_under_subpixel_camera_motion() {
+    let Some(ctx) = context() else { return };
+    let run_seq = |smoothness: f32| -> f32 {
+        let mut s = Scene::new();
+        let mat = s.add_material(Material {
+            base: BaseBsdf {
+                base_color: [0.85; 3],
+                roughness: 0.8,
+                ..Default::default()
+            },
+            stylization: vec![
+                StylizationLayer::HybridSurface(HybridSurface::TOON),
+                StylizationLayer::OutlineStyle(OutlineStyle {
+                    color: [0.0; 3],
+                    width: 1.5,
+                    depth_threshold: 0.05,
+                    crease_angle: 35.0,
+                    smoothness,
+                    distance_fade: 3.0,
+                    width_mask: None,
+                }),
+            ],
+            ..Default::default()
+        });
+        // Two angled quads meeting at a 40-degree crease near the crease_angle threshold,
+        // plus a background plane to produce both silhouette and crease edges.
+        let tilt = 40.0f32.to_radians();
+        let (sn, cs) = tilt.sin_cos();
+        let mesh = s.add_mesh(
+            Mesh::new(
+                vec![
+                    [-0.6, -0.5, 0.0],
+                    [0.0, -0.5, 0.0],
+                    [0.0, 0.5, 0.0],
+                    [-0.6, 0.5, 0.0],
+                    [0.0, -0.5, 0.0],
+                    [0.6 * cs, -0.5, -0.6 * sn],
+                    [0.6 * cs, 0.5, -0.6 * sn],
+                    [0.0, 0.5, 0.0],
+                ],
+                Some(vec![
+                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0, 1.0],
+                    [0.0, 0.0, 1.0],
+                    [sn, 0.0, cs],
+                    [sn, 0.0, cs],
+                    [sn, 0.0, cs],
+                    [sn, 0.0, cs],
+                ]),
+                None,
+                vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+            )
+            .unwrap(),
+        );
+        s.add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: IDENTITY,
+        })
+        .unwrap();
+        s.add_light(Light::Environment { color: [0.8; 3] });
+        let mut cam = Camera::default();
+        cam.transform[2][3] = 2.8;
+        s.set_camera(cam);
+
+        let (w, h) = (64, 48);
+        let mut r = Renderer::new(&ctx, &s).unwrap();
+        let mut prev: Option<Vec<[f32; 3]>> = None;
+        let mut sum_sq = 0.0f64;
+        let mut count = 0usize;
+        for f in 0..5 {
+            let mut c = cam;
+            // Sub-pixel horizontal + depth camera drift across 5 frames.
+            c.transform[0][3] = f as f32 * 0.012;
+            c.transform[2][3] = 2.8 + f as f32 * 0.08;
+            s.set_camera(c);
+            r.set_camera(&c);
+            let mut acc = r.new_accumulation(w, h, true).unwrap();
+            r.accumulate(&mut acc, 4).unwrap();
+            let img = r
+                .render_stylized(&mut acc, &s, &PostGrade::default())
+                .unwrap();
+            if let Some(p) = &prev {
+                for (a, b) in p.iter().zip(&img) {
+                    for ch in 0..3 {
+                        let d = f64::from(a[ch] - b[ch]);
+                        sum_sq += d * d;
+                        count += 1;
+                    }
+                }
+            }
+            prev = Some(img);
+        }
+        (sum_sq / count as f64).sqrt() as f32
+    };
+
+    let binary_rms = run_seq(0.0);
+    let smooth_rms = run_seq(0.6);
+    assert!(
+        smooth_rms < binary_rms,
+        "smooth outline should reduce frame-to-frame edge flicker: smooth={smooth_rms} vs binary={binary_rms}"
     );
 }
