@@ -142,6 +142,10 @@ pub struct VerionRenderSettings {
     pub grade_exposure: f32,
     pub grade_saturation: f32,
     pub grade_white_balance: [f32; 3],
+    pub grade_bloom_intensity: f32,
+    pub grade_bloom_threshold: f32,
+    pub grade_bloom_radius: f32,
+    pub grade_chromatic_aberration: f32,
 }
 
 #[repr(C)]
@@ -407,6 +411,10 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<(Settings, u3
         exposure: s.grade_exposure,
         saturation: s.grade_saturation,
         white_balance: s.grade_white_balance,
+        bloom_intensity: s.grade_bloom_intensity,
+        bloom_threshold: s.grade_bloom_threshold,
+        bloom_radius: s.grade_bloom_radius,
+        chromatic_aberration: s.grade_chromatic_aberration,
     };
     out.validate().map_err(ApiError::invalid)?;
     Ok((out, s.clean_spp))
@@ -478,6 +486,10 @@ pub extern "C" fn verion_render_settings_default(
         grade_exposure: cg.exposure,
         grade_saturation: cg.saturation,
         grade_white_balance: cg.white_balance,
+        grade_bloom_intensity: cg.bloom_intensity,
+        grade_bloom_threshold: cg.bloom_threshold,
+        grade_bloom_radius: cg.bloom_radius,
+        grade_chromatic_aberration: cg.chromatic_aberration,
     }
 }
 

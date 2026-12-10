@@ -111,6 +111,10 @@ typedef struct VerionRenderSettings {
     float grade_exposure;
     float grade_saturation;
     float grade_white_balance[3];
+    float grade_bloom_intensity;
+    float grade_bloom_threshold;
+    float grade_bloom_radius;
+    float grade_chromatic_aberration;
 } VerionRenderSettings;
 
 typedef struct VerionLatestView {

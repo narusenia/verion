@@ -11,7 +11,7 @@ pub const HEADER_WORDS: usize = 16;
 /// Words per stylization layer record in `stylizeLayers`.
 pub const LAYER_WORDS: usize = 16;
 /// Words of the stylize parameter block (`stylizeParams`).
-pub const STYLIZE_PARAM_WORDS: usize = 24;
+pub const STYLIZE_PARAM_WORDS: usize = 28;
 
 pub const LAYER_TOON_RAMP: u32 = 0;
 pub const LAYER_SHADOW_PALETTE: u32 = 1;
@@ -30,6 +30,10 @@ pub struct PostGrade {
     pub exposure: f32,
     pub saturation: f32,
     pub white_balance: [f32; 3],
+    pub bloom_intensity: f32,
+    pub bloom_threshold: f32,
+    pub bloom_radius: f32,
+    pub chromatic_aberration: f32,
 }
 
 impl Default for PostGrade {
@@ -38,6 +42,10 @@ impl Default for PostGrade {
             exposure: 0.0,
             saturation: 1.0,
             white_balance: [1.0; 3],
+            bloom_intensity: 0.0,
+            bloom_threshold: 1.0,
+            bloom_radius: 4.0,
+            chromatic_aberration: 0.0,
         }
     }
 }
@@ -273,6 +281,10 @@ pub fn stylize_params(
     p[23] = u32::from(
         grade.exposure != 0.0 || grade.saturation != 1.0 || grade.white_balance != [1.0; 3],
     );
+    p[24] = grade.bloom_intensity.max(0.0).to_bits();
+    p[25] = grade.bloom_threshold.max(0.0).to_bits();
+    p[26] = grade.bloom_radius.clamp(0.5, 16.0).to_bits();
+    p[27] = grade.chromatic_aberration.max(0.0).to_bits();
     p
 }
 

@@ -71,6 +71,12 @@ pub enum ToneMap {
     None,
     /// `L / (1 + L)` applied to luminance, so hue is kept. Display only; not physically based.
     Reinhard,
+    /// ACES Filmic curve (Narkowicz approximation).
+    Aces,
+    /// AgX filmic view transform with highlight desaturation roll-off (Troy Sobotka / Blender 4+).
+    AgX,
+    /// Khronos PBR Neutral tone mapper (preserves base-color hues under 0.76, compresses highlights).
+    PbrNeutral,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,15 +117,75 @@ impl OutputTransform {
 
     pub fn apply(&self, working: ColorSpace, rgb: [f32; 3]) -> [f32; 3] {
         let mut c = working.convert(self.target, rgb);
-        if self.tone_map == ToneMap::Reinhard {
-            let scale = 1.0 / (1.0 + self.target.luminance(c).max(0.0));
-            c = c.map(|v| v * scale);
-        }
+        c = match self.tone_map {
+            ToneMap::None => c,
+            ToneMap::Reinhard => {
+                let scale = 1.0 / (1.0 + self.target.luminance(c).max(0.0));
+                c.map(|v| v * scale)
+            }
+            ToneMap::Aces => c.map(|v| {
+                let x = v.max(0.0);
+                ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+            }),
+            ToneMap::AgX => agx_tonemap(c),
+            ToneMap::PbrNeutral => pbr_neutral_tonemap(c),
+        };
         match self.oetf {
             Oetf::Linear => c,
             Oetf::Srgb => c.map(|v| linear_to_srgb(v.clamp(0.0, 1.0))),
         }
     }
+}
+
+/// AgX tone mapper (linear Rec.709 in -> linear Rec.709 [0, 1] out).
+fn agx_tonemap(rgb: [f32; 3]) -> [f32; 3] {
+    const AGX_INSET: Mat3 = [
+        [0.842_479_06, 0.078_433_6, 0.079_223_75],
+        [0.042_328_24, 0.878_468_64, 0.079_166_13],
+        [0.042_375_65, 0.078_433_6, 0.879_143],
+    ];
+    const AGX_OUTSET: Mat3 = [
+        [1.196_879, -0.098_020_88, -0.099_029_74],
+        [-0.052_896_85, 1.151_903_1, -0.098_961_18],
+        [-0.052_971_64, -0.098_043_45, 1.151_073_7],
+    ];
+    let c = apply(&AGX_INSET, rgb.map(|v| v.max(0.0)));
+    const MIN_EV: f32 = -12.47393;
+    const MAX_EV: f32 = 4.026069;
+    let encoded = c.map(|v| {
+        let log_v = ((v.max(1e-10).log2() - MIN_EV) / (MAX_EV - MIN_EV)).clamp(0.0, 1.0);
+        // 6th-order polynomial approximation of AgX default contrast curve.
+        let x2 = log_v * log_v;
+        let x4 = x2 * x2;
+        (15.5 * x4 * x2 - 40.14 * x4 * log_v + 31.96 * x4 - 6.868 * x2 * log_v
+            + 0.4298 * x2
+            + 0.1191 * log_v
+            - 0.00232)
+            .clamp(0.0, 1.0)
+    });
+    let out = apply(&AGX_OUTSET, encoded);
+    // Convert AgX display-encoded values back to linear so `Oetf::Srgb` applies cleanly.
+    out.map(|v| v.clamp(0.0, 1.0).powf(2.2))
+}
+
+/// Khronos PBR Neutral tone mapper (linear Rec.709 in -> linear Rec.709 [0, 1] out).
+fn pbr_neutral_tonemap(rgb: [f32; 3]) -> [f32; 3] {
+    let mut c = rgb.map(|v| v.max(0.0));
+    const START_COMPRESSION: f32 = 0.8 - 0.04;
+    const DESATURATION: f32 = 0.15;
+    let x = c[0].min(c[1]).min(c[2]);
+    let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
+    c = c.map(|v| (v - offset).max(0.0));
+    let peak = c[0].max(c[1]).max(c[2]);
+    if peak < START_COMPRESSION {
+        return c;
+    }
+    let d = 1.0 - START_COMPRESSION;
+    let new_peak = 1.0 - d * d / (peak + d - START_COMPRESSION);
+    let scale = new_peak / peak;
+    c = c.map(|v| v * scale);
+    let g = 1.0 - 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
+    c.map(|v| (v + (new_peak - v) * g).clamp(0.0, 1.0))
 }
 
 fn linear_to_srgb(c: f32) -> f32 {

@@ -14,6 +14,37 @@ static const uint HEADER_WORDS = 16;
 
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
+float3 sampleColor(uint w, uint h, float x, float y)
+{
+    float cx = clamp(x, 0.0, float(w - 1u));
+    float cy = clamp(y, 0.0, float(h - 1u));
+    uint x0 = uint(floor(cx));
+    uint y0 = uint(floor(cy));
+    uint x1 = min(x0 + 1u, w - 1u);
+    uint y1 = min(y0 + 1u, h - 1u);
+    float fx = cx - float(x0);
+    float fy = cy - float(y0);
+    uint i00 = 3u * (y0 * w + x0);
+    uint i10 = 3u * (y0 * w + x1);
+    uint i01 = 3u * (y1 * w + x0);
+    uint i11 = 3u * (y1 * w + x1);
+    float3 c00 = float3(inColor[i00], inColor[i00 + 1u], inColor[i00 + 2u]);
+    float3 c10 = float3(inColor[i10], inColor[i10 + 1u], inColor[i10 + 2u]);
+    float3 c01 = float3(inColor[i01], inColor[i01 + 1u], inColor[i01 + 2u]);
+    float3 c11 = float3(inColor[i11], inColor[i11 + 1u], inColor[i11 + 2u]);
+    return lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy);
+}
+
+float3 softKneeBright(float3 c, float threshold)
+{
+    float l = max(lum(c), 0.0);
+    float knee = max(threshold * 0.5, 1.0e-4);
+    float soft = clamp(l - threshold + knee, 0.0, 2.0 * knee);
+    soft = (soft * soft) / (4.0 * knee);
+    float contrib = max(max(soft, l - threshold) / max(l, 1.0e-5), 0.0);
+    return c * contrib;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void postprocess(uint3 tid : SV_DispatchThreadID)
@@ -23,7 +54,54 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= w || tid.y >= h)
         return;
     uint pixel = tid.y * w + tid.x;
-    float3 col = float3(inColor[3 * pixel], inColor[3 * pixel + 1], inColor[3 * pixel + 2]);
+    float ca = asfloat(stylizeParams[27]);
+    float3 col;
+    if (ca > 0.0)
+    {
+        float nx = (float(tid.x) + 0.5) / float(w) * 2.0 - 1.0;
+        float ny = (float(tid.y) + 0.5) / float(h) * 2.0 - 1.0;
+        float sx = nx * ca;
+        float sy = ny * ca;
+        float cr = sampleColor(w, h, float(tid.x) + sx, float(tid.y) + sy).x;
+        float cg = inColor[3u * pixel + 1u];
+        float cb = sampleColor(w, h, float(tid.x) - sx, float(tid.y) - sy).z;
+        col = float3(cr, cg, cb);
+    }
+    else
+    {
+        col = float3(inColor[3u * pixel], inColor[3u * pixel + 1u], inColor[3u * pixel + 2u]);
+    }
+
+    float bloomIntensity = asfloat(stylizeParams[24]);
+    if (bloomIntensity > 0.0)
+    {
+        float threshold = asfloat(stylizeParams[25]);
+        float radius = clamp(asfloat(stylizeParams[26]), 0.5, 16.0);
+        int r = int(ceil(radius));
+        float sigma = max(radius * 0.5, 0.5);
+        float inv2sig2 = 0.5 / (sigma * sigma);
+        float3 sum = float3(0.0);
+        float wsum = 0.0;
+        for (int dy = -r; dy <= r; dy++)
+        {
+            int sy = int(tid.y) + dy;
+            if (sy < 0 || sy >= int(h))
+                continue;
+            for (int dx = -r; dx <= r; dx++)
+            {
+                int sx = int(tid.x) + dx;
+                if (sx < 0 || sx >= int(w))
+                    continue;
+                uint j = 3u * (uint(sy) * w + uint(sx));
+                float3 sc = float3(inColor[j], inColor[j + 1u], inColor[j + 2u]);
+                float wt = exp(-float(dx * dx + dy * dy) * inv2sig2);
+                sum += wt * softKneeBright(sc, threshold);
+                wsum += wt;
+            }
+        }
+        if (wsum > 0.0)
+            col += sum * (bloomIntensity / wsum);
+    }
 
     uint id = materialIds[pixel];
     if (id > 0u && id <= stylizeParams[21])

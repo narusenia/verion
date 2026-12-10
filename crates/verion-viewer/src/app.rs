@@ -16,7 +16,7 @@ type Backend = verion_gpu_metal::Renderer;
 #[cfg(not(target_os = "macos"))]
 type Backend = verion_gpu_vulkan::Renderer;
 type Accumulation = <Backend as RayTracingBackend>::Accumulation;
-use verion_scene::{Camera, Light, Material, OutputTransform, Scene};
+use verion_scene::{Camera, Light, Material, Oetf, OutputTransform, Scene, ToneMap};
 use verion_stylization::{ColorGrade, Frame, PostFrame};
 
 use crate::{
@@ -234,6 +234,8 @@ pub struct App {
     denoised: Option<(u32, Vec<[f32; 3]>, Option<LightingAovs>)>,
     paused: bool,
     grade: ColorGrade,
+    /// View-only tone mapper for display.
+    tone_map: ToneMap,
     /// View-only gain in stops for the beauty pass.
     exposure: f32,
     /// The texture is stale: samples, view or a parameter changed.
@@ -353,6 +355,7 @@ impl App {
             denoised: None,
             paused: false,
             grade: ColorGrade::default(),
+            tone_map: ToneMap::AgX,
             exposure: 0.0,
             dirty: true,
             texture: None,
@@ -582,6 +585,10 @@ impl App {
                         exposure: self.grade.exposure,
                         saturation: self.grade.saturation,
                         white_balance: self.grade.white_balance,
+                        bloom_intensity: self.grade.bloom_intensity,
+                        bloom_threshold: self.grade.bloom_threshold,
+                        bloom_radius: self.grade.bloom_radius,
+                        chromatic_aberration: self.grade.chromatic_aberration,
                     };
                     match self
                         .renderer
@@ -667,7 +674,11 @@ impl App {
         if self.view == View::Beauty && self.acc.samples() == 0 && fits {
             return;
         }
-        let display = OutputTransform::display();
+        let display = OutputTransform {
+            target: verion_scene::ColorSpace::LinearRec709,
+            tone_map: self.tone_map,
+            oetf: Oetf::Srgb,
+        };
         let space = self.scene.working_space();
         let mut lin = self.linear_image();
         if self.view == View::Beauty && self.exposure != 0.0 {
@@ -1142,7 +1153,16 @@ impl App {
     }
 
     fn display_section(&mut self, ui: &mut egui::Ui) {
-        let before = (self.exposure, self.grade);
+        let before = (self.exposure, self.grade, self.tone_map);
+        widgets::row(ui, "tone map", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.tone_map, ToneMap::AgX, "AgX");
+                ui.radio_value(&mut self.tone_map, ToneMap::Aces, "ACES");
+                ui.radio_value(&mut self.tone_map, ToneMap::PbrNeutral, "Neutral");
+                ui.radio_value(&mut self.tone_map, ToneMap::Reinhard, "Reinhard");
+            })
+            .response
+        });
         widgets::slider(ui, &mut self.exposure, -6.0..=6.0, "exposure EV");
         ui.add_enabled_ui(self.stylized && self.view == View::Beauty, |ui| {
             let g = &mut self.grade;
@@ -1151,6 +1171,10 @@ impl App {
             for (w, name) in g.white_balance.iter_mut().zip(["wb R", "wb G", "wb B"]) {
                 widgets::slider(ui, w, 0.0..=2.0, name);
             }
+            widgets::slider(ui, &mut g.bloom_intensity, 0.0..=2.0, "bloom");
+            widgets::slider(ui, &mut g.bloom_threshold, 0.0..=5.0, "bloom thresh");
+            widgets::slider(ui, &mut g.bloom_radius, 0.5..=16.0, "bloom radius");
+            widgets::slider(ui, &mut g.chromatic_aberration, 0.0..=8.0, "chroma aber");
         })
         .response
         .on_disabled_hover_text(
@@ -1160,9 +1184,9 @@ impl App {
             .button((ICON_RESTORE.rich_text(), "Reset display"))
             .clicked()
         {
-            (self.exposure, self.grade) = (0.0, ColorGrade::default());
+            (self.exposure, self.grade, self.tone_map) = (0.0, ColorGrade::default(), ToneMap::AgX);
         }
-        self.dirty |= before != (self.exposure, self.grade);
+        self.dirty |= before != (self.exposure, self.grade, self.tone_map);
     }
 
     fn material_section(&mut self, ui: &mut egui::Ui) {

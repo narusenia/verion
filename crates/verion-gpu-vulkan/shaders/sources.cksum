@@ -7,7 +7,7 @@ shaders/nrc_infer.slang 3072844272 815
 shaders/nrc_train.slang 2193531265 1455
 shaders/nrc_validate.slang 2932669522 2592
 shaders/pathtrace.slang 2358497555 989
-shaders/postprocess.slang 2244488782 3521
+shaders/postprocess.slang 3426654821 6373
 shaders/stylize_ambient.slang 4073715753 2524
 shaders/stylize.slang 2066570917 16455
 shaders/wf_args.slang 4231570597 886

@@ -117,6 +117,7 @@ pub fn finish(
             times.denoise_s += t.elapsed().as_secs_f64();
         }
         let t = Instant::now();
+        verion_stylization::post_effects(w, beauty, grade);
         verion_stylization::outline(
             scene.materials(),
             &verion_stylization::PostFrame {

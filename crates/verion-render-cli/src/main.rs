@@ -149,6 +149,18 @@ struct Args {
     /// White balance as per-channel multipliers `R,G,B`, applied last (needs `--mode stylized`)
     #[arg(long, value_delimiter = ',', default_values_t = [1.0, 1.0, 1.0])]
     white_balance: Vec<f32>,
+    /// Additive bloom intensity (needs `--mode stylized`; `0` = off)
+    #[arg(long, default_value_t = 0.0)]
+    bloom_intensity: f32,
+    /// Soft-knee bloom luminance threshold (default: 1.0)
+    #[arg(long, default_value_t = 1.0)]
+    bloom_threshold: f32,
+    /// Bloom blur radius in pixels (`0.5..=16.0`, default: 4.0)
+    #[arg(long, default_value_t = 4.0)]
+    bloom_radius: f32,
+    /// Radial RGB chromatic aberration shift in pixels at corners (needs `--mode stylized`; `0` = off)
+    #[arg(long, default_value_t = 0.0)]
+    chromatic_aberration: f32,
     /// Denoise with Intel Open Image Denoise (loaded at run time; marks the output non-physical)
     #[arg(long)]
     denoise: bool,
@@ -257,6 +269,10 @@ impl Args {
             exposure: self.exposure,
             saturation: self.saturation,
             white_balance,
+            bloom_intensity: self.bloom_intensity,
+            bloom_threshold: self.bloom_threshold,
+            bloom_radius: self.bloom_radius,
+            chromatic_aberration: self.chromatic_aberration,
         };
         grade.validate()?;
         if !grade.is_identity() && self.mode != Mode::Stylized {
@@ -631,6 +647,10 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 exposure: grade.exposure,
                 saturation: grade.saturation,
                 white_balance: grade.white_balance,
+                bloom_intensity: grade.bloom_intensity,
+                bloom_threshold: grade.bloom_threshold,
+                bloom_radius: grade.bloom_radius,
+                chromatic_aberration: grade.chromatic_aberration,
             };
             beauty = renderer
                 .render_stylized(&mut acc, &scene, &post_grade)

@@ -186,11 +186,19 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
         exposure: 0.3,
         saturation: 1.15,
         white_balance: [1.05, 1.0, 0.92],
+        bloom_intensity: 0.25,
+        bloom_threshold: 0.4,
+        bloom_radius: 3.0,
+        chromatic_aberration: 1.5,
     };
     let gpu_grade = PostGrade {
         exposure: grade.exposure,
         saturation: grade.saturation,
         white_balance: grade.white_balance,
+        bloom_intensity: grade.bloom_intensity,
+        bloom_threshold: grade.bloom_threshold,
+        bloom_radius: grade.bloom_radius,
+        chromatic_aberration: grade.chromatic_aberration,
     };
 
     let (normals, aov) = r.ensure_gbuffer(&mut acc).unwrap();
@@ -218,6 +226,7 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
             width: w as usize,
         },
     );
+    verion_stylization::post_effects(w as usize, &mut cpu, &grade);
     outline(
         s.materials(),
         &PostFrame {

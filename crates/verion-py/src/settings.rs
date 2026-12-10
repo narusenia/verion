@@ -172,6 +172,11 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
             exposure: get(&g, "exposure")?.unwrap_or(def.exposure),
             saturation: get(&g, "saturation")?.unwrap_or(def.saturation),
             white_balance: get(&g, "white_balance")?.unwrap_or(def.white_balance),
+            bloom_intensity: get(&g, "bloom_intensity")?.unwrap_or(def.bloom_intensity),
+            bloom_threshold: get(&g, "bloom_threshold")?.unwrap_or(def.bloom_threshold),
+            bloom_radius: get(&g, "bloom_radius")?.unwrap_or(def.bloom_radius),
+            chromatic_aberration: get(&g, "chromatic_aberration")?
+                .unwrap_or(def.chromatic_aberration),
         };
     }
     s.validate().map_err(value_err)?;

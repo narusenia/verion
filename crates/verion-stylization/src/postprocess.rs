@@ -131,6 +131,14 @@ pub struct ColorGrade {
     pub saturation: f32,
     /// Per-channel multiplier (a warm shift raises red and lowers blue).
     pub white_balance: [f32; 3],
+    /// Additive bloom strength (`0.0` disables bloom; M8 item 12, non-physical).
+    pub bloom_intensity: f32,
+    /// Luminance threshold for soft-knee bloom extraction (default `1.0`).
+    pub bloom_threshold: f32,
+    /// Bloom blur radius in pixels (`0.5..=16.0`, default `4.0`).
+    pub bloom_radius: f32,
+    /// Radial RGB channel shift in pixels at screen corners (`0.0` disables; non-physical).
+    pub chromatic_aberration: f32,
 }
 
 impl Default for ColorGrade {
@@ -139,13 +147,21 @@ impl Default for ColorGrade {
             exposure: 0.0,
             saturation: 1.0,
             white_balance: [1.0; 3],
+            bloom_intensity: 0.0,
+            bloom_threshold: 1.0,
+            bloom_radius: 4.0,
+            chromatic_aberration: 0.0,
         }
     }
 }
 
 impl ColorGrade {
     pub fn is_identity(&self) -> bool {
-        *self == Self::default()
+        self.exposure == 0.0
+            && self.saturation == 1.0
+            && self.white_balance == [1.0; 3]
+            && self.bloom_intensity == 0.0
+            && self.chromatic_aberration == 0.0
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -162,7 +178,144 @@ impl ColorGrade {
         {
             return Err("white balance must be 0 or more per channel".into());
         }
+        if !(self.bloom_intensity.is_finite() && self.bloom_intensity >= 0.0) {
+            return Err("bloom_intensity must be 0 or more".into());
+        }
+        if !(self.bloom_threshold.is_finite() && self.bloom_threshold >= 0.0) {
+            return Err("bloom_threshold must be 0 or more".into());
+        }
+        if !(self.bloom_radius.is_finite() && (0.5..=16.0).contains(&self.bloom_radius)) {
+            return Err("bloom_radius must be in [0.5, 16.0]".into());
+        }
+        if !(self.chromatic_aberration.is_finite() && self.chromatic_aberration >= 0.0) {
+            return Err("chromatic_aberration must be 0 or more".into());
+        }
         Ok(())
+    }
+}
+
+fn sample_bilinear(src: &[[f32; 3]], width: usize, height: usize, x: f32, y: f32) -> [f32; 3] {
+    let cx = x.clamp(0.0, (width - 1) as f32);
+    let cy = y.clamp(0.0, (height - 1) as f32);
+    let x0 = cx.floor() as usize;
+    let y0 = cy.floor() as usize;
+    let x1 = (x0 + 1).min(width - 1);
+    let y1 = (y0 + 1).min(height - 1);
+    let fx = cx - x0 as f32;
+    let fy = cy - y0 as f32;
+    let c00 = src[y0 * width + x0];
+    let c10 = src[y0 * width + x1];
+    let c01 = src[y1 * width + x0];
+    let c11 = src[y1 * width + x1];
+    std::array::from_fn(|k| {
+        let a = c00[k] + (c10[k] - c00[k]) * fx;
+        let b = c01[k] + (c11[k] - c01[k]) * fx;
+        a + (b - a) * fy
+    })
+}
+
+fn soft_knee_bright(c: [f32; 3], threshold: f32) -> [f32; 3] {
+    let l = super::lum(c).max(0.0);
+    let knee = (threshold * 0.5).max(1e-4);
+    let soft = (l - threshold + knee).clamp(0.0, 2.0 * knee);
+    let soft = (soft * soft) / (4.0 * knee);
+    let contrib = (soft.max(l - threshold) / l.max(1e-5)).max(0.0);
+    [c[0] * contrib, c[1] * contrib, c[2] * contrib]
+}
+
+/// Applies screen-space chromatic aberration and soft-knee Gaussian bloom (M8 item 12, non-physical).
+/// Mirrors `shaders/postprocess.slang`.
+pub fn post_effects(width: usize, beauty: &mut [[f32; 3]], grade: &ColorGrade) {
+    if width == 0
+        || beauty.is_empty()
+        || (grade.bloom_intensity <= 0.0 && grade.chromatic_aberration <= 0.0)
+    {
+        return;
+    }
+    let height = beauty.len() / width;
+    if height == 0 {
+        return;
+    }
+    let src = beauty.to_vec();
+    let r = if grade.bloom_intensity > 0.0 {
+        grade.bloom_radius.ceil().clamp(1.0, 16.0) as i32
+    } else {
+        0
+    };
+    let sigma = (grade.bloom_radius * 0.5).max(0.5);
+    let inv_2sig2 = 0.5 / (sigma * sigma);
+
+    let eval_row = |y: usize, row: &mut [[f32; 3]]| {
+        let ny = (y as f32 + 0.5) / height as f32 * 2.0 - 1.0;
+        for (x, dst) in row.iter_mut().enumerate() {
+            let mut col = if grade.chromatic_aberration > 0.0 {
+                let nx = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+                let sx = nx * grade.chromatic_aberration;
+                let sy = ny * grade.chromatic_aberration;
+                let cr = sample_bilinear(&src, width, height, x as f32 + sx, y as f32 + sy)[0];
+                let cg = src[y * width + x][1];
+                let cb = sample_bilinear(&src, width, height, x as f32 - sx, y as f32 - sy)[2];
+                [cr, cg, cb]
+            } else {
+                src[y * width + x]
+            };
+
+            if grade.bloom_intensity > 0.0 {
+                let mut sum = [0.0f32; 3];
+                let mut wsum = 0.0f32;
+                for dy in -r..=r {
+                    let sy = y as i32 + dy;
+                    if sy < 0 || sy >= height as i32 {
+                        continue;
+                    }
+                    for dx in -r..=r {
+                        let sx = x as i32 + dx;
+                        if sx < 0 || sx >= width as i32 {
+                            continue;
+                        }
+                        let d2 = (dx * dx + dy * dy) as f32;
+                        let w = (-d2 * inv_2sig2).exp();
+                        let b = soft_knee_bright(
+                            src[sy as usize * width + sx as usize],
+                            grade.bloom_threshold,
+                        );
+                        sum[0] += w * b[0];
+                        sum[1] += w * b[1];
+                        sum[2] += w * b[2];
+                        wsum += w;
+                    }
+                }
+                if wsum > 0.0 {
+                    let s = grade.bloom_intensity / wsum;
+                    col[0] += sum[0] * s;
+                    col[1] += sum[1] * s;
+                    col[2] += sum[2] * s;
+                }
+            }
+            *dst = col;
+        }
+    };
+
+    if beauty.len() >= 4096 {
+        let workers = std::thread::available_parallelism()
+            .map(|c| c.get())
+            .unwrap_or(1)
+            .min(16);
+        let rows_per = height.div_ceil(workers);
+        std::thread::scope(|s| {
+            for (ci, chunk) in beauty.chunks_mut(rows_per * width).enumerate() {
+                let y0 = ci * rows_per;
+                s.spawn(move || {
+                    for (dy, row) in chunk.chunks_mut(width).enumerate() {
+                        eval_row(y0 + dy, row);
+                    }
+                });
+            }
+        });
+    } else {
+        for (y, row) in beauty.chunks_mut(width).enumerate() {
+            eval_row(y, row);
+        }
     }
 }
 

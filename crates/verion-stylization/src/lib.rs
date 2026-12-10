@@ -9,7 +9,7 @@
 
 mod postprocess;
 
-pub use postprocess::{ColorGrade, PostFrame, color_grade, outline};
+pub use postprocess::{ColorGrade, PostFrame, color_grade, outline, post_effects};
 
 use verion_scene::{
     Camera, ColorAdjust, HighlightShape, HybridSurface, Image, LIGHT_SLOTS, Material, RimLight,
