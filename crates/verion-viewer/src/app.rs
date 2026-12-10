@@ -220,6 +220,11 @@ pub struct App {
     /// ReSTIR DI (REQ-ACC-002): faster to a clean image with many emitters; biased, so not physical.
     restir: bool,
     restir_cfg: Restir,
+    /// Screen-space temporal stabilization (M8 item 4, opt-in, non-physical, disabled under shutter).
+    temporal: bool,
+    temporal_cfg: verion_render::TemporalSettings,
+    temporal_acc: verion_render::TemporalAccumulator,
+    last_linear: Vec<[f32; 3]>,
     /// Neural radiance cache (M7): learns the indirect light; opt-in, biased, excludes ReSTIR. `nrc_error` is why the
     /// backend refused it (the Vulkan backend has none yet).
     nrc: bool,
@@ -360,6 +365,10 @@ impl App {
             path_config: PathConfig::default(),
             restir: false,
             restir_cfg: Restir::default(),
+            temporal: false,
+            temporal_cfg: verion_render::TemporalSettings::default(),
+            temporal_acc: verion_render::TemporalAccumulator::new(),
+            last_linear: Vec::new(),
             nrc: false,
             nrc_cfg: NrcSettings::default(),
             nrc_error: None,
@@ -424,6 +433,15 @@ impl App {
         } else {
             self.focus_distance = cam.focus_distance;
         }
+        if self.temporal && self.shutter <= 0.0 && !self.last_linear.is_empty() && !self.aov_stale {
+            self.temporal_acc.record(
+                self.width as usize,
+                self.height as usize,
+                &self.last_linear,
+                &self.normals,
+                &self.aov,
+            );
+        }
         if self.shutter > 0.0 {
             let dt = 1.0 / self.anim_fps.max(1.0);
             let f0 = self.frame_counter;
@@ -438,12 +456,23 @@ impl App {
             if let Err(e) = self.renderer.update(&self.scene, &changes) {
                 eprintln!("update: {e:?}");
             }
+            self.temporal_acc.reset();
+        } else if self.temporal || self.restir {
+            let dt = 1.0 / self.anim_fps.max(1.0);
+            let f1 = self.frame_counter + 1;
+            self.frame_counter = f1;
+            self.scene.advance_frame(FrameTime::at(f1, f1 as f32 * dt));
+            self.scene.set_camera(cam);
+            let changes = self.scene.take_changes();
+            if let Err(e) = self.renderer.update(&self.scene, &changes) {
+                eprintln!("update: {e:?}");
+            }
         } else {
             self.scene.set_camera(cam);
             self.renderer.set_camera(&cam);
         }
         self.last_move = Instant::now();
-        if self.view == View::Beauty && !self.stylized {
+        if self.view == View::Beauty && !self.stylized && !self.temporal {
             self.aov_stale = true;
             self.restart();
         } else {
@@ -472,6 +501,15 @@ impl App {
             }
             scene.set_camera(c);
         };
+        if self.temporal && self.shutter <= 0.0 && !self.last_linear.is_empty() && !self.aov_stale {
+            self.temporal_acc.record(
+                self.width as usize,
+                self.height as usize,
+                &self.last_linear,
+                &self.normals,
+                &self.aov,
+            );
+        }
         if self.shutter > 0.0 && t > 0.0 {
             let prev_t = (t - dt).max(0.0);
             anim.apply(&mut self.scene, prev_t);
@@ -480,6 +518,11 @@ impl App {
                 .set_frame_time(FrameTime::at(frame.saturating_sub(1), prev_t));
             self.scene
                 .advance_frame(FrameTime::at(frame, t).with_shutter(0.0, self.shutter * dt));
+            anim.apply(&mut self.scene, t);
+            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
+            self.temporal_acc.reset();
+        } else if self.temporal || self.restir {
+            self.scene.advance_frame(FrameTime::at(frame, t));
             anim.apply(&mut self.scene, t);
             restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
         } else {
@@ -495,6 +538,9 @@ impl App {
         let changes = self.scene.take_changes();
         let motion_only =
             !changes.geometry && !changes.instance_materials && changes.materials.is_empty();
+        if !motion_only {
+            self.temporal_acc.reset();
+        }
         if let Err(e) = self.renderer.update(&self.scene, &changes) {
             eprintln!("update: {e:?}");
         }
@@ -736,7 +782,25 @@ impl App {
                         .renderer
                         .render_stylized(&mut self.acc, &self.scene, &grade)
                     {
-                        Ok(b) => return b,
+                        Ok(mut b) => {
+                            if self.temporal
+                                && self.shutter <= 0.0
+                                && !self.aov_stale
+                                && self.acc.samples() <= 8
+                            {
+                                self.temporal_acc.blend_with_history(
+                                    self.width as usize,
+                                    self.height as usize,
+                                    &mut b,
+                                    &self.normals,
+                                    &self.aov,
+                                    self.temporal_cfg,
+                                    false,
+                                );
+                            }
+                            self.last_linear = b.clone();
+                            return b;
+                        }
                         Err(e) => eprintln!("stylize: {e:?}"),
                     }
                 }
@@ -785,6 +849,25 @@ impl App {
                         &mut beauty,
                     );
                     verion_stylization::color_grade(&mut beauty, &self.grade);
+                }
+                if self.temporal
+                    && self.shutter <= 0.0
+                    && !self.aov_stale
+                    && self.acc.samples() > 0
+                    && (self.acc.samples() <= 8 || self.anim_playing)
+                {
+                    self.temporal_acc.blend_with_history(
+                        self.width as usize,
+                        self.height as usize,
+                        &mut beauty,
+                        &self.normals,
+                        &self.aov,
+                        self.temporal_cfg,
+                        self.denoise_ready(),
+                    );
+                }
+                if self.acc.samples() > 0 {
+                    self.last_linear = beauty.clone();
                 }
                 beauty
             }
@@ -1311,6 +1394,23 @@ impl App {
                 .set_restir(self.restir.then_some(self.restir_cfg));
             self.restart();
         }
+        let temporal_changed = ui
+            .add_enabled_ui(self.shutter <= 0.0, |ui| {
+                widgets::checkbox(ui, &mut self.temporal, "Temporal stabilization")
+            })
+            .inner;
+        if temporal_changed {
+            self.temporal_acc.reset();
+            self.last_linear.clear();
+            if self.temporal {
+                self.refresh_aovs();
+            }
+        }
+        ui.add_enabled_ui(self.temporal && self.shutter <= 0.0, |ui| {
+            widgets::row(ui, "temporal alpha", |ui| {
+                ui.add(egui::Slider::new(&mut self.temporal_cfg.alpha, 0.05..=1.0))
+            });
+        });
         ui.label(
             RichText::new(
                 "Reuses light samples between frames. Biased near shadow edges, so not physical",
@@ -1671,12 +1771,16 @@ impl App {
         let p = ui.painter_at(rect);
         let name = VIEWS.iter().find(|v| v.0 == self.view).map_or("", |v| v.1);
         let beauty = self.view == View::Beauty;
-        let mode = match (beauty && self.stylized, beauty && self.denoise_ready()) {
-            (true, true) => " · Stylized · Denoised",
-            (true, false) => " · Stylized",
-            (false, true) => " · Denoised",
-            (false, false) => "",
-        };
+        let mut mode = String::new();
+        if beauty && self.stylized {
+            mode.push_str(" · Stylized");
+        }
+        if beauty && self.denoise_ready() {
+            mode.push_str(" · Denoised");
+        }
+        if beauty && self.temporal && self.shutter <= 0.0 {
+            mode.push_str(" · Temporal");
+        }
         let font = egui::FontId::monospace(11.0);
         p.text(
             rect.min + egui::vec2(8.0, 6.0),

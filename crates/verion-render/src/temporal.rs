@@ -89,6 +89,82 @@ impl TemporalAccumulator {
         self.prev_lighting = None;
     }
 
+    /// Records `color` and its primary-hit G-Buffer as history without blending (useful for
+    /// progressive interactive viewers that snapshot the finished frame before moving the camera).
+    pub fn record(
+        &mut self,
+        width: usize,
+        height: usize,
+        color: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        aov: &Aovs,
+    ) {
+        let n = width * height;
+        if n == 0
+            || color.len() != n
+            || normals.len() != n
+            || aov.depth.len() != n
+            || aov.object_id.len() != n
+        {
+            self.prev = None;
+            return;
+        }
+        self.prev = Some(PrevHistory {
+            width,
+            height,
+            color: color.to_vec(),
+            normal: normals.to_vec(),
+            depth: aov.depth.clone(),
+            object_id: aov.object_id.clone(),
+        });
+    }
+
+    /// Blends `beauty` against stored history without overwriting it (returns `true` if blended).
+    #[allow(clippy::too_many_arguments)]
+    pub fn blend_with_history(
+        &self,
+        width: usize,
+        height: usize,
+        beauty: &mut [[f32; 3]],
+        normals: &[[f32; 3]],
+        aov: &Aovs,
+        settings: TemporalSettings,
+        denoised: bool,
+    ) -> bool {
+        let n = width * height;
+        if n == 0
+            || beauty.len() != n
+            || normals.len() != n
+            || aov.depth.len() != n
+            || aov.object_id.len() != n
+            || aov.motion.len() != n
+        {
+            return false;
+        }
+        let Some(prev) = self
+            .prev
+            .as_ref()
+            .filter(|p| p.width == width && p.height == height)
+        else {
+            return false;
+        };
+        let blended = Self::blend_plane(
+            width,
+            height,
+            beauty,
+            &prev.color,
+            &prev.normal,
+            &prev.depth,
+            &prev.object_id,
+            normals,
+            aov,
+            settings,
+            denoised,
+        );
+        beauty.copy_from_slice(&blended);
+        true
+    }
+
     /// Reprojects and blends one RGB plane against `prev_color` using the shared G-Buffer
     /// disocclusion checks and log-radiance variance clamping with ghosting-aware adaptive alpha.
     /// When `denoised` is true (post-OIDN input), spatial noise is already removed so the
