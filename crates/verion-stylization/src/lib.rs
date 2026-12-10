@@ -431,21 +431,73 @@ pub struct Frame<'a> {
 /// Panics when a slice length differs from `material_id.len()` or an id is out of range.
 pub fn stylize_image(materials: &[Material], f: &Frame) -> Vec<[f32; 3]> {
     let n = f.material_id.len();
-    let view = view_directions(&f.camera, f.width, n / f.width);
+    if n == 0 {
+        return Vec::new();
+    }
+    let height = n / f.width;
+    let t_fov = (f.camera.vertical_fov * 0.5).tan();
+    let aspect = f.width as f32 / height as f32;
     let m = &f.camera.transform;
     let right: [f32; 3] = std::array::from_fn(|r| m[r][0]);
     let up: [f32; 3] = std::array::from_fn(|r| m[r][1]);
     let dot3 = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    let workers = if n >= 4096 {
+        std::thread::available_parallelism()
+            .map(|c| c.get())
+            .unwrap_or(1)
+            .min(16)
+    } else {
+        1
+    };
+
     // Per material: the sums of indirect diffuse and albedo, so `ambient` is a ratio of sums.
     // shortcut: a material's ambient is one value per frame, so objects sharing a material share
     // it, and it moves with the view; per-object or temporally smoothed values come with M8.
     let mut sums = vec![([0.0f32; 3], [0.0f32; 3]); materials.len()];
-    for (i, &id) in f.material_id.iter().enumerate() {
-        if id > 0 {
-            let (ind, alb) = &mut sums[id as usize - 1];
-            for c in 0..3 {
-                ind[c] += f.indirect_diffuse[i][c];
-                alb[c] += f.albedo[i][c];
+    if workers <= 1 {
+        for (i, &id) in f.material_id.iter().enumerate() {
+            if id > 0 {
+                let (ind, alb) = &mut sums[id as usize - 1];
+                for c in 0..3 {
+                    ind[c] += f.indirect_diffuse[i][c];
+                    alb[c] += f.albedo[i][c];
+                }
+            }
+        }
+    } else {
+        let chunk = n.div_ceil(workers);
+        let partials: Vec<Vec<([f32; 3], [f32; 3])>> = std::thread::scope(|s| {
+            let handles: Vec<_> = f
+                .material_id
+                .chunks(chunk)
+                .enumerate()
+                .map(|(ci, ids)| {
+                    let base = ci * chunk;
+                    s.spawn(move || {
+                        let mut local = vec![([0.0f32; 3], [0.0f32; 3]); materials.len()];
+                        for (off, &id) in ids.iter().enumerate() {
+                            if id > 0 {
+                                let i = base + off;
+                                let (ind, alb) = &mut local[id as usize - 1];
+                                for c in 0..3 {
+                                    ind[c] += f.indirect_diffuse[i][c];
+                                    alb[c] += f.albedo[i][c];
+                                }
+                            }
+                        }
+                        local
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for local in partials {
+            for (dst, (li, la)) in sums.iter_mut().zip(local) {
+                for c in 0..3 {
+                    dst.0[c] += li[c];
+                    dst.1[c] += la[c];
+                }
             }
         }
     }
@@ -455,37 +507,65 @@ pub fn stylize_image(materials: &[Material], f: &Frame) -> Vec<[f32; 3]> {
             std::array::from_fn(|c| if alb[c] > 1e-6 { ind[c] / alb[c] } else { 0.0 })
         })
         .collect();
-    (0..n)
-        .map(|i| {
-            let p = PixelInput {
-                normal: f.normal[i],
-                view: view[i],
-                normal_view: [dot3(f.normal[i], right), dot3(f.normal[i], up)],
-                camera_right: right,
-                camera_up: up,
-                albedo: f.albedo[i],
-                ambient: match f.material_id[i] {
-                    0 => [0.0; 3],
-                    id => ambient[id as usize - 1],
-                },
-                light_s: f.light_s[i],
-                light_dir: f.light_dir[i],
-                light_lit: f.light_lit[i],
-                direct_diffuse: f.direct_diffuse[i],
-                indirect_diffuse: f.indirect_diffuse[i],
-                specular: f.specular[i],
-                transmission: f.transmission[i],
-                emission: f.emission[i],
-                light_u: f.light_u[i],
-                light_response: f.light_response[i],
-            };
-            let layers: &[StylizationLayer] = match f.material_id[i] {
-                0 => &[],
-                id => &materials[id as usize - 1].stylization,
-            };
-            stylize_with(layers, &p, f.images)
-        })
-        .collect()
+
+    let eval_pixel = |i: usize| -> [f32; 3] {
+        let (x, y) = ((i % f.width) as f32, (i / f.width) as f32);
+        let d = [
+            (2.0 * (x + 0.5) / f.width as f32 - 1.0 + f.camera.shift[0]) * aspect * t_fov,
+            (1.0 - 2.0 * (y + 0.5) / height as f32 + f.camera.shift[1]) * t_fov,
+            -1.0,
+        ];
+        let inv_n = 1.0 / (d[0] * d[0] + d[1] * d[1] + 1.0).sqrt();
+        let view: [f32; 3] =
+            std::array::from_fn(|r| -(m[r][0] * d[0] + m[r][1] * d[1] + m[r][2] * d[2]) * inv_n);
+        let p = PixelInput {
+            normal: f.normal[i],
+            view,
+            normal_view: [dot3(f.normal[i], right), dot3(f.normal[i], up)],
+            camera_right: right,
+            camera_up: up,
+            albedo: f.albedo[i],
+            ambient: match f.material_id[i] {
+                0 => [0.0; 3],
+                id => ambient[id as usize - 1],
+            },
+            light_s: f.light_s[i],
+            light_dir: f.light_dir[i],
+            light_lit: f.light_lit[i],
+            direct_diffuse: f.direct_diffuse[i],
+            indirect_diffuse: f.indirect_diffuse[i],
+            specular: f.specular[i],
+            transmission: f.transmission[i],
+            emission: f.emission[i],
+            light_u: f.light_u[i],
+            light_response: f.light_response[i],
+        };
+        let layers: &[StylizationLayer] = match f.material_id[i] {
+            0 => &[],
+            id => &materials[id as usize - 1].stylization,
+        };
+        stylize_with(layers, &p, f.images)
+    };
+
+    let mut out = vec![[0.0f32; 3]; n];
+    if workers <= 1 {
+        for (i, px) in out.iter_mut().enumerate() {
+            *px = eval_pixel(i);
+        }
+    } else {
+        let chunk = n.div_ceil(workers);
+        std::thread::scope(|s| {
+            for (ci, slice) in out.chunks_mut(chunk).enumerate() {
+                let base = ci * chunk;
+                s.spawn(move || {
+                    for (off, px) in slice.iter_mut().enumerate() {
+                        *px = eval_pixel(base + off);
+                    }
+                });
+            }
+        });
+    }
+    out
 }
 
 #[cfg(test)]

@@ -29,27 +29,38 @@ pub struct PostFrame<'a> {
 /// or shallow creases can be missed; scale it with the resolution when that matters.
 pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
     let n = f.material_id.len();
+    if n == 0 {
+        return;
+    }
     let height = n / f.width;
-    for (i, px) in beauty.iter_mut().enumerate() {
+    let mat_styles: Vec<Option<(f32, &verion_scene::OutlineStyle)>> = materials
+        .iter()
+        .map(|m| {
+            let opacity = m.stylization.iter().find_map(|l| match l {
+                StylizationLayer::HybridSurface(h) => Some(h.outline),
+                _ => None,
+            })?;
+            if opacity <= 0.0 {
+                return None;
+            }
+            let style = m.stylization.iter().find_map(|l| match l {
+                StylizationLayer::OutlineStyle(o) => Some(o),
+                _ => None,
+            })?;
+            Some((opacity, style))
+        })
+        .collect();
+    if mat_styles.iter().all(Option::is_none) {
+        return;
+    }
+    let eval = |i: usize, px: [f32; 3]| -> [f32; 3] {
         let id = f.material_id[i];
         if id == 0 {
-            continue;
+            return px;
         }
-        let layers = &materials[id as usize - 1].stylization;
-        let opacity = layers.iter().find_map(|l| match l {
-            StylizationLayer::HybridSurface(h) => Some(h.outline),
-            _ => None,
-        });
-        let style = layers.iter().find_map(|l| match l {
-            StylizationLayer::OutlineStyle(o) => Some(o),
-            _ => None,
-        });
-        let (Some(opacity), Some(style)) = (opacity, style) else {
-            continue;
+        let Some((opacity, style)) = mat_styles[id as usize - 1] else {
+            return px;
         };
-        if opacity <= 0.0 {
-            continue;
-        }
         let (x, y) = ((i % f.width) as i32, (i / f.width) as i32);
         let r = style.width.ceil() as i32;
         let min_cos = style.crease_angle.to_radians().cos();
@@ -78,8 +89,35 @@ pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
             }
         }
         if edge {
-            *px = std::array::from_fn(|c| px[c] + (style.color[c] - px[c]) * opacity);
+            std::array::from_fn(|c| px[c] + (style.color[c] - px[c]) * opacity)
+        } else {
+            px
         }
+    };
+    let workers = if n >= 4096 {
+        std::thread::available_parallelism()
+            .map(|c| c.get())
+            .unwrap_or(1)
+            .min(16)
+    } else {
+        1
+    };
+    if workers <= 1 {
+        for (i, px) in beauty.iter_mut().enumerate() {
+            *px = eval(i, *px);
+        }
+    } else {
+        let chunk = n.div_ceil(workers);
+        std::thread::scope(|s| {
+            for (ci, slice) in beauty.chunks_mut(chunk).enumerate() {
+                let base = ci * chunk;
+                s.spawn(move || {
+                    for (off, px) in slice.iter_mut().enumerate() {
+                        *px = eval(base + off, *px);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -134,12 +172,36 @@ impl ColorGrade {
 /// shortcut: the luminance uses Rec.709 weights even when the working space is wider (ACEScg), so
 /// saturation 0 is only approximately grey there.
 pub fn color_grade(beauty: &mut [[f32; 3]], grade: &ColorGrade) {
+    if grade.is_identity() {
+        return;
+    }
     let gain = grade.exposure.exp2();
-    for px in beauty {
+    let apply = |px: &mut [f32; 3]| {
         let c: [f32; 3] = std::array::from_fn(|i| px[i] * gain * grade.white_balance[i]);
         let l = super::lum(c);
         *px = std::array::from_fn(|i| (l + (c[i] - l) * grade.saturation).max(0.0));
+    };
+    let n = beauty.len();
+    if n < 4096 {
+        for px in beauty {
+            apply(px);
+        }
+        return;
     }
+    let workers = std::thread::available_parallelism()
+        .map(|c| c.get())
+        .unwrap_or(1)
+        .min(16);
+    let chunk = n.div_ceil(workers);
+    std::thread::scope(|s| {
+        for slice in beauty.chunks_mut(chunk) {
+            s.spawn(move || {
+                for px in slice {
+                    apply(px);
+                }
+            });
+        }
+    });
 }
 
 #[cfg(test)]
