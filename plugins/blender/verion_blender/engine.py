@@ -42,6 +42,10 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         self.session = None
         self.viewport = None
         self.draw_data = None
+        self._seq_sync = None
+        self._seq_engine = None
+        self._seq_frame = None
+        self._seq_size = None
 
     def __del__(self):
         try:
@@ -54,6 +58,13 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         if vp is not None:
             vp.close()
             self.viewport = None
+        eng = getattr(self, "_seq_engine", None)
+        if eng is not None:
+            eng.close()
+            self._seq_engine = None
+            self._seq_sync = None
+            self._seq_frame = None
+            self._seq_size = None
 
     def _warn(self, level, msg):
         self.report({level}, msg)
@@ -130,16 +141,75 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         except native.NativeError as e:
             self.report({"ERROR"}, str(e))
             return
-        self.update_stats("", "Verion: building the scene")
-        sync = Sync(nat, self._warn)
-        vscene = sync.build(depsgraph, width, height)
         transparent = scene.render.film_transparent
-        vscene.set_transparent_background(transparent)
-        self.update_stats("", "Verion: starting the GPU")
-        engine = nat.Engine(vscene)
+        fps = max(1.0, scene.render.fps / max(scene.render.fps_base, 1e-6))
+        frame_cur = int(scene.frame_current)
+        time_cur = frame_cur / fps
+        blur_active = settings.motion_blur and settings.shutter > 0.0
+        shutter_half = (0.5 * settings.shutter / fps) if blur_active else 0.0
+        layer = depsgraph.view_layer
+
+        if blur_active and settings.shutter_steps > 1:
+            result, sync = self._render_shutter_slices(
+                nat, depsgraph, scene, settings, layer, width, height, transparent, fps, frame_cur
+            )
+            if result is None:
+                return
+            self._write(result, layer, scene, width, height, sync, transparent)
+            self.update_progress(1.0)
+            return
+
+        reuse = (
+            not blur_active
+            and self._seq_engine is not None
+            and self._seq_sync is not None
+            and self._seq_size == (width, height)
+            and self._seq_frame is not None
+            and frame_cur == self._seq_frame + 1
+        )
+        if reuse:
+            sync = self._seq_sync
+            vscene = sync.scene
+            vscene.advance_frame(max(0, frame_cur), time_cur, -shutter_half, shutter_half)
+            vscene.set_transparent_background(transparent)
+            if not sync.update(depsgraph):
+                reuse = False
+            else:
+                sync.set_camera(depsgraph, scene.camera, width, height)
+                engine = self._seq_engine
+
+        if not reuse:
+            if self._seq_engine is not None:
+                self._seq_engine.close()
+                self._seq_engine = None
+                self._seq_sync = None
+            self.update_stats("", "Verion: building the scene")
+            sync = Sync(nat, self._warn)
+            if blur_active:
+                # 1-step camera motion blur: snapshot previous shutter-open camera, then advance.
+                sub_f = frame_cur - settings.shutter
+                f_int = int(np.floor(sub_f))
+                self.frame_set(f_int, subframe=float(sub_f - f_int))
+                vscene = sync.build(depsgraph, width, height)
+                vscene.set_frame_time(max(0, f_int), sub_f / fps, 0.0, 0.0)
+                self.frame_set(frame_cur, subframe=0.0)
+                vscene.advance_frame(max(0, frame_cur), time_cur, 0.0, settings.shutter / fps)
+                sync.update(depsgraph)
+                sync.set_camera(depsgraph, scene.camera, width, height)
+            else:
+                vscene = sync.build(depsgraph, width, height)
+                vscene.set_frame_time(max(0, frame_cur), time_cur, 0.0, 0.0)
+            vscene.set_transparent_background(transparent)
+            self.update_stats("", "Verion: starting the GPU")
+            engine = nat.Engine(vscene)
+            if not blur_active:
+                self._seq_sync = sync
+                self._seq_engine = engine
+                self._seq_size = (width, height)
+
+        self._seq_frame = frame_cur if not blur_active else None
         try:
             cfg = settings.native_settings(width, height, final=True)
-            layer = depsgraph.view_layer
             need = [p for p in PASSES if getattr(layer, p[4], False)]
             if need and cfg["mode"] != "stylized":
                 cfg["lighting_aovs"] = any(p[3] in {"direct_diffuse", "indirect_diffuse", "emission"} for p in need)
@@ -161,9 +231,91 @@ class VerionRenderEngine(bpy.types.RenderEngine):
             self.report({"ERROR"}, str(e))
             return
         finally:
-            engine.close()
+            if blur_active:
+                engine.close()
         self._write(result, layer, scene, width, height, sync, transparent)
         self.update_progress(1.0)
+
+    def _render_shutter_slices(self, nat, depsgraph, scene, settings, layer, width, height, transparent, fps, frame_cur):
+        """Physical rigid/deformed/light/camera motion blur via stratified sub-frame steps (ADR-0024)."""
+        if self._seq_engine is not None:
+            self._seq_engine.close()
+            self._seq_engine = None
+            self._seq_sync = None
+            self._seq_frame = None
+        total_spp = max(1, int(settings.samples))
+        steps = min(int(settings.shutter_steps), total_spp)
+        base_spp, rem_spp = divmod(total_spp, steps)
+        shutter = float(settings.shutter)
+        need = [p for p in PASSES if getattr(layer, p[4], False)]
+
+        combined_sum = None
+        weight_sum = 0.0
+        center_result = None
+        sync = None
+        engine = None
+        done_spp = 0
+        try:
+            for s in range(steps):
+                if self.test_break():
+                    return None, None
+                step_spp = base_spp + (1 if s < rem_spp else 0)
+                if step_spp == 0:
+                    continue
+                u = (s + 0.5) / steps
+                f_sub = frame_cur - 0.5 * shutter + u * shutter
+                f_int = int(np.floor(f_sub))
+                self.frame_set(f_int, subframe=float(f_sub - f_int))
+                if sync is None:
+                    self.update_stats("", "Verion: building the scene")
+                    sync = Sync(nat, self._warn)
+                    vscene = sync.build(depsgraph, width, height)
+                    vscene.set_transparent_background(transparent)
+                    engine = nat.Engine(vscene)
+                else:
+                    vscene = sync.scene
+                    vscene.reset_temporal_history()
+                    vscene.set_frame_time(max(0, f_int), f_sub / fps, 0.0, 0.0)
+                    if not sync.update(depsgraph):
+                        engine.close()
+                        sync = Sync(nat, self._warn)
+                        vscene = sync.build(depsgraph, width, height)
+                        vscene.set_transparent_background(transparent)
+                        engine = nat.Engine(vscene)
+                    else:
+                        sync.set_camera(depsgraph, scene.camera, width, height)
+                cfg = settings.native_settings(width, height, final=True)
+                cfg["spp"] = step_spp
+                if need and cfg["mode"] != "stylized":
+                    cfg["lighting_aovs"] = any(p[3] in {"direct_diffuse", "indirect_diffuse", "emission"} for p in need)
+                if transparent and sync.catcher_ids():
+                    cfg["lighting_aovs"] = True
+                job = engine.start(cfg)
+                while not job.wait(0.05):
+                    if self.test_break():
+                        job.cancel()
+                    cur = done_spp + job.samples()
+                    self.update_progress(min(cur / total_spp, 1.0))
+                    self.update_stats("", f"Verion: motion blur {s + 1}/{steps} ({cur}/{total_spp} spp)")
+                res = job.result()
+                done_spp += step_spp
+                c = np.asarray(res["combined"], dtype=np.float32)
+                combined_sum = c * step_spp if combined_sum is None else combined_sum + c * step_spp
+                weight_sum += step_spp
+                if s == steps // 2:
+                    center_result = res
+        except RuntimeError as e:
+            self.report({"ERROR"}, str(e))
+            return None, None
+        finally:
+            self.frame_set(frame_cur, subframe=0.0)
+            if engine is not None:
+                engine.close()
+        if center_result is None or combined_sum is None or weight_sum <= 0.0:
+            return None, None
+        center_result["combined"] = (combined_sum / weight_sum).astype(np.float32)
+        center_result["info"]["samples"] = done_spp
+        return center_result, sync
 
     @staticmethod
     def _region(scene, width, height):
@@ -256,6 +408,10 @@ def stamp_fields(settings, info):
         f["Verion NRC"] = "true"
     if settings.denoise:
         f["Verion Denoiser"] = "oidn"
+    if settings.temporal and settings.mode != "REFERENCE" and not (settings.motion_blur and settings.shutter > 0.0):
+        f["Verion Temporal"] = "true"
+    if settings.motion_blur and settings.shutter > 0.0:
+        f["Verion Shutter"] = f"{settings.shutter:.3f} ({settings.shutter_steps} steps)"
     return f
 
 

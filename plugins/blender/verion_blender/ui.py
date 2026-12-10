@@ -149,11 +149,28 @@ class VERION_PT_temporal(VerionPanel, bpy.types.Panel):
     def draw(self, context):
         s = context.scene.verion
         col = self.layout.column()
-        col.active = s.temporal and s.mode != "REFERENCE"
+        col.active = s.temporal and s.mode != "REFERENCE" and not (s.motion_blur and s.shutter > 0.0)
         col.prop(s, "temporal_alpha")
         col.prop(s, "temporal_depth_threshold")
         col.prop(s, "temporal_normal_threshold")
         col.prop(s, "temporal_clamp_gamma")
+
+
+class VERION_PT_motion_blur(VerionPanel, bpy.types.Panel):
+    bl_label = "Motion Blur"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(context.scene.verion, "motion_blur", text="")
+
+    def draw(self, context):
+        s = context.scene.verion
+        col = self.layout.column()
+        col.active = s.motion_blur
+        col.prop(s, "shutter")
+        col.prop(s, "shutter_steps")
+        if s.motion_blur and (s.restir or s.temporal or s.mode == "INTERACTIVE"):
+            col.label(text="ReSTIR & Temporal fall back under Motion Blur", icon="INFO")
 
 
 classes = (
@@ -166,6 +183,7 @@ classes = (
     VERION_PT_nrc,
     VERION_PT_denoise,
     VERION_PT_temporal,
+    VERION_PT_motion_blur,
 )
 
 

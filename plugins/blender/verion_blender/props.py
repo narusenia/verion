@@ -94,6 +94,22 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
     temporal_normal_threshold: FloatProperty(name="Normal Threshold", default=0.9, min=-1.0, max=1.0)
     temporal_clamp_gamma: FloatProperty(name="Clamp Gamma", default=1.5, min=0.0, soft_max=5.0)
 
+    motion_blur: BoolProperty(
+        name="Motion Blur",
+        description="Physical motion blur across the shutter interval (works in Reference mode; ReSTIR/Temporal fall back)",
+        default=False,
+    )
+    shutter: FloatProperty(
+        name="Shutter",
+        description="Shutter duration as a fraction of one frame interval",
+        default=0.5, min=0.0, max=1.0,
+    )
+    shutter_steps: IntProperty(
+        name="Shutter Steps",
+        description="Stratified sub-frame steps for rigid, deformed and light motion blur (1 = camera blur only)",
+        default=8, min=1, max=32,
+    )
+
     def native_settings(self, width, height, final):
         """The settings dict of `verion.Engine.start`."""
         mode = self.mode
@@ -111,15 +127,16 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             "indirect_clamp": 0.0 if mode == "REFERENCE" else self.indirect_clamp,
             "clean_spp": self.clean_samples,
         }
+        blur_active = final and self.motion_blur and self.shutter > 0.0
         if final and self.adaptive:
             d["adaptive"] = {"threshold": self.adaptive_threshold, "min_spp": self.adaptive_min_samples}
-        if self.nrc and mode != "REFERENCE":
+        if self.nrc and mode != "REFERENCE" and not blur_active:
             d["nrc"] = {
                 "batch": self.nrc_batch,
                 "warmup_steps": self.nrc_warmup,
                 "trust": self.nrc_trust,
             }
-        elif self.restir and mode != "REFERENCE":
+        elif self.restir and mode != "REFERENCE" and not blur_active:
             d["restir"] = {
                 "gi": self.restir_gi,
                 "candidates": self.restir_candidates,
@@ -127,9 +144,12 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
                 "spatial_radius": self.restir_spatial_radius,
                 "spatial_samples": self.restir_spatial_samples,
             }
+        if blur_active and mode == "INTERACTIVE":
+            # M5/M8 acceptance rule: Motion Blur falls back from ReSTIR.
+            d["mode"] = "reference"
         if self.denoise if final else self.viewport_denoise:
             d["denoise"] = {"device": self.denoise_device.lower(), "stage": self.denoise_stage.lower()}
-        if self.temporal and mode != "REFERENCE":
+        if self.temporal and mode != "REFERENCE" and not blur_active:
             d["temporal"] = {
                 "alpha": self.temporal_alpha,
                 "depth_threshold": self.temporal_depth_threshold,

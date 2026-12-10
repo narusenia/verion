@@ -61,7 +61,7 @@ def settings_key(settings):
         getattr(settings, k) for k in (
             "mode", "viewport_samples", "viewport_restir", "integrator", "multiscatter", "restir",
             "restir_gi", "restir_candidates", "restir_history", "nrc", "clean_samples", "viewport_scale",
-            "viewport_denoise", "denoise_device", "denoise_stage",
+            "viewport_denoise", "denoise_device", "denoise_stage", "temporal", "temporal_alpha",
         )
     )
 
@@ -81,6 +81,7 @@ class Viewport:
         self.image = None       # latest (version, samples, rgba array)
         self.stats = {}
         self.failed = False
+        self.last_frame = None
 
     # -- lifecycle --------------------------------------------------------------------------------
 
@@ -100,6 +101,11 @@ class Viewport:
         self.sync = Sync(self.native, self.report)
         w, h = self._render_size(settings, view)
         scene = self.sync.build(depsgraph, w, h, with_camera=False)
+        bscene = depsgraph.scene
+        fps = max(1.0, bscene.render.fps / max(bscene.render.fps_base, 1e-6))
+        f = int(bscene.frame_current)
+        scene.set_frame_time(max(0, f), f / fps, 0.0, 0.0)
+        self.last_frame = f
         self._apply_view(view)
         self.engine = self.native.Engine(scene)
         self._start(settings, w, h)
@@ -125,6 +131,16 @@ class Viewport:
         if self.engine is None or self.key != settings_key(settings) or self.size != (w, h):
             self._build(depsgraph, view, settings)
             return True
+        bscene = depsgraph.scene
+        fps = max(1.0, bscene.render.fps / max(bscene.render.fps_base, 1e-6))
+        f = int(bscene.frame_current)
+        if self.last_frame is not None and f != self.last_frame:
+            if f == self.last_frame + 1:
+                self.sync.scene.advance_frame(max(0, f), f / fps, 0.0, 0.0)
+            else:
+                self.sync.scene.reset_temporal_history()
+                self.sync.scene.set_frame_time(max(0, f), f / fps, 0.0, 0.0)
+            self.last_frame = f
         if not self.sync.update(depsgraph):
             self._build(depsgraph, view, settings)  # the structure changed: rebuild (no removal in the IR)
             return True
