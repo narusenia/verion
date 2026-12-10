@@ -6,14 +6,14 @@ use std::{
 };
 
 use verion_scene::{
-    BaseBsdf, Camera, IesProfile, Image, ImageId, Instance, Light, LightExtra, Material, Mesh,
-    Scene as CoreScene, StylizationWorld, Transform,
+    BaseBsdf, Camera, FrameTime, IesProfile, Image, ImageId, Instance, Light, LightExtra, Material,
+    Mesh, Scene as CoreScene, StylizationWorld, Transform,
 };
 
 use crate::types::{
-    ApiError, VerionCameraDesc, VerionColorSpace, VerionLightDesc, VerionLightKind,
-    VerionMaterialDesc, VerionSceneStats, VerionStatus, cstr_to_str, opt_cstr_to_str, run_ffi,
-    slice_from_raw,
+    ApiError, VerionCameraDesc, VerionColorSpace, VerionFrameTime, VerionLightDesc,
+    VerionLightKind, VerionMaterialDesc, VerionSceneStats, VerionStatus, cstr_to_str,
+    opt_cstr_to_str, run_ffi, slice_from_raw,
 };
 
 /// Opaque thread-safe scene handle shared with `VerionEngine`.
@@ -938,6 +938,76 @@ pub unsafe extern "C" fn verion_scene_frame_camera(scene: *mut VerionScene) -> V
         // SAFETY: `scene` is checked.
         let s_ref = unsafe { scene_ref(scene) }?;
         s_ref.lock().frame_camera();
+        Ok(())
+    })
+}
+
+fn validate_frame_time(ft: &VerionFrameTime) -> Result<FrameTime, ApiError> {
+    if !ft.time.is_finite()
+        || !ft.shutter_open.is_finite()
+        || !ft.shutter_close.is_finite()
+        || ft.shutter_close < ft.shutter_open
+    {
+        return Err(ApiError::invalid("invalid frame time or shutter window"));
+    }
+    Ok(FrameTime::at(ft.frame, ft.time).with_shutter(ft.shutter_open, ft.shutter_close))
+}
+
+/// Sets the current frame time without capturing a previous-frame snapshot.
+///
+/// # Safety
+/// `scene` and `frame_time` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_set_frame_time(
+    scene: *mut VerionScene,
+    frame_time: *const VerionFrameTime,
+) -> VerionStatus {
+    run_ffi(|| {
+        if frame_time.is_null() {
+            return Err(ApiError::null("frame_time"));
+        }
+        // SAFETY: `scene` and `frame_time` are validated.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        let ft = validate_frame_time(unsafe { &*frame_time })?;
+        s_ref.lock().set_frame_time(ft);
+        Ok(())
+    })
+}
+
+/// Snapshots the current camera and instance transforms as the previous frame, then advances
+/// `frame_time` to `next`.
+///
+/// # Safety
+/// `scene` and `next` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_advance_frame(
+    scene: *mut VerionScene,
+    next: *const VerionFrameTime,
+) -> VerionStatus {
+    run_ffi(|| {
+        if next.is_null() {
+            return Err(ApiError::null("next"));
+        }
+        // SAFETY: `scene` and `next` are validated.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        let ft = validate_frame_time(unsafe { &*next })?;
+        s_ref.lock().advance_frame(ft);
+        Ok(())
+    })
+}
+
+/// Drops the stored previous-frame snapshot on `scene`.
+///
+/// # Safety
+/// `scene` must be a valid `VerionScene` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_reset_temporal_history(
+    scene: *mut VerionScene,
+) -> VerionStatus {
+    run_ffi(|| {
+        // SAFETY: `scene` is checked.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        s_ref.lock().reset_temporal_history();
         Ok(())
     })
 }

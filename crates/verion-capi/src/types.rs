@@ -194,6 +194,15 @@ pub struct VerionCameraDesc {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+pub struct VerionFrameTime {
+    pub frame: u32,
+    pub time: f32,
+    pub shutter_open: f32,
+    pub shutter_close: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct VerionSceneStats {
     pub meshes: usize,
     pub images: usize,

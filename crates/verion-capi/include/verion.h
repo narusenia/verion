@@ -194,6 +194,13 @@ typedef struct VerionCameraDesc {
     float shift[2];
 } VerionCameraDesc;
 
+typedef struct VerionFrameTime {
+    uint32_t frame;
+    float time;
+    float shutter_open;
+    float shutter_close;
+} VerionFrameTime;
+
 typedef struct VerionSceneStats {
     size_t meshes;
     size_t images;
@@ -726,6 +733,33 @@ enum VerionStatus verion_scene_set_camera(struct VerionScene *scene,
  * `scene` must be a valid `VerionScene` pointer.
  */
 enum VerionStatus verion_scene_frame_camera(struct VerionScene *scene);
+
+/**
+ * Sets the current frame time without capturing a previous-frame snapshot.
+ *
+ * # Safety
+ * `scene` and `frame_time` must be valid non-null pointers.
+ */
+enum VerionStatus verion_scene_set_frame_time(struct VerionScene *scene,
+                                              const struct VerionFrameTime *frame_time);
+
+/**
+ * Snapshots the current camera and instance transforms as the previous frame, then advances
+ * `frame_time` to `next`.
+ *
+ * # Safety
+ * `scene` and `next` must be valid non-null pointers.
+ */
+enum VerionStatus verion_scene_advance_frame(struct VerionScene *scene,
+                                             const struct VerionFrameTime *next);
+
+/**
+ * Drops the stored previous-frame snapshot on `scene`.
+ *
+ * # Safety
+ * `scene` must be a valid `VerionScene` pointer.
+ */
+enum VerionStatus verion_scene_reset_temporal_history(struct VerionScene *scene);
 
 /**
  * Queries counts of meshes, images, materials, instances, lights and triangles in `scene`.

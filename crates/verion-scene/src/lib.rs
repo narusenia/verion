@@ -19,7 +19,8 @@ pub use material::{
 };
 pub use mesh::{Mesh, MeshError};
 pub use scene::{
-    Camera, Changes, IDENTITY, ImageId, Instance, InstanceId, Light, LightExtra, LightId,
-    MaterialId, MeshId, Revisions, Scene, SceneError, StylizationWorld, Transform,
+    Camera, Changes, FrameTime, IDENTITY, ImageId, Instance, InstanceId, Light, LightExtra,
+    LightId, MaterialId, MeshId, PrevFrame, Revisions, Scene, SceneError, StylizationWorld,
+    Transform,
 };
 pub use shading::{LIGHT_SLOTS, LightComponents, ShadingContext};

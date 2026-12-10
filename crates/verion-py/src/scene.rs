@@ -585,6 +585,57 @@ impl Scene {
         self.lock().frame_camera();
     }
 
+    /// Sets the current frame index, time (seconds), and shutter window without capturing a
+    /// previous-frame snapshot.
+    #[pyo3(signature = (frame, time, shutter_open = 0.0, shutter_close = 0.0))]
+    fn set_frame_time(
+        &self,
+        frame: u32,
+        time: f32,
+        shutter_open: f32,
+        shutter_close: f32,
+    ) -> PyResult<()> {
+        if !time.is_finite()
+            || !shutter_open.is_finite()
+            || !shutter_close.is_finite()
+            || shutter_close < shutter_open
+        {
+            return Err(value_err("invalid frame time or shutter window"));
+        }
+        self.lock().set_frame_time(
+            verion_scene::FrameTime::at(frame, time).with_shutter(shutter_open, shutter_close),
+        );
+        Ok(())
+    }
+
+    /// Snapshots the current camera and instance transforms as the previous frame, then advances
+    /// `frame_time` to the next frame.
+    #[pyo3(signature = (frame, time, shutter_open = 0.0, shutter_close = 0.0))]
+    fn advance_frame(
+        &self,
+        frame: u32,
+        time: f32,
+        shutter_open: f32,
+        shutter_close: f32,
+    ) -> PyResult<()> {
+        if !time.is_finite()
+            || !shutter_open.is_finite()
+            || !shutter_close.is_finite()
+            || shutter_close < shutter_open
+        {
+            return Err(value_err("invalid frame time or shutter window"));
+        }
+        self.lock().advance_frame(
+            verion_scene::FrameTime::at(frame, time).with_shutter(shutter_open, shutter_close),
+        );
+        Ok(())
+    }
+
+    /// Drops the stored previous-frame snapshot (e.g., on a cut or seek).
+    fn reset_temporal_history(&self) {
+        self.lock().reset_temporal_history();
+    }
+
     /// Counts of what the scene holds, for logs and tests.
     fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = self.lock();

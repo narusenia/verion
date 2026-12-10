@@ -93,6 +93,46 @@ impl Default for Camera {
     }
 }
 
+/// Frame index, scene time in seconds, and shutter open/close offsets relative to `time`.
+/// When `shutter_open == shutter_close` (the default), the frame is an instantaneous snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameTime {
+    pub frame: u32,
+    pub time: f32,
+    pub shutter_open: f32,
+    pub shutter_close: f32,
+}
+
+impl FrameTime {
+    pub fn at(frame: u32, time: f32) -> Self {
+        Self {
+            frame,
+            time,
+            shutter_open: 0.0,
+            shutter_close: 0.0,
+        }
+    }
+
+    pub fn with_shutter(mut self, open: f32, close: f32) -> Self {
+        self.shutter_open = open;
+        self.shutter_close = close;
+        self
+    }
+
+    pub fn has_shutter(&self) -> bool {
+        self.shutter_close > self.shutter_open
+    }
+}
+
+/// Previous frame's motion state, captured by [`Scene::advance_frame`] for Motion Vector AOVs and
+/// temporal reprojection (M8).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrevFrame {
+    pub frame_time: FrameTime,
+    pub camera: Camera,
+    pub instance_transforms: Vec<Transform>,
+}
+
 /// Monotonic change counters. Consumers compare against a stored copy to decide what to rebuild.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Revisions {
@@ -116,6 +156,8 @@ pub struct Changes {
     pub deformed: Vec<MeshId>,
     /// Instances whose transform or material changed, sorted.
     pub instances: Vec<InstanceId>,
+    /// True when any instance was re-assigned to a different material.
+    pub instance_materials: bool,
     /// Materials whose physical parameters changed (stylization layers are not GPU data), sorted.
     pub materials: Vec<MaterialId>,
     pub lights: bool,
@@ -125,6 +167,12 @@ pub struct Changes {
 impl Changes {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// True when the change can be carried across frames by motion reprojection rather than
+    /// discarding temporal history (camera, rigid instance motion, or vertex deformation only).
+    pub fn temporal_reprojectable(&self) -> bool {
+        !self.geometry && !self.instance_materials && self.materials.is_empty() && !self.lights
     }
 }
 
@@ -207,6 +255,8 @@ pub struct Scene {
     stylization_world: StylizationWorld,
     transparent_background: bool,
     working_space: ColorSpace,
+    frame_time: FrameTime,
+    prev_frame: Option<PrevFrame>,
     revisions: Revisions,
     changes: Changes,
 }
@@ -273,6 +323,38 @@ impl Scene {
     /// The space every color value in this scene is expressed in.
     pub fn working_space(&self) -> ColorSpace {
         self.working_space
+    }
+
+    /// Current frame index, time (seconds), and shutter window.
+    pub fn frame_time(&self) -> FrameTime {
+        self.frame_time
+    }
+
+    /// Sets the current frame time without recording a previous-frame snapshot.
+    pub fn set_frame_time(&mut self, time: FrameTime) {
+        self.frame_time = time;
+    }
+
+    /// Motion snapshot captured at the previous [`Scene::advance_frame`], or `None` on frame 0 /
+    /// after [`Scene::reset_temporal_history`].
+    pub fn prev_frame(&self) -> Option<&PrevFrame> {
+        self.prev_frame.as_ref()
+    }
+
+    /// Snapshots the current camera and instance transforms as the previous frame, then moves
+    /// `frame_time` to `next`. Call before applying the next frame's edits.
+    pub fn advance_frame(&mut self, next: FrameTime) {
+        self.prev_frame = Some(PrevFrame {
+            frame_time: self.frame_time,
+            camera: self.camera,
+            instance_transforms: self.instances.iter().map(|i| i.transform).collect(),
+        });
+        self.frame_time = next;
+    }
+
+    /// Drops the stored previous-frame snapshot (e.g., on a cut or non-contiguous seek).
+    pub fn reset_temporal_history(&mut self) {
+        self.prev_frame = None;
     }
 
     /// Declares the working space. It does not convert colors already added: set it before adding
@@ -351,6 +433,9 @@ impl Scene {
         if old.mesh != instance.mesh {
             self.changes.geometry = true;
         } else if old != instance {
+            if old.material != instance.material {
+                self.changes.instance_materials = true;
+            }
             mark(&mut self.changes.instances, id);
         }
         self.instances[id.index()] = instance;
@@ -637,5 +722,48 @@ mod tests {
         );
         assert_eq!(s.revisions(), before);
         assert!(s.instances().is_empty());
+    }
+
+    #[test]
+    fn frame_time_and_temporal_reprojection_rules() {
+        let mut s = Scene::new();
+        let mesh = s.add_mesh(tri());
+        let mat0 = s.add_material(Material::default());
+        let mat1 = s.add_material(Material::default());
+        let inst = Instance {
+            mesh,
+            material: mat0,
+            transform: IDENTITY,
+        };
+        let id = s.add_instance(inst).unwrap();
+        let _ = s.take_changes();
+        assert!(s.prev_frame().is_none());
+
+        s.set_frame_time(FrameTime::at(0, 0.0).with_shutter(-0.01, 0.01));
+        assert!(s.frame_time().has_shutter());
+        s.advance_frame(FrameTime::at(1, 1.0 / 24.0));
+        let prev = s.prev_frame().unwrap();
+        assert_eq!(prev.frame_time.frame, 0);
+        assert_eq!(prev.instance_transforms, vec![IDENTITY]);
+        assert_eq!(s.frame_time().frame, 1);
+
+        // Camera and rigid instance motion are temporally reprojectable.
+        let mut moved = inst;
+        moved.transform[0][3] = 2.0;
+        s.set_instance(id, moved).unwrap();
+        s.set_camera(Camera::default());
+        assert!(s.take_changes().temporal_reprojectable());
+
+        // Re-assigning an instance's material invalidates temporal history.
+        moved.material = mat1;
+        s.set_instance(id, moved).unwrap();
+        assert!(!s.take_changes().temporal_reprojectable());
+
+        // Light edits also invalidate temporal history.
+        s.add_light(Light::Environment { color: [1.0; 3] });
+        assert!(!s.take_changes().temporal_reprojectable());
+
+        s.reset_temporal_history();
+        assert!(s.prev_frame().is_none());
     }
 }
