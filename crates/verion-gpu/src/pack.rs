@@ -207,6 +207,8 @@ pub struct Packed {
     pub indices: Vec<u32>,
     pub uvs: Vec<f32>,
     pub vnormals: Vec<f32>,
+    /// Per-vertex Face SDF scalar (`-1.0` when the mesh has no `face_sdf` attribute).
+    pub vface_sdf: Vec<f32>,
     /// `INSTANCE_WORDS` per instance.
     pub instances: Vec<u32>,
     pub materials: Vec<f32>,
@@ -387,6 +389,7 @@ pub struct Geometry {
     pub indices: Vec<u32>,
     pub uvs: Vec<f32>,
     pub vnormals: Vec<f32>,
+    pub vface_sdf: Vec<f32>,
     pub meshes: Vec<MeshRange>,
 }
 
@@ -396,6 +399,7 @@ pub fn pack_geometry(scene: &Scene) -> Geometry {
         indices: Vec::new(),
         uvs: Vec::new(),
         vnormals: Vec::new(),
+        vface_sdf: Vec::new(),
         meshes: Vec::new(),
     };
     for mesh in scene.meshes() {
@@ -417,6 +421,12 @@ pub fn pack_geometry(scene: &Scene) -> Geometry {
             None => g
                 .vnormals
                 .extend(std::iter::repeat_n(0.0, mesh.positions().len() * 3)),
+        }
+        match mesh.face_sdf() {
+            Some(s) => g.vface_sdf.extend_from_slice(s),
+            None => g
+                .vface_sdf
+                .extend(std::iter::repeat_n(-1.0, mesh.positions().len())),
         }
         g.indices.extend_from_slice(mesh.indices());
     }
@@ -887,6 +897,7 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
         indices: g.indices,
         uvs: g.uvs,
         vnormals: g.vnormals,
+        vface_sdf: g.vface_sdf,
         instances,
         materials: m.materials,
         lights: light_table.lights,

@@ -278,6 +278,18 @@ impl Importer<'_> {
         };
         let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(Iterator::collect);
         let uvs: Option<Vec<[f32; 2]>> = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
+        let face_sdf: Option<Vec<f32>> = prim
+            .get(&gltf::Semantic::Extras("_VERION_FACE_SDF".into()))
+            .and_then(|acc| {
+                if acc.data_type() == gltf::accessor::DataType::F32
+                    && acc.dimensions() == gltf::accessor::Dimensions::Scalar
+                {
+                    gltf::accessor::Iter::<f32>::new(acc, |b| Some(&self.buffers[b.index()]))
+                        .map(Iterator::collect)
+                } else {
+                    None
+                }
+            });
         let indices: Vec<u32> = match reader.read_indices() {
             Some(i) => i.into_u32().collect(),
             None => (0..positions.len() as u32).collect(),
@@ -296,13 +308,18 @@ impl Importer<'_> {
         } else {
             Vec::new()
         };
-        let ir = Mesh::new(
+        let mut ir = Mesh::new(
             positions.clone(),
             normals.clone(),
             uvs.clone(),
             indices.clone(),
         )
         .map_err(|source| Error::Mesh { node, source })?;
+        if let Some(sdf) = face_sdf.clone() {
+            ir = ir
+                .with_face_sdf(sdf)
+                .map_err(|source| Error::Mesh { node, source })?;
+        }
         let mesh_id = self.scene.add_mesh(ir);
         let material_id = self.material(&prim.material())?;
         if has_morphs {
@@ -312,6 +329,7 @@ impl Importer<'_> {
                 base_positions: positions,
                 base_normals: normals,
                 uvs,
+                face_sdf,
                 indices,
                 targets,
             });
@@ -476,19 +494,17 @@ impl Importer<'_> {
         let mut stylization = Vec::new();
         if let Some(value) = m.extension_value(stylization_ext::NAME) {
             let space = self.space;
-            let mut resolve = |index: usize| {
+            let mut resolve = |index: usize, srgb: bool| {
                 let source = *self
                     .texture_sources
                     .get(index)
                     .ok_or(format!("texture {index} does not exist"))?;
-                Ok(self.texture(&name, "matcap", 0, source, true))
+                Ok(self.texture(&name, "stylization", 0, source, srgb))
             };
-            let (layers, warnings) =
-                stylization_ext::parse(value, space, &mut resolve).map_err(|why| {
-                    Error::Stylization {
-                        material: name.clone(),
-                        why,
-                    }
+            let (layers, warnings) = stylization_ext::parse_with(value, space, &mut resolve)
+                .map_err(|why| Error::Stylization {
+                    material: name.clone(),
+                    why,
                 })?;
             stylization = layers;
             self.warnings.extend(

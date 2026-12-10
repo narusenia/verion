@@ -82,6 +82,7 @@ pub struct Renderer {
     env_conditional: Buffer,
     uvs: Buffer,
     vnormals: Buffer,
+    vface_sdf: Buffer,
     textures: TextureSet,
     tex_info: Buffer,
     /// Bound in place of the lighting and statistics buffers an accumulation does not have.
@@ -131,6 +132,7 @@ impl Renderer {
         let env_conditional = up.buffer(&packed.env.conditional, STORAGE, "env conditional")?;
         let uvs = up.buffer(&packed.uvs, STORAGE, "uvs")?;
         let vnormals = up.buffer(&packed.vnormals, STORAGE, "vertex normals")?;
+        let vface_sdf = up.buffer(&packed.vface_sdf, STORAGE, "vertex face sdf")?;
         let tex_info = up.buffer(&packed.tex_info, STORAGE, "texture info")?;
         up.flush()?;
         let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images)?;
@@ -158,6 +160,7 @@ impl Renderer {
             env_conditional,
             uvs,
             vnormals,
+            vface_sdf,
             textures,
             tex_info,
             dummy: ctx.zeroed(16, STORAGE, "dummy")?,
@@ -516,7 +519,9 @@ impl RayTracingBackend for Renderer {
             self.prev_positions = (!plan.full).then_some(old_positions);
             self.uvs = up.buffer(&g.uvs, STORAGE, "uvs")?;
             self.vnormals = up.buffer(&g.vnormals, STORAGE, "vertex normals")?;
-            report.bytes_uploaded += size(g.positions.len() + g.uvs.len() + g.vnormals.len());
+            self.vface_sdf = up.buffer(&g.vface_sdf, STORAGE, "vertex face sdf")?;
+            report.bytes_uploaded +=
+                size(g.positions.len() + g.uvs.len() + g.vnormals.len() + g.vface_sdf.len());
             if plan.full {
                 self.indices = up.buffer(&g.indices, geometry, "indices")?;
                 report.bytes_uploaded += size(g.indices.len());
@@ -1033,6 +1038,9 @@ impl RayTracingBackend for Renderer {
             material_id: self.ctx.read_u32(&material_ids, pixels)?,
             coverage: self.ctx.read_f32(&coverage, pixels)?,
             motion: vec![[0.0; 2]; pixels],
+            uv: vec![[0.0; 2]; pixels],
+            face_sdf: vec![-1.0; pixels],
+            tangent: vec![[0.0; 3]; pixels],
         })
     }
 
@@ -1050,6 +1058,8 @@ impl RayTracingBackend for Renderer {
         let material_ids = self.ctx.zeroed(pixels as u64 * 4, RESULT, "material ids")?;
         let coverage = self.ctx.zeroed(pixels as u64 * 4, RESULT, "coverage")?;
         let motion_out = self.ctx.zeroed(pixels as u64 * 8, RESULT, "motion")?;
+        let uv_sdf_out = self.ctx.zeroed(pixels as u64 * 12, RESULT, "uv and sdf")?;
+        let tangent_out = self.ctx.zeroed(pixels as u64 * 12, RESULT, "tangents")?;
         let prev_pos = self.prev_positions.as_ref().unwrap_or(&self.positions);
         self.run_once(
             &self.gbuffer,
@@ -1070,6 +1080,9 @@ impl RayTracingBackend for Renderer {
                 (13, Res::Buffer(prev_pos)),
                 (14, Res::Buffer(&self.prev_instances)),
                 (15, Res::Buffer(&motion_out)),
+                (16, Res::Buffer(&self.vface_sdf)),
+                (17, Res::Buffer(&uv_sdf_out)),
+                (18, Res::Buffer(&tangent_out)),
             ],
             (width, height),
         )?;
@@ -1077,6 +1090,9 @@ impl RayTracingBackend for Renderer {
         let ad = self.ctx.read_f32(&albedo_depth, pixels * 4)?;
         let ad = ad.as_chunks::<4>().0;
         let mot = self.ctx.read_f32(&motion_out, pixels * 2)?;
+        let uvsdf = self.ctx.read_f32(&uv_sdf_out, pixels * 3)?;
+        let uvsdf = uvsdf.as_chunks::<3>().0;
+        let tans = self.ctx.read_f32(&tangent_out, pixels * 3)?;
         Ok((
             ns.as_chunks::<3>().0.to_vec(),
             Aovs {
@@ -1086,6 +1102,9 @@ impl RayTracingBackend for Renderer {
                 material_id: self.ctx.read_u32(&material_ids, pixels)?,
                 coverage: self.ctx.read_f32(&coverage, pixels)?,
                 motion: mot.as_chunks::<2>().0.to_vec(),
+                uv: uvsdf.iter().map(|p| [p[0], p[1]]).collect(),
+                face_sdf: uvsdf.iter().map(|p| p[2]).collect(),
+                tangent: tans.as_chunks::<3>().0.to_vec(),
             },
         ))
     }

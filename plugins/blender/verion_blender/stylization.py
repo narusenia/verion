@@ -108,6 +108,45 @@ class VerionStyle(bpy.types.PropertyGroup):
     matcap_strength: _unit("Strength", 1.0)
     matcap_albedo: _unit("Albedo")
 
+    use_face_shadow: BoolProperty(name="Face Shadow (SDF)", default=False)
+    face_sdf_texture: PointerProperty(
+        name="SDF Image",
+        description="2D linear grayscale Face SDF texture (leave empty to use mesh attribute 'verion_face_sdf')",
+        type=bpy.types.Image,
+    )
+    face_forward: FloatVectorProperty(
+        name="Forward",
+        description="Head forward axis in object space (Blender front is -Y)",
+        subtype="XYZ",
+        size=3,
+        default=(0.0, -1.0, 0.0),
+    )
+    face_right: FloatVectorProperty(
+        name="Right",
+        description="Head right axis in object space",
+        subtype="XYZ",
+        size=3,
+        default=(1.0, 0.0, 0.0),
+    )
+    face_shadow_color: _color("Shadow Color", (0.5, 0.45, 0.5))
+    face_feather: _unit("Feather", 0.05)
+    face_offset: FloatProperty(name="Offset", default=0.0, min=-1.0, max=1.0)
+    face_strength: _unit("Strength", 1.0)
+    face_flip: BoolProperty(name="Flip Left/Right", default=False)
+
+    use_hair_highlight: BoolProperty(name="Hair Highlight", default=False)
+    hair_color: _color("Color")
+    hair_strength: FloatProperty(name="Strength", default=1.0, min=0.0, soft_max=4.0)
+    hair_size: _unit("Size", 0.05)
+    hair_feather: _unit("Feather", 0.02)
+    hair_shift: FloatProperty(name="Shift", default=0.0, min=-1.0, max=1.0)
+    hair_shift_texture: PointerProperty(name="Shift Map", description="Optional linear grayscale strand shift map", type=bpy.types.Image)
+    hair_shift_scale: FloatProperty(name="Shift Scale", default=0.2, min=0.0, max=2.0)
+    hair_angle: FloatProperty(name="Angle", description="Degrees from UV +V strand direction", default=0.0, min=-180.0, max=180.0)
+    hair_secondary_color: _color("Secondary Color", (0.8, 0.7, 0.6))
+    hair_secondary_strength: FloatProperty(name="Secondary Strength", default=0.0, min=0.0, soft_max=4.0)
+    hair_secondary_shift: FloatProperty(name="Secondary Shift", default=0.15, min=-1.0, max=1.0)
+
     def to_json(self, image_index, warn):
         """(JSON text, IR image indices)."""
         imgs = []
@@ -157,6 +196,39 @@ class VerionStyle(bpy.types.PropertyGroup):
             t = texture(self.matcap_texture, "MatCap")
             if t is not None:
                 d["matcap"] = {"texture": t, "strength": self.matcap_strength, "albedo": self.matcap_albedo}
+        if self.use_face_shadow:
+            fs = {
+                "forward": list(self.face_forward),
+                "right": list(self.face_right),
+                "shadowColor": list(self.face_shadow_color),
+                "feather": self.face_feather,
+                "offset": self.face_offset,
+                "strength": self.face_strength,
+                "flip": self.face_flip,
+            }
+            if self.face_sdf_texture is not None:
+                t = texture(self.face_sdf_texture, "Face Shadow")
+                if t is not None:
+                    fs["sdfTexture"] = t
+            d["faceShadow"] = fs
+        if self.use_hair_highlight:
+            hh = {
+                "color": list(self.hair_color),
+                "strength": self.hair_strength,
+                "size": self.hair_size,
+                "feather": self.hair_feather,
+                "shift": self.hair_shift,
+                "shiftScale": self.hair_shift_scale,
+                "angle": self.hair_angle,
+                "secondaryColor": list(self.hair_secondary_color),
+                "secondaryStrength": self.hair_secondary_strength,
+                "secondaryShift": self.hair_secondary_shift,
+            }
+            if self.hair_shift_texture is not None:
+                t = texture(self.hair_shift_texture, "Hair Highlight")
+                if t is not None:
+                    hh["shiftTexture"] = t
+            d["hairHighlight"] = hh
         return d
 
 
@@ -325,6 +397,22 @@ def _matcap(col, st, node=None):
     col.prop(st, "matcap_albedo")
 
 
+def _face_shadow(col, st, node=None):
+    col.template_ID(st, "face_sdf_texture", open="image.open")
+    for p in ("face_shadow_color", "face_strength", "face_feather", "face_offset", "face_flip", "face_forward", "face_right"):
+        col.prop(st, p)
+
+
+def _hair_highlight(col, st, node=None):
+    for p in ("hair_color", "hair_strength", "hair_size", "hair_feather", "hair_shift", "hair_angle"):
+        col.prop(st, p)
+    col.template_ID(st, "hair_shift_texture", open="image.open")
+    if st.hair_shift_texture is not None:
+        col.prop(st, "hair_shift_scale")
+    for p in ("hair_secondary_color", "hair_secondary_strength", "hair_secondary_shift"):
+        col.prop(st, p)
+
+
 # key, label, enable flag on VerionStyle, plain properties, ramp, extra drawing: the panel sections and the
 # Verion nodes (nodes.py) both come from this table.
 LAYERS = (
@@ -335,6 +423,8 @@ LAYERS = (
     ("spec", "Stylized Specular", "use_specular_shape", (), None, _spec),
     ("outline", "Outline Style", "use_outline_style", ("outline_color", "outline_width", "outline_depth", "outline_crease"), None, None),
     ("matcap", "MatCap", "use_matcap", (), None, _matcap),
+    ("face_shadow", "Face Shadow", "use_face_shadow", (), None, _face_shadow),
+    ("hair_highlight", "Hair Highlight", "use_hair_highlight", (), None, _hair_highlight),
 )
 LAYER = {k: (label, flag, props, ramp, extra) for k, label, flag, props, ramp, extra in LAYERS}
 

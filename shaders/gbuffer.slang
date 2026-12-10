@@ -20,6 +20,9 @@ RWStructuredBuffer<float> coverage;    // fraction of 16 stratified rays through
 StructuredBuffer<float> prevPositions; // xyz per vertex of the previous frame (aliases positions when undeformed)
 StructuredBuffer<float> prevInstances; // 12 floats per instance (previous row-major 3x4 object-to-world)
 RWStructuredBuffer<float> motionOut;   // xy motion vector (prev_px - cur_px) in pixels
+StructuredBuffer<float> vfaceSdf;      // per-vertex Face SDF scalar (-1 when absent)
+RWStructuredBuffer<float> uvSdfOut;    // (u, v, face_sdf) per pixel (0, 0, -1 on miss)
+RWStructuredBuffer<float> tangentOut;  // world-space unit strand tangent (UV +V) per pixel (0 on miss)
 
 float3 vertex(uint v) { return float3(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]); }
 
@@ -158,6 +161,9 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
     uint matId = 0;
     bool hasPrev = camera[18] != 0.0;
     float2 motion = float2(0.0, 0.0);
+    float2 uv = float2(0.0, 0.0);
+    float faceSdf = -1.0;
+    float3 tangent = float3(0.0);
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         uint instance = q.CommittedInstanceIndex();
@@ -206,15 +212,40 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
 
         uint mi = instances[inst + 2] * 24;
         albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
+        float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
+        float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
+        float2 uv2 = float2(uvs[2 * i2], uvs[2 * i2 + 1]);
+        uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
         uint texBase = uint(materials[mi + 10]);
         if (texBase > 0)
         {
-            float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
-            float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
-            float2 uv2 = float2(uvs[2 * i2], uvs[2 * i2 + 1]);
-            float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
             albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).rgb;
         }
+
+        float s0 = vfaceSdf[i0];
+        float s1 = vfaceSdf[i1];
+        float s2 = vfaceSdf[i2];
+        if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0)
+        {
+            faceSdf = (1.0 - b1 - b2) * s0 + b1 * s1 + b2 * s2;
+        }
+
+        // Derive world-space hair strand tangent along UV +V (dP/dv), orthogonalized against shading normal.
+        float2 duv1 = uv1 - uv0;
+        float2 duv2 = uv2 - uv0;
+        float det = duv1.x * duv2.y - duv1.y * duv2.x;
+        float3 tCand = float3(0.0);
+        if (abs(det) > 1.0e-12)
+        {
+            tCand = (duv1.x * e2 - duv2.x * e1) / det;
+        }
+        tCand = tCand - n * dot(tCand, n);
+        if (dot(tCand, tCand) <= 1.0e-12)
+        {
+            float3 fb = abs(n.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+            tCand = fb - n * dot(fb, n);
+        }
+        tangent = normalize(tCand);
     }
     else if (hasPrev)
     {
@@ -268,4 +299,10 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
     materialIds[pixel] = matId;
     motionOut[2 * pixel] = motion.x;
     motionOut[2 * pixel + 1] = motion.y;
+    uvSdfOut[3 * pixel] = uv.x;
+    uvSdfOut[3 * pixel + 1] = uv.y;
+    uvSdfOut[3 * pixel + 2] = faceSdf;
+    tangentOut[3 * pixel] = tangent.x;
+    tangentOut[3 * pixel + 1] = tangent.y;
+    tangentOut[3 * pixel + 2] = tangent.z;
 }

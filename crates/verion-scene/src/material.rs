@@ -87,6 +87,8 @@ pub enum StylizationLayer {
     StylizedSpecular(StylizedSpecular),
     OutlineStyle(OutlineStyle),
     MatCap(MatCap),
+    FaceShadow(FaceShadow),
+    HairHighlight(HairHighlight),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +109,8 @@ impl StylizationLayer {
             Self::StylizedSpecular(s) => s.validate(),
             Self::OutlineStyle(o) => o.validate(),
             Self::MatCap(m) => m.validate(),
+            Self::FaceShadow(f) => f.validate(),
+            Self::HairHighlight(h) => h.validate(),
         }
     }
 }
@@ -429,6 +433,164 @@ fn unit_range(name: &'static str, v: f32) -> Result<(), StylizationError> {
     }
 }
 
+/// Face SDF shadow controller (REQ-STY-009): replaces per-light diffuse response on a face with
+/// a signed-distance threshold lookup so shadows stay clean under camera, light and head motion.
+/// Samples `sdf_texture` (mirrored horizontally when the light is on the `-right` side) when set,
+/// or uses the mesh's per-vertex `face_sdf` attribute (`1 - sdf` on the opposite side).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceShadow {
+    /// Optional 2D grayscale SDF texture (red channel in `0..=1`, authored for light on `+right`).
+    /// When `None`, the mesh's per-vertex `face_sdf` attribute is used.
+    pub sdf_texture: Option<ImageId>,
+    /// Head forward axis in object space (default `[0, 0, 1]`).
+    pub forward: [f32; 3],
+    /// Head right axis in object space, orthogonalized against `forward` (default `[1, 0, 0]`).
+    pub right: [f32; 3],
+    /// Shadow tint multiplier in linear RGB (default `[0.5, 0.45, 0.5]`).
+    pub shadow_color: [f32; 3],
+    /// Soft edge width at the SDF threshold, in `0..=1`; 0 is a hard step (default `0.05`).
+    pub feather: f32,
+    /// Threshold shift in `-1..=1` (positive expands shadow, negative shrinks it; default `0.0`).
+    pub offset: f32,
+    /// Blend strength in `0..=1`, scaled by `HybridSurface::diffuse` (default `1.0`).
+    pub strength: f32,
+    /// Mirrors horizontal light-side detection (`true` flips left/right convention; default `false`).
+    pub flip: bool,
+}
+
+impl Default for FaceShadow {
+    fn default() -> Self {
+        Self {
+            sdf_texture: None,
+            forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            shadow_color: [0.5, 0.45, 0.5],
+            feather: 0.05,
+            offset: 0.0,
+            strength: 1.0,
+            flip: false,
+        }
+    }
+}
+
+impl FaceShadow {
+    fn validate(&self) -> Result<(), StylizationError> {
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        if !self.forward.iter().all(|v| v.is_finite()) || dot(self.forward, self.forward) <= 1.0e-8
+        {
+            return Err(StylizationError::OutOfRange("face_shadow.forward"));
+        }
+        let c = cross(self.forward, self.right);
+        if !self.right.iter().all(|v| v.is_finite()) || dot(c, c) <= 1.0e-8 {
+            return Err(StylizationError::OutOfRange("face_shadow.right"));
+        }
+        if !self.shadow_color.iter().all(|c| c.is_finite() && *c >= 0.0) {
+            return Err(StylizationError::OutOfRange("face_shadow.shadow_color"));
+        }
+        unit_range("face_shadow.feather", self.feather)?;
+        if !(-1.0..=1.0).contains(&self.offset) {
+            return Err(StylizationError::OutOfRange("face_shadow.offset"));
+        }
+        unit_range("face_shadow.strength", self.strength)
+    }
+}
+
+/// Anisotropic Kajiya-Kay stylized hair highlight ("angel ring", REQ-STY-009) derived from the
+/// mesh's UV `+V` strand direction, with optional tangent shift texture and secondary lobe.
+/// Replaces the direct specular blended by `HybridSurface::specular`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HairHighlight {
+    /// Primary highlight color in linear RGB, each `>= 0`.
+    pub color: [f32; 3],
+    /// Primary highlight strength, `>= 0`.
+    pub strength: f32,
+    /// Band half-width on `1 - sin(T, H)`, in `0..=1`.
+    pub size: f32,
+    /// Soft edge width of the band, in `0..=1`.
+    pub feather: f32,
+    /// Tangent shift along the surface normal for the primary lobe, in `-1..=1`.
+    pub shift: f32,
+    /// Optional grayscale shift texture (red channel centered at 0.5) for strand variation.
+    pub shift_texture: Option<ImageId>,
+    /// Amplitude of `shift_texture`, in `0..=2`.
+    pub shift_scale: f32,
+    /// Rotation of the strand tangent in the tangent plane, in `-180..=180` degrees (0 = UV +V).
+    pub angle: f32,
+    /// Secondary highlight color in linear RGB, each `>= 0`.
+    pub secondary_color: [f32; 3],
+    /// Secondary highlight strength, `>= 0`; 0 disables the secondary lobe.
+    pub secondary_strength: f32,
+    /// Tangent shift along the surface normal for the secondary lobe, in `-1..=1`.
+    pub secondary_shift: f32,
+}
+
+impl Default for HairHighlight {
+    fn default() -> Self {
+        Self {
+            color: [1.0; 3],
+            strength: 1.0,
+            size: 0.05,
+            feather: 0.02,
+            shift: 0.0,
+            shift_texture: None,
+            shift_scale: 0.2,
+            angle: 0.0,
+            secondary_color: [0.8, 0.7, 0.6],
+            secondary_strength: 0.0,
+            secondary_shift: 0.15,
+        }
+    }
+}
+
+impl HairHighlight {
+    fn validate(&self) -> Result<(), StylizationError> {
+        if !self.color.iter().all(|c| c.is_finite() && *c >= 0.0) {
+            return Err(StylizationError::OutOfRange("hair_highlight.color"));
+        }
+        if !(self.strength.is_finite() && self.strength >= 0.0) {
+            return Err(StylizationError::OutOfRange("hair_highlight.strength"));
+        }
+        unit_range("hair_highlight.size", self.size)?;
+        unit_range("hair_highlight.feather", self.feather)?;
+        if !(-1.0..=1.0).contains(&self.shift) {
+            return Err(StylizationError::OutOfRange("hair_highlight.shift"));
+        }
+        if !(0.0..=2.0).contains(&self.shift_scale) {
+            return Err(StylizationError::OutOfRange("hair_highlight.shift_scale"));
+        }
+        if !(-180.0..=180.0).contains(&self.angle) {
+            return Err(StylizationError::OutOfRange("hair_highlight.angle"));
+        }
+        if !self
+            .secondary_color
+            .iter()
+            .all(|c| c.is_finite() && *c >= 0.0)
+        {
+            return Err(StylizationError::OutOfRange(
+                "hair_highlight.secondary_color",
+            ));
+        }
+        if !(self.secondary_strength.is_finite() && self.secondary_strength >= 0.0) {
+            return Err(StylizationError::OutOfRange(
+                "hair_highlight.secondary_strength",
+            ));
+        }
+        if !(-1.0..=1.0).contains(&self.secondary_shift) {
+            return Err(StylizationError::OutOfRange(
+                "hair_highlight.secondary_shift",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OutputChannels {
     /// Extra AOVs written besides the beauty pass.
@@ -555,6 +717,69 @@ mod tests {
         assert_eq!(
             check(negative),
             Err(StylizationError::OutOfRange("toon.palette"))
+        );
+    }
+
+    #[test]
+    fn face_shadow_and_hair_highlight_validate_ranges() {
+        assert_eq!(
+            StylizationLayer::FaceShadow(FaceShadow::default()).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            StylizationLayer::FaceShadow(FaceShadow {
+                forward: [0.0; 3],
+                ..Default::default()
+            })
+            .validate(),
+            Err(StylizationError::OutOfRange("face_shadow.forward"))
+        );
+        assert_eq!(
+            StylizationLayer::FaceShadow(FaceShadow {
+                right: [0.0, 0.0, 1.0], // collinear with default forward
+                ..Default::default()
+            })
+            .validate(),
+            Err(StylizationError::OutOfRange("face_shadow.right"))
+        );
+        assert_eq!(
+            StylizationLayer::FaceShadow(FaceShadow {
+                offset: 1.5,
+                ..Default::default()
+            })
+            .validate(),
+            Err(StylizationError::OutOfRange("face_shadow.offset"))
+        );
+
+        assert_eq!(
+            StylizationLayer::HairHighlight(HairHighlight::default()).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            StylizationLayer::HairHighlight(HairHighlight {
+                shift_scale: 3.0,
+                ..Default::default()
+            })
+            .validate(),
+            Err(StylizationError::OutOfRange("hair_highlight.shift_scale"))
+        );
+        assert_eq!(
+            StylizationLayer::HairHighlight(HairHighlight {
+                angle: 200.0,
+                ..Default::default()
+            })
+            .validate(),
+            Err(StylizationError::OutOfRange("hair_highlight.angle"))
+        );
+        assert_eq!(
+            StylizationLayer::HairHighlight(HairHighlight {
+                secondary_strength: -0.1,
+                ..Default::default()
+            })
+            .validate(),
+            Err(StylizationError::OutOfRange(
+                "hair_highlight.secondary_strength"
+            ))
         );
     }
 }

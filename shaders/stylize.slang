@@ -14,7 +14,12 @@ StructuredBuffer<uint> stylizeTexInfo;
 StructuredBuffer<float> stylizeTexels;
 StructuredBuffer<uint> ambientSums;
 RWStructuredBuffer<float> outColor;
+StructuredBuffer<uint> objectIds;
+StructuredBuffer<uint> instances;
+StructuredBuffer<float> uvSdf;
+StructuredBuffer<float> tangents;
 
+static const float PI = 3.14159265358979323846;
 static const uint LIGHTING_STRIDE = 65;
 static const uint SLOT_WORDS = 12;
 static const uint LIGHT_SLOTS = 4;
@@ -26,6 +31,8 @@ static const uint LAYER_SHADOW_PALETTE = 1;
 static const uint LAYER_RIM_LIGHT = 2;
 static const uint LAYER_MATCAP = 3;
 static const uint LAYER_STYLIZED_SPECULAR = 4;
+static const uint LAYER_FACE_SHADOW = 5;
+static const uint LAYER_HAIR_HIGHLIGHT = 6;
 
 static const uint SHAPE_BAND = 0;
 static const uint SHAPE_ELLIPSE = 1;
@@ -140,6 +147,10 @@ void stylize(uint3 tid : SV_DispatchThreadID)
 
     float3 n = float3(normals[3 * pixel], normals[3 * pixel + 1], normals[3 * pixel + 2]);
     float3 albedo = float3(albedoDepth[4 * pixel], albedoDepth[4 * pixel + 1], albedoDepth[4 * pixel + 2]);
+    float2 hitUv = float2(uvSdf[3 * pixel], uvSdf[3 * pixel + 1]);
+    float hitFaceSdf = uvSdf[3 * pixel + 2];
+    float3 hitTangent = float3(tangents[3 * pixel], tangents[3 * pixel + 1], tangents[3 * pixel + 2]);
+    uint objId = objectIds[pixel];
 
     float tFov = asfloat(stylizeParams[4]);
     float aspect = float(w) / float(h);
@@ -374,6 +385,152 @@ void stylize(uint3 tid : SV_DispatchThreadID)
                 st = spCol * spStrength * sumSp;
             }
             specular = lerp(specular, st, hSpec);
+        }
+        else if (kind == LAYER_FACE_SHADOW)
+        {
+            uint texSlot = stylizeLayers[lo2 + 1];
+            float3 fwdLoc = float3(asfloat(stylizeLayers[lo2 + 2]), asfloat(stylizeLayers[lo2 + 3]), asfloat(stylizeLayers[lo2 + 4]));
+            float3 rgtLoc = float3(asfloat(stylizeLayers[lo2 + 5]), asfloat(stylizeLayers[lo2 + 6]), asfloat(stylizeLayers[lo2 + 7]));
+            float3 shCol = float3(asfloat(stylizeLayers[lo2 + 8]), asfloat(stylizeLayers[lo2 + 9]), asfloat(stylizeLayers[lo2 + 10]));
+            float fsFeather = asfloat(stylizeLayers[lo2 + 11]);
+            float fsOffset = asfloat(stylizeLayers[lo2 + 12]);
+            float fsStrength = asfloat(stylizeLayers[lo2 + 13]);
+            bool fsFlip = stylizeLayers[lo2 + 14] != 0u;
+            bool hasInput = (texSlot > 0u) || (hitFaceSdf >= 0.0);
+            if (fsStrength > 0.0 && dot(n, n) >= 0.5 && hasInput)
+            {
+                float3 wf0 = fwdLoc;
+                float3 wr0 = rgtLoc;
+                if (objId > 0u)
+                {
+                    uint ib = (objId - 1u) * 16u + 4u;
+                    float3 m0 = float3(asfloat(instances[ib]), asfloat(instances[ib + 1]), asfloat(instances[ib + 2]));
+                    float3 m1 = float3(asfloat(instances[ib + 4]), asfloat(instances[ib + 5]), asfloat(instances[ib + 6]));
+                    float3 m2 = float3(asfloat(instances[ib + 8]), asfloat(instances[ib + 9]), asfloat(instances[ib + 10]));
+                    wf0 = float3(dot(m0, fwdLoc), dot(m1, fwdLoc), dot(m2, fwdLoc));
+                    wr0 = float3(dot(m0, rgtLoc), dot(m1, rgtLoc), dot(m2, rgtLoc));
+                }
+                float wfLen2 = dot(wf0, wf0);
+                if (wfLen2 >= 1.0e-12)
+                {
+                    float3 wf = wf0 * rsqrt(wfLen2);
+                    float3 wr1 = wr0 - wf * dot(wr0, wf);
+                    float wrLen2 = dot(wr1, wr1);
+                    if (wrLen2 >= 1.0e-12)
+                    {
+                        float3 wr = wr1 * rsqrt(wrLen2);
+                        float uWrap = hitUv.x - floor(hitUv.x);
+                        float vWrap = hitUv.y - floor(hitUv.y);
+                        float3 faceDiff = float3(0.0);
+                        for (uint s = 0; s < LIGHT_SLOTS; s++)
+                        {
+                            float3 ld = lightDir[s];
+                            if (dot(ld, ld) < 1.0e-6)
+                            {
+                                faceDiff += lightU[s] * lightResp[s];
+                                continue;
+                            }
+                            float lx = dot(ld, wr);
+                            float lz = dot(ld, wf);
+                            float hlen2 = lx * lx + lz * lz;
+                            float fDot = hlen2 > 1.0e-12 ? clamp(lz * rsqrt(hlen2), -1.0, 1.0) : 0.0;
+                            bool rightSide = fsFlip ? (lx < 0.0) : (lx >= 0.0);
+                            float thresh = clamp(acos(fDot) / PI + fsOffset, 0.0, 1.0);
+                            float sdf = 0.0;
+                            if (texSlot > 0u)
+                            {
+                                float su = rightSide ? uWrap : (1.0 - uWrap);
+                                sdf = bilinearTex(texSlot, su, vWrap).x;
+                            }
+                            else
+                            {
+                                float sc = clamp(hitFaceSdf, 0.0, 1.0);
+                                sdf = rightSide ? sc : (1.0 - sc);
+                            }
+                            float fLit = fsFeather > 0.0
+                                ? smoothstepRust(thresh - 0.5 * fsFeather, thresh + 0.5 * fsFeather, sdf)
+                                : (sdf >= thresh ? 1.0 : 0.0);
+                            float lit = fLit * lightLit[s];
+                            float3 tint = shCol + (float3(1.0) - shCol) * lit;
+                            faceDiff += lightU[s] * tint;
+                        }
+                        diffuse = lerp(diffuse, faceDiff, hDiffuse * fsStrength);
+                    }
+                }
+            }
+        }
+        else if (kind == LAYER_HAIR_HIGHLIGHT)
+        {
+            uint shiftTex = stylizeLayers[lo2 + 1];
+            float3 hCol = float3(asfloat(stylizeLayers[lo2 + 2]), asfloat(stylizeLayers[lo2 + 3]), asfloat(stylizeLayers[lo2 + 4]));
+            float hStr = asfloat(stylizeLayers[lo2 + 5]);
+            float hSize = asfloat(stylizeLayers[lo2 + 6]);
+            float hFeather = asfloat(stylizeLayers[lo2 + 7]);
+            float hShift = asfloat(stylizeLayers[lo2 + 8]);
+            float hShiftScale = asfloat(stylizeLayers[lo2 + 9]);
+            float hAngle = asfloat(stylizeLayers[lo2 + 10]);
+            float3 secCol = float3(asfloat(stylizeLayers[lo2 + 11]), asfloat(stylizeLayers[lo2 + 12]), asfloat(stylizeLayers[lo2 + 13]));
+            float secStr = asfloat(stylizeLayers[lo2 + 14]);
+            float secShift = asfloat(stylizeLayers[lo2 + 15]);
+            float3 hairSp = float3(0.0);
+            if ((hStr > 0.0 || secStr > 0.0) && dot(n, n) >= 0.5)
+            {
+                float3 t0 = dot(hitTangent, hitTangent) > 0.25
+                    ? hitTangent
+                    : (abs(n.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0));
+                float3 t = t0 - n * dot(t0, n);
+                if (dot(t, t) < 1.0e-8)
+                {
+                    float3 fb = abs(n.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+                    t = fb - n * dot(fb, n);
+                }
+                t = normalize(t);
+                float3 b = cross(n, t);
+                float rad = radians(hAngle);
+                float3 tDir = cos(rad) * t + sin(rad) * b;
+
+                float texShift = 0.0;
+                if (shiftTex > 0u)
+                {
+                    float uWrap = hitUv.x - floor(hitUv.x);
+                    float vWrap = hitUv.y - floor(hitUv.y);
+                    texShift = (bilinearTex(shiftTex, uWrap, vWrap).x - 0.5) * hShiftScale;
+                }
+                float3 t1v = tDir + n * (hShift + texShift);
+                float3 t1 = t1v / max(length(t1v), 1.0e-6);
+                float3 t2v = tDir + n * (secShift + texShift);
+                float3 t2 = t2v / max(length(t2v), 1.0e-6);
+
+                for (uint s = 0; s < LIGHT_SLOTS; s++)
+                {
+                    float3 hv = lightDir[s] + view;
+                    float len2 = dot(hv, hv);
+                    if (lum(lightS[s]) < 1.0e-6 || len2 < 1.0e-8)
+                        continue;
+                    float3 hn = hv * rsqrt(len2);
+                    if (dot(n, hn) <= 0.0)
+                        continue;
+                    if (hStr > 0.0)
+                    {
+                        float td1 = clamp(dot(t1, hn), -1.0, 1.0);
+                        float x1 = 1.0 - sqrt(max(1.0 - td1 * td1, 0.0));
+                        float b1 = hFeather > 0.0
+                            ? (1.0 - smoothstepRust(hSize - 0.5 * hFeather, hSize + 0.5 * hFeather, x1))
+                            : (x1 <= hSize ? 1.0 : 0.0);
+                        hairSp += hCol * (hStr * b1 * lightLit[s]);
+                    }
+                    if (secStr > 0.0)
+                    {
+                        float td2 = clamp(dot(t2, hn), -1.0, 1.0);
+                        float x2 = 1.0 - sqrt(max(1.0 - td2 * td2, 0.0));
+                        float b2 = hFeather > 0.0
+                            ? (1.0 - smoothstepRust(hSize - 0.5 * hFeather, hSize + 0.5 * hFeather, x2))
+                            : (x2 <= hSize ? 1.0 : 0.0);
+                        hairSp += secCol * (secStr * b2 * lightLit[s]);
+                    }
+                }
+            }
+            specular = lerp(specular, hairSp, hSpec);
         }
     }
 

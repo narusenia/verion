@@ -600,6 +600,8 @@ impl App {
                 }
                 let (mut beauty, lighting) = self.beauty_inputs();
                 if let (true, Some(l)) = (self.stylized, lighting) {
+                    let instance_transforms: Vec<_> =
+                        self.scene.instances().iter().map(|i| i.transform).collect();
                     beauty = verion_stylization::stylize_image(
                         self.scene.materials(),
                         &Frame {
@@ -616,6 +618,11 @@ impl App {
                             normal: &self.normals,
                             albedo: &self.aov.albedo,
                             material_id: &self.aov.material_id,
+                            uv: &self.aov.uv,
+                            face_sdf: &self.aov.face_sdf,
+                            tangent: &self.aov.tangent,
+                            object_id: &self.aov.object_id,
+                            instance_transforms: &instance_transforms,
                             images: self.scene.images(),
                             camera: *self.scene.camera(),
                             width: self.width as usize,

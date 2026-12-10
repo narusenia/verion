@@ -58,6 +58,7 @@ pub(crate) struct MorphMesh {
     pub base_positions: Vec<[f32; 3]>,
     pub base_normals: Option<Vec<[f32; 3]>>,
     pub uvs: Option<Vec<[f32; 2]>>,
+    pub face_sdf: Option<Vec<f32>>,
     pub indices: Vec<u32>,
     pub targets: Vec<MorphTarget>,
 }
@@ -236,6 +237,18 @@ impl SceneAnimation {
             if !unchanged
                 && let Ok(mesh) = Mesh::new(positions, normals, m.uvs.clone(), m.indices.clone())
             {
+                let mesh = match m.face_sdf.clone() {
+                    Some(sdf) => mesh.with_face_sdf(sdf).unwrap_or_else(|_| {
+                        Mesh::new(
+                            cur.positions().to_vec(),
+                            cur.normals().map(<[_]>::to_vec),
+                            m.uvs.clone(),
+                            m.indices.clone(),
+                        )
+                        .unwrap()
+                    }),
+                    None => mesh,
+                };
                 scene.set_mesh(m.mesh_id, mesh);
             }
         }

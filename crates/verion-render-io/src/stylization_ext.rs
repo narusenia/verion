@@ -3,8 +3,8 @@
 
 use gltf::json::Value;
 use verion_scene::{
-    ColorAdjust, ColorSpace, HighlightShape, HybridSurface, ImageId, MatCap, OutlineStyle,
-    RimLight, ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
+    ColorAdjust, ColorSpace, FaceShadow, HairHighlight, HighlightShape, HybridSurface, ImageId,
+    MatCap, OutlineStyle, RimLight, ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
 };
 
 pub const NAME: &str = "VERION_materials_stylization";
@@ -12,6 +12,11 @@ pub const NAME: &str = "VERION_materials_stylization";
 /// Turns a glTF texture index into an IR image. `Err` is a bad index (an import error); `Ok(None)`
 /// is an image that cannot be used (the layer is skipped with a warning).
 pub type ResolveTexture<'a> = &'a mut dyn FnMut(usize) -> Result<Option<ImageId>, String>;
+
+/// Like `ResolveTexture`, also reporting whether the texture holds sRGB color (`true`) or linear
+/// data (`false`, e.g. Face SDF and Hair shift maps).
+pub type ResolveTextureWithSpace<'a> =
+    &'a mut dyn FnMut(usize, bool) -> Result<Option<ImageId>, String>;
 
 /// `parse` for the extension's JSON text, for front ends that build materials without a glTF file
 /// (the Blender add-on). `resolve` maps a texture index in the text to an image of the scene.
@@ -31,6 +36,15 @@ pub fn parse(
     space: ColorSpace,
     resolve: ResolveTexture,
 ) -> Result<(Vec<StylizationLayer>, Vec<String>), String> {
+    parse_with(value, space, &mut |idx, _srgb| resolve(idx))
+}
+
+/// Like `parse`, informing the resolver whether each referenced texture is sRGB or linear.
+pub fn parse_with(
+    value: &Value,
+    space: ColorSpace,
+    resolve: ResolveTextureWithSpace,
+) -> Result<(Vec<StylizationLayer>, Vec<String>), String> {
     let root = value.as_object().ok_or("must be an object")?;
     let mut warnings = Vec::new();
     let mut layers = Vec::new();
@@ -42,6 +56,8 @@ pub fn parse(
         "stylizedSpecular",
         "outlineStyle",
         "matcap",
+        "faceShadow",
+        "hairHighlight",
     ];
     for key in root.keys().filter(|k| !known.contains(&k.as_str())) {
         warnings.push(format!("unknown property {key}"));
@@ -123,7 +139,7 @@ pub fn parse(
                     .and_then(|t| t.get("index"))
                     .and_then(Value::as_u64)
                     .ok_or("stylizedSpecular.texture.index is required for shape \"texture\"")?;
-                match resolve(index as usize)? {
+                match resolve(index as usize, true)? {
                     Some(image) => Some(HighlightShape::Image { image, angle }),
                     None => {
                         warnings
@@ -187,7 +203,7 @@ pub fn parse(
             .ok_or("matcap.texture.index is required (a non-negative integer)")?;
         let get = |k: &str, default| number(o.get(k), default, &format!("matcap.{k}"));
         let (strength, albedo) = (get("strength", 1.0)?, get("albedo", 0.0)?);
-        match resolve(index as usize)? {
+        match resolve(index as usize, true)? {
             Some(image) => layers.push(StylizationLayer::MatCap(MatCap {
                 image,
                 strength,
@@ -195,6 +211,110 @@ pub fn parse(
             })),
             None => warnings.push("matcap ignored: its texture could not be used".into()),
         }
+    }
+    if let Some(v) = root.get("faceShadow") {
+        let o = v.as_object().ok_or("faceShadow must be an object")?;
+        let known = [
+            "sdfTexture",
+            "forward",
+            "right",
+            "shadowColor",
+            "feather",
+            "offset",
+            "strength",
+            "flip",
+        ];
+        warn_unknown("faceShadow", o.keys(), &known, &mut warnings);
+        let d = FaceShadow::default();
+        let get = |k: &str, default| number(o.get(k), default, &format!("faceShadow.{k}"));
+        let mut sdf_texture = None;
+        if let Some(t) = o.get("sdfTexture") {
+            let index = t
+                .as_object()
+                .and_then(|m| m.get("index"))
+                .and_then(Value::as_u64)
+                .ok_or("faceShadow.sdfTexture.index must be a non-negative integer")?;
+            match resolve(index as usize, false)? {
+                Some(image) => sdf_texture = Some(image),
+                None => warnings
+                    .push("faceShadow.sdfTexture ignored: its texture could not be used".into()),
+            }
+        }
+        let flip = match o.get("flip") {
+            None => d.flip,
+            Some(b) => b.as_bool().ok_or("faceShadow.flip must be a boolean")?,
+        };
+        layers.push(StylizationLayer::FaceShadow(FaceShadow {
+            sdf_texture,
+            forward: match o.get("forward") {
+                Some(a) => vec3(a, "faceShadow.forward")?,
+                None => d.forward,
+            },
+            right: match o.get("right") {
+                Some(a) => vec3(a, "faceShadow.right")?,
+                None => d.right,
+            },
+            shadow_color: match o.get("shadowColor") {
+                Some(c) => rgb(c, "faceShadow.shadowColor", space)?,
+                None => ColorSpace::LinearRec709.convert(space, d.shadow_color),
+            },
+            feather: get("feather", d.feather)?,
+            offset: get("offset", d.offset)?,
+            strength: get("strength", d.strength)?,
+            flip,
+        }));
+    }
+    if let Some(v) = root.get("hairHighlight") {
+        let o = v.as_object().ok_or("hairHighlight must be an object")?;
+        let known = [
+            "color",
+            "strength",
+            "size",
+            "feather",
+            "shift",
+            "shiftTexture",
+            "shiftScale",
+            "angle",
+            "secondaryColor",
+            "secondaryStrength",
+            "secondaryShift",
+        ];
+        warn_unknown("hairHighlight", o.keys(), &known, &mut warnings);
+        let d = HairHighlight::default();
+        let get = |k: &str, default| number(o.get(k), default, &format!("hairHighlight.{k}"));
+        let mut shift_texture = None;
+        if let Some(t) = o.get("shiftTexture") {
+            let index = t
+                .as_object()
+                .and_then(|m| m.get("index"))
+                .and_then(Value::as_u64)
+                .ok_or("hairHighlight.shiftTexture.index must be a non-negative integer")?;
+            match resolve(index as usize, false)? {
+                Some(image) => shift_texture = Some(image),
+                None => warnings.push(
+                    "hairHighlight.shiftTexture ignored: its texture could not be used".into(),
+                ),
+            }
+        }
+        layers.push(StylizationLayer::HairHighlight(HairHighlight {
+            color: match o.get("color") {
+                Some(c) => rgb(c, "hairHighlight.color", space)?,
+                None => d.color,
+            },
+            strength: get("strength", d.strength)?,
+            size: get("size", d.size)?,
+            feather: get("feather", d.feather)?,
+            shift: get("shift", d.shift)?,
+            shift_texture,
+            shift_scale: get("shiftScale", d.shift_scale)?,
+            angle: get("angle", d.angle)?,
+            secondary_color: match o.get("secondaryColor") {
+                Some(c) => rgb(c, "hairHighlight.secondaryColor", space)?,
+                None => ColorSpace::LinearRec709.convert(space, d.secondary_color),
+            },
+            secondary_strength: get("secondaryStrength", d.secondary_strength)?,
+            secondary_shift: get("secondaryShift", d.secondary_shift)?,
+        }));
     }
     for layer in &layers {
         layer.validate().map_err(|e| format!("{e:?}"))?;
@@ -263,6 +383,17 @@ fn adjust(
         )?,
         value: number(o.get("value"), d.value, &format!("{what}.value"))?,
     })
+}
+
+/// A 3-component vector `[x, y, z]` of finite numbers.
+fn vec3(v: &Value, what: &str) -> Result<[f32; 3], String> {
+    let c = v.as_array().filter(|c| c.len() == 3);
+    let c = c.ok_or_else(|| format!("{what} must be [x, y, z]"))?;
+    let out: [f32; 3] = std::array::from_fn(|i| c[i].as_f64().unwrap_or(f64::NAN) as f32);
+    if out.iter().any(|v| !v.is_finite()) {
+        return Err(format!("{what} must be numbers"));
+    }
+    Ok(out)
 }
 
 /// A linear Rec.709 `[r, g, b]` converted to the working space.
@@ -497,5 +628,56 @@ mod tests {
                 "unknown property hybridSurface.rim"
             ]
         );
+    }
+
+    #[test]
+    fn reads_face_shadow_and_hair_highlight() {
+        let (layers, warnings) = parse_str(
+            r#"{"faceShadow":{"sdfTexture":{"index":0},"forward":[0,0,-1],"right":[-1,0,0],"shadowColor":[0.4,0.3,0.45],"feather":0.08,"offset":0.05,"strength":0.9,"flip":true},
+                "hairHighlight":{"color":[1,0.9,0.8],"strength":1.5,"size":0.06,"feather":0.03,"shift":0.1,"shiftTexture":{"index":0},"shiftScale":0.3,"angle":90,"secondaryColor":[0.6,0.5,0.4],"secondaryStrength":0.4,"secondaryShift":-0.2}}"#,
+        )
+        .unwrap();
+        assert!(warnings.is_empty());
+        let StylizationLayer::FaceShadow(f) = &layers[0] else {
+            panic!()
+        };
+        assert!(f.sdf_texture.is_some());
+        assert_eq!(f.forward, [0.0, 0.0, -1.0]);
+        assert_eq!(f.right, [-1.0, 0.0, 0.0]);
+        assert_eq!(f.shadow_color, [0.4, 0.3, 0.45]);
+        assert_eq!(
+            (f.feather, f.offset, f.strength, f.flip),
+            (0.08, 0.05, 0.9, true)
+        );
+
+        let StylizationLayer::HairHighlight(h) = &layers[1] else {
+            panic!()
+        };
+        assert!(h.shift_texture.is_some());
+        assert_eq!(h.color, [1.0, 0.9, 0.8]);
+        assert_eq!(
+            (
+                h.strength,
+                h.size,
+                h.feather,
+                h.shift,
+                h.shift_scale,
+                h.angle
+            ),
+            (1.5, 0.06, 0.03, 0.1, 0.3, 90.0)
+        );
+        assert_eq!(h.secondary_color, [0.6, 0.5, 0.4]);
+        assert_eq!((h.secondary_strength, h.secondary_shift), (0.4, -0.2));
+
+        // Vertex-SDF mode (no sdfTexture) works with defaults.
+        let (layers, warnings) = parse_str(r#"{"faceShadow":{}}"#).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(
+            layers,
+            [StylizationLayer::FaceShadow(FaceShadow::default())]
+        );
+        // Validation rejects bad inputs.
+        assert!(parse_str(r#"{"faceShadow":{"offset":2}}"#).is_err());
+        assert!(parse_str(r#"{"hairHighlight":{"angle":200}}"#).is_err());
     }
 }

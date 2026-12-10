@@ -169,6 +169,7 @@ pub struct Renderer {
     env: EnvMap,
     uvs: Obj<dyn MTLBuffer>,
     vnormals: Obj<dyn MTLBuffer>,
+    vface_sdf: Obj<dyn MTLBuffer>,
     textures: TextureSet,
     tex_info: Obj<dyn MTLBuffer>,
     info: SceneInfo,
@@ -272,6 +273,7 @@ impl Renderer {
             },
             uvs: upload(ctx, &packed.uvs)?,
             vnormals: upload(ctx, &packed.vnormals)?,
+            vface_sdf: upload(ctx, &packed.vface_sdf)?,
             textures,
             tex_info: upload(ctx, &packed.tex_info)?,
             emitters: upload(ctx, &packed.emitters)?,
@@ -396,8 +398,12 @@ impl Renderer {
                         Some(n) => write(&self.vnormals, 3, &mut n.iter().flatten().copied()),
                         None => write(&self.vnormals, 3, &mut std::iter::repeat(0.0)),
                     }
+                    match mesh.face_sdf() {
+                        Some(s) => write(&self.vface_sdf, 1, &mut s.iter().copied()),
+                        None => write(&self.vface_sdf, 1, &mut std::iter::repeat(-1.0)),
+                    }
                 }
-                report.bytes_uploaded += r.vertex_count as usize * 32;
+                report.bytes_uploaded += r.vertex_count as usize * 36;
                 self.blases[m] = Blas::build(&self.ctx, mesh.positions(), mesh.indices())?;
                 report.blases_built += 1;
             }
@@ -1123,6 +1129,9 @@ impl RayTracingBackend for Renderer {
             material_id: mids.to_vec(),
             coverage: cov.to_vec(),
             motion: vec![[0.0; 2]; pixels],
+            uv: vec![[0.0; 2]; pixels],
+            face_sdf: vec![-1.0; pixels],
+            tangent: vec![[0.0; 3]; pixels],
         })
     }
 
@@ -1158,6 +1167,8 @@ impl RayTracingBackend for Renderer {
         let material_ids = buffer(pixels * size_of::<u32>())?;
         let coverage = buffer(pixels * size_of::<f32>())?;
         let motion_out = buffer(pixels * size_of::<[f32; 2]>())?;
+        let uv_sdf_out = buffer(pixels * size_of::<[f32; 3]>())?;
+        let tangent_out = buffer(pixels * size_of::<[f32; 3]>())?;
 
         let cb = self
             .ctx
@@ -1191,6 +1202,9 @@ impl RayTracingBackend for Renderer {
             enc.setBuffer_offset_atIndex(Some(prev_pos), 0, 14);
             enc.setBuffer_offset_atIndex(Some(&self.prev_instances), 0, 15);
             enc.setBuffer_offset_atIndex(Some(&motion_out), 0, 16);
+            enc.setBuffer_offset_atIndex(Some(&self.vface_sdf), 0, 17);
+            enc.setBuffer_offset_atIndex(Some(&uv_sdf_out), 0, 18);
+            enc.setBuffer_offset_atIndex(Some(&tangent_out), 0, 19);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {
@@ -1209,7 +1223,7 @@ impl RayTracingBackend for Renderer {
         cb.waitUntilCompleted();
 
         // SAFETY: buffers hold `pixels` outputs and the command buffer has completed.
-        let (ns, ad, ids, mids, cov, mot) = unsafe {
+        let (ns, ad, ids, mids, cov, mot, uvsdf, tans) = unsafe {
             (
                 std::slice::from_raw_parts(
                     normals_out.contents().as_ptr().cast::<f32>(),
@@ -1226,9 +1240,18 @@ impl RayTracingBackend for Renderer {
                     motion_out.contents().as_ptr().cast::<f32>(),
                     pixels * 2,
                 ),
+                std::slice::from_raw_parts(
+                    uv_sdf_out.contents().as_ptr().cast::<f32>(),
+                    pixels * 3,
+                ),
+                std::slice::from_raw_parts(
+                    tangent_out.contents().as_ptr().cast::<f32>(),
+                    pixels * 3,
+                ),
             )
         };
         let ad = ad.as_chunks::<4>().0;
+        let uvsdf = uvsdf.as_chunks::<3>().0;
         Ok((
             ns.as_chunks::<3>().0.to_vec(),
             Aovs {
@@ -1238,6 +1261,9 @@ impl RayTracingBackend for Renderer {
                 material_id: mids.to_vec(),
                 coverage: cov.to_vec(),
                 motion: mot.as_chunks::<2>().0.to_vec(),
+                uv: uvsdf.iter().map(|p| [p[0], p[1]]).collect(),
+                face_sdf: uvsdf.iter().map(|p| p[2]).collect(),
+                tangent: tans.as_chunks::<3>().0.to_vec(),
             },
         ))
     }

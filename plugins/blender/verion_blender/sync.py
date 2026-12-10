@@ -80,16 +80,30 @@ class Sync:
                 uv = np.empty(len(me.loops) * 2, np.float32)
                 me.uv_layers.active.data.foreach_get("uv", uv)
                 uvs = uv.reshape(-1, 2)[tl]
+            face_sdf = None
+            sdf_attr = me.attributes.get("verion_face_sdf")
+            if sdf_attr is not None and sdf_attr.domain in {"POINT", "CORNER"}:
+                idx = tv if sdf_attr.domain == "POINT" else tl
+                n_attr = len(me.vertices) if sdf_attr.domain == "POINT" else len(me.loops)
+                if sdf_attr.data_type == "FLOAT":
+                    vals = np.empty(n_attr, np.float32)
+                    sdf_attr.data.foreach_get("value", vals)
+                    face_sdf = vals[idx]
+                elif sdf_attr.data_type in {"FLOAT_COLOR", "BYTE_COLOR"}:
+                    vals = np.empty(n_attr * 4, np.float32)
+                    sdf_attr.data.foreach_get("color", vals)
+                    face_sdf = vals.reshape(-1, 4)[idx, 0]
             parts = []
             for s in np.unique(slot):
                 sel = np.repeat(slot == s, 3)
                 part_uvs = None if uvs is None else np.ascontiguousarray(uvs[sel])
+                part_sdf = None if face_sdf is None else np.ascontiguousarray(face_sdf[sel])
                 layout = self.materials.udim_layout(self.slot_blender_material(ob, int(s)))
                 if layout is not None and part_uvs is not None:
                     part_uvs = materials.atlas_uvs(part_uvs, layout[1], layout[2])
                 if part_uvs is not None:
                     part_uvs = np.stack([part_uvs[:, 0], 1.0 - part_uvs[:, 1]], axis=1)  # images are stored top row first
-                parts.append((int(s), co, tv[sel], np.ascontiguousarray(normals[sel]), part_uvs))
+                parts.append((int(s), co, tv[sel], np.ascontiguousarray(normals[sel]), part_uvs, part_sdf))
             return parts
         finally:
             ob.to_mesh_clear()
@@ -108,7 +122,8 @@ class Sync:
         mk = self.mesh_key(ob)
         if mk not in self.mesh_cache:
             self.mesh_cache[mk] = [
-                (self.scene.add_mesh_corners(co, tv, n, uv), s) for s, co, tv, n, uv in self.mesh_parts(depsgraph, ob)
+                (self.scene.add_mesh_corners(co, tv, n, uv, sdf), s)
+                for s, co, tv, n, uv, sdf in self.mesh_parts(depsgraph, ob)
             ]
         mat = convert.matrix(inst.matrix_world)
         recs = []

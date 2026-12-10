@@ -1,5 +1,5 @@
 shaders/aov.slang 257390343 7523
-shaders/gbuffer.slang 959755609 10855
+shaders/gbuffer.slang 936460235 12314
 shaders/normals.slang 3106127268 4763
 shaders/nrc_adam.slang 3330883392 956
 shaders/nrc_collect.slang 2076796589 3286
@@ -9,7 +9,7 @@ shaders/nrc_validate.slang 2932669522 2592
 shaders/pathtrace.slang 2358497555 989
 shaders/postprocess.slang 3426654821 6373
 shaders/stylize_ambient.slang 4073715753 2524
-shaders/stylize.slang 2066570917 16455
+shaders/stylize.slang 3631465805 24800
 shaders/wf_args.slang 4231570597 886
 shaders/wf_extend.slang 1007081039 710
 shaders/wf_select.slang 3332485939 496

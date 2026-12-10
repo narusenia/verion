@@ -18,6 +18,8 @@ pub const LAYER_SHADOW_PALETTE: u32 = 1;
 pub const LAYER_RIM_LIGHT: u32 = 2;
 pub const LAYER_MATCAP: u32 = 3;
 pub const LAYER_STYLIZED_SPECULAR: u32 = 4;
+pub const LAYER_FACE_SHADOW: u32 = 5;
+pub const LAYER_HAIR_HIGHLIGHT: u32 = 6;
 
 pub const SHAPE_BAND: u32 = 0;
 pub const SHAPE_ELLIPSE: u32 = 1;
@@ -204,6 +206,41 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                         rec[13] = count;
                         rec[14] = off;
                     }
+                }
+                StylizationLayer::FaceShadow(fs) => {
+                    rec[0] = LAYER_FACE_SHADOW;
+                    rec[1] = fs.sdf_texture.map_or(0, &mut add_image);
+                    rec[2] = fs.forward[0].to_bits();
+                    rec[3] = fs.forward[1].to_bits();
+                    rec[4] = fs.forward[2].to_bits();
+                    rec[5] = fs.right[0].to_bits();
+                    rec[6] = fs.right[1].to_bits();
+                    rec[7] = fs.right[2].to_bits();
+                    rec[8] = fs.shadow_color[0].to_bits();
+                    rec[9] = fs.shadow_color[1].to_bits();
+                    rec[10] = fs.shadow_color[2].to_bits();
+                    rec[11] = fs.feather.to_bits();
+                    rec[12] = fs.offset.to_bits();
+                    rec[13] = fs.strength.to_bits();
+                    rec[14] = u32::from(fs.flip);
+                }
+                StylizationLayer::HairHighlight(hh) => {
+                    rec[0] = LAYER_HAIR_HIGHLIGHT;
+                    rec[1] = hh.shift_texture.map_or(0, &mut add_image);
+                    rec[2] = hh.color[0].to_bits();
+                    rec[3] = hh.color[1].to_bits();
+                    rec[4] = hh.color[2].to_bits();
+                    rec[5] = hh.strength.to_bits();
+                    rec[6] = hh.size.to_bits();
+                    rec[7] = hh.feather.to_bits();
+                    rec[8] = hh.shift.to_bits();
+                    rec[9] = hh.shift_scale.to_bits();
+                    rec[10] = hh.angle.to_bits();
+                    rec[11] = hh.secondary_color[0].to_bits();
+                    rec[12] = hh.secondary_color[1].to_bits();
+                    rec[13] = hh.secondary_color[2].to_bits();
+                    rec[14] = hh.secondary_strength.to_bits();
+                    rec[15] = hh.secondary_shift.to_bits();
                 }
             }
             layers.extend_from_slice(&rec);

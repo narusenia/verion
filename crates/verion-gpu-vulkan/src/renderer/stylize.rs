@@ -42,6 +42,8 @@ pub(super) struct GbufferBuffers {
     pub(super) material_ids: Buffer,
     pub(super) coverage: Buffer,
     pub(super) motion: Buffer,
+    pub(super) uv_sdf: Buffer,
+    pub(super) tangents: Buffer,
     out_color: Buffer,
     out_beauty: Buffer,
 }
@@ -59,6 +61,8 @@ impl GbufferBuffers {
             material_ids: buf(p * 4, RESULT, "gbuffer material ids")?,
             coverage: buf(p * 4, RESULT, "gbuffer coverage")?,
             motion: buf(p * 8, RESULT, "gbuffer motion")?,
+            uv_sdf: buf(p * 12, RESULT, "gbuffer uv sdf")?,
+            tangents: buf(p * 12, RESULT, "gbuffer tangents")?,
             out_color: buf(p * 12, STORAGE, "stylize color")?,
             out_beauty: buf(p * 12, RESULT, "stylize beauty")?,
         })
@@ -73,6 +77,9 @@ impl GbufferBuffers {
         let ad = ctx.read_f32(&self.albedo_depth, pixels * 4)?;
         let ad = ad.as_chunks::<4>().0;
         let mot = ctx.read_f32(&self.motion, pixels * 2)?;
+        let uvsdf = ctx.read_f32(&self.uv_sdf, pixels * 3)?;
+        let uvsdf = uvsdf.as_chunks::<3>().0;
+        let tans = ctx.read_f32(&self.tangents, pixels * 3)?;
         Ok((
             ns.as_chunks::<3>().0.to_vec(),
             Aovs {
@@ -82,6 +89,9 @@ impl GbufferBuffers {
                 material_id: ctx.read_u32(&self.material_ids, pixels)?,
                 coverage: ctx.read_f32(&self.coverage, pixels)?,
                 motion: mot.as_chunks::<2>().0.to_vec(),
+                uv: uvsdf.iter().map(|p| [p[0], p[1]]).collect(),
+                face_sdf: uvsdf.iter().map(|p| p[2]).collect(),
+                tangent: tans.as_chunks::<3>().0.to_vec(),
             },
         ))
     }
@@ -160,6 +170,9 @@ impl Renderer {
                 (13, Res::Buffer(prev_pos)),
                 (14, Res::Buffer(&self.prev_instances)),
                 (15, Res::Buffer(&bufs.motion)),
+                (16, Res::Buffer(&self.vface_sdf)),
+                (17, Res::Buffer(&bufs.uv_sdf)),
+                (18, Res::Buffer(&bufs.tangents)),
             ],
             (width, height),
         )
@@ -264,6 +277,10 @@ impl Renderer {
                 (10, Res::Buffer(&tables.texels)),
                 (11, Res::Buffer(&tables.ambient_sums)),
                 (12, Res::Buffer(&gb.out_color)),
+                (13, Res::Buffer(&gb.object_ids)),
+                (14, Res::Buffer(&self.instances)),
+                (15, Res::Buffer(&gb.uv_sdf)),
+                (16, Res::Buffer(&gb.tangents)),
             ],
         )?;
         let post_set = desc.set(

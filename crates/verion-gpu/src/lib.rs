@@ -271,6 +271,12 @@ pub struct Aovs {
     /// Screen-space motion vector `(prev_x - cur_x, prev_y - cur_y)` in pixels; zero when there is
     /// no previous frame or the hit projects behind the previous camera.
     pub motion: Vec<[f32; 2]>,
+    /// Primary-hit UV coordinates (zero on misses or untextured meshes).
+    pub uv: Vec<[f32; 2]>,
+    /// Interpolated per-vertex Face SDF scalar (`-1.0` on misses or meshes without `face_sdf`).
+    pub face_sdf: Vec<f32>,
+    /// Primary-hit world-space unit strand tangent (UV `+V` orthogonalized to normal; zero on miss).
+    pub tangent: Vec<[f32; 3]>,
 }
 
 /// First-hit lighting split (REQ-STY-006), mean per pixel, row-major from the top-left. Radiance

@@ -46,6 +46,8 @@ pub(super) struct GbufferBuffers {
     pub(super) material_ids: Obj<dyn MTLBuffer>,
     pub(super) coverage: Obj<dyn MTLBuffer>,
     pub(super) motion: Obj<dyn MTLBuffer>,
+    pub(super) uv_sdf: Obj<dyn MTLBuffer>,
+    pub(super) tangents: Obj<dyn MTLBuffer>,
     out_color: Obj<dyn MTLBuffer>,
     out_beauty: Obj<dyn MTLBuffer>,
 }
@@ -72,6 +74,8 @@ impl GbufferBuffers {
             material_ids: shared(pixels * size_of::<u32>())?,
             coverage: shared(pixels * size_of::<f32>())?,
             motion: shared(pixels * size_of::<[f32; 2]>())?,
+            uv_sdf: shared(pixels * size_of::<[f32; 3]>())?,
+            tangents: shared(pixels * size_of::<[f32; 3]>())?,
             out_color: priv_buf(pixels * size_of::<[f32; 3]>())?,
             out_beauty: shared(pixels * size_of::<[f32; 3]>())?,
         })
@@ -79,7 +83,7 @@ impl GbufferBuffers {
 
     pub(super) fn read_host(&self, pixels: usize) -> (Vec<[f32; 3]>, Aovs) {
         // SAFETY: buffers hold `pixels` elements and the command buffer writing them completed.
-        let (ns, ad, ids, mids, cov, mot) = unsafe {
+        let (ns, ad, ids, mids, cov, mot, uvsdf, tans) = unsafe {
             (
                 std::slice::from_raw_parts(
                     self.normals.contents().as_ptr().cast::<f32>(),
@@ -102,9 +106,18 @@ impl GbufferBuffers {
                     self.motion.contents().as_ptr().cast::<f32>(),
                     pixels * 2,
                 ),
+                std::slice::from_raw_parts(
+                    self.uv_sdf.contents().as_ptr().cast::<f32>(),
+                    pixels * 3,
+                ),
+                std::slice::from_raw_parts(
+                    self.tangents.contents().as_ptr().cast::<f32>(),
+                    pixels * 3,
+                ),
             )
         };
         let ad = ad.as_chunks::<4>().0;
+        let uvsdf = uvsdf.as_chunks::<3>().0;
         (
             ns.as_chunks::<3>().0.to_vec(),
             Aovs {
@@ -114,6 +127,9 @@ impl GbufferBuffers {
                 material_id: mids.to_vec(),
                 coverage: cov.to_vec(),
                 motion: mot.as_chunks::<2>().0.to_vec(),
+                uv: uvsdf.iter().map(|p| [p[0], p[1]]).collect(),
+                face_sdf: uvsdf.iter().map(|p| p[2]).collect(),
+                tangent: tans.as_chunks::<3>().0.to_vec(),
             },
         )
     }
@@ -213,6 +229,9 @@ impl Renderer {
             enc.setBuffer_offset_atIndex(Some(prev_pos), 0, 14);
             enc.setBuffer_offset_atIndex(Some(&self.prev_instances), 0, 15);
             enc.setBuffer_offset_atIndex(Some(&bufs.motion), 0, 16);
+            enc.setBuffer_offset_atIndex(Some(&self.vface_sdf), 0, 17);
+            enc.setBuffer_offset_atIndex(Some(&bufs.uv_sdf), 0, 18);
+            enc.setBuffer_offset_atIndex(Some(&bufs.tangents), 0, 19);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {
@@ -348,7 +367,7 @@ impl Renderer {
             .computeCommandEncoder()
             .ok_or(Error::Resource("compute encoder"))?;
         enc.setComputePipelineState(&pipes.stylize);
-        // SAFETY: bindings 0..12 match `shaders/stylize.slang`.
+        // SAFETY: bindings 0..16 match `shaders/stylize.slang`.
         unsafe {
             enc.setBytes_length_atIndex(
                 std::ptr::NonNull::from(&params).cast(),
@@ -367,6 +386,10 @@ impl Renderer {
             enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 10);
             enc.setBuffer_offset_atIndex(Some(&tables.ambient_sums), 0, 11);
             enc.setBuffer_offset_atIndex(Some(&gb.out_color), 0, 12);
+            enc.setBuffer_offset_atIndex(Some(&gb.object_ids), 0, 13);
+            enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 14);
+            enc.setBuffer_offset_atIndex(Some(&gb.uv_sdf), 0, 15);
+            enc.setBuffer_offset_atIndex(Some(&gb.tangents), 0, 16);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {

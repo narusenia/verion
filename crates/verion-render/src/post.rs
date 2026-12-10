@@ -89,6 +89,7 @@ pub fn finish(
 
     if let (Mode::Stylized, Some(l)) = (mode, lighting) {
         let t = Instant::now();
+        let instance_transforms: Vec<_> = scene.instances().iter().map(|i| i.transform).collect();
         *beauty = verion_stylization::stylize_image(
             scene.materials(),
             &verion_stylization::Frame {
@@ -105,6 +106,11 @@ pub fn finish(
                 normal: normals,
                 albedo: &aov.albedo,
                 material_id: &aov.material_id,
+                uv: &aov.uv,
+                face_sdf: &aov.face_sdf,
+                tangent: &aov.tangent,
+                object_id: &aov.object_id,
+                instance_transforms: &instance_transforms,
                 images: scene.images(),
                 camera: *scene.camera(),
                 width: w,

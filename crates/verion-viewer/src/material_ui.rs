@@ -2,8 +2,8 @@
 
 use eframe::egui::{self, Ui};
 use verion_scene::{
-    BaseBsdf, ColorAdjust, HighlightShape, HybridSurface, ImageId, Material, OutlineStyle,
-    RimLight, ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
+    BaseBsdf, ColorAdjust, FaceShadow, HairHighlight, HighlightShape, HybridSurface, ImageId,
+    Material, OutlineStyle, RimLight, ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
 };
 
 use egui_material_icons::icons::*;
@@ -156,6 +156,8 @@ fn layer_name(l: &StylizationLayer) -> &'static str {
         StylizationLayer::StylizedSpecular(_) => "Stylized specular",
         StylizationLayer::OutlineStyle(_) => "Outline",
         StylizationLayer::MatCap(_) => "MatCap",
+        StylizationLayer::FaceShadow(_) => "Face shadow",
+        StylizationLayer::HairHighlight(_) => "Hair highlight",
     }
 }
 
@@ -170,7 +172,7 @@ fn stylization(ui: &mut Ui, m: &mut Material, images: &[ImageId]) {
             *layers = toon_default();
         }
         ui.menu_button((ICON_ADD.rich_text(), "Add layer"), |ui| {
-            let new: [(&str, StylizationLayer); 6] = [
+            let new: [(&str, StylizationLayer); 8] = [
                 (
                     "Hybrid surface",
                     StylizationLayer::HybridSurface(HybridSurface::TOON),
@@ -188,6 +190,14 @@ fn stylization(ui: &mut Ui, m: &mut Material, images: &[ImageId]) {
                 (
                     "Outline",
                     StylizationLayer::OutlineStyle(OutlineStyle::default()),
+                ),
+                (
+                    "Face shadow",
+                    StylizationLayer::FaceShadow(FaceShadow::default()),
+                ),
+                (
+                    "Hair highlight",
+                    StylizationLayer::HairHighlight(HairHighlight::default()),
                 ),
             ];
             for (name, layer) in new {
@@ -338,6 +348,33 @@ fn layer_ui(ui: &mut Ui, layer: &mut StylizationLayer, id: usize, images: &[Imag
             kv(ui, "image", format!("image {}", mc.image.index()));
             unit(ui, &mut mc.strength, "strength");
             unit(ui, &mut mc.albedo, "albedo");
+        }
+        StylizationLayer::FaceShadow(fs) => {
+            if let Some(id) = fs.sdf_texture {
+                kv(ui, "sdf image", format!("image {}", id.index()));
+            } else {
+                kv(ui, "sdf source", "vertex attribute");
+            }
+            color(ui, &mut fs.shadow_color, "shadow");
+            unit(ui, &mut fs.strength, "strength");
+            unit(ui, &mut fs.feather, "feather");
+            slider(ui, &mut fs.offset, -1.0..=1.0, "offset");
+            checkbox(ui, &mut fs.flip, "flip");
+        }
+        StylizationLayer::HairHighlight(hh) => {
+            color(ui, &mut hh.color, "color");
+            slider(ui, &mut hh.strength, 0.0..=4.0, "strength");
+            unit(ui, &mut hh.size, "size");
+            unit(ui, &mut hh.feather, "feather");
+            slider(ui, &mut hh.shift, -1.0..=1.0, "shift");
+            if let Some(id) = hh.shift_texture {
+                kv(ui, "shift image", format!("image {}", id.index()));
+                slider(ui, &mut hh.shift_scale, 0.0..=2.0, "shift scale");
+            }
+            slider(ui, &mut hh.angle, -180.0..=180.0, "angle deg");
+            color(ui, &mut hh.secondary_color, "secondary");
+            slider(ui, &mut hh.secondary_strength, 0.0..=4.0, "sec strength");
+            slider(ui, &mut hh.secondary_shift, -1.0..=1.0, "sec shift");
         }
     }
 }

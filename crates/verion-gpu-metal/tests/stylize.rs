@@ -5,9 +5,9 @@
 use verion_gpu::{Accumulation as _, PostGrade, RayTracingBackend as _};
 use verion_gpu_metal::{Error, MetalContext, Renderer};
 use verion_scene::{
-    BaseBsdf, Camera, ColorAdjust, HighlightShape, HybridSurface, IDENTITY, Image, Instance, Light,
-    MatCap, Material, Mesh, OutlineStyle, RimLight, Scene, ShadowPalette, StylizationLayer,
-    StylizedSpecular, ToonRamp,
+    BaseBsdf, Camera, ColorAdjust, FaceShadow, HairHighlight, HighlightShape, HybridSurface,
+    IDENTITY, Image, Instance, Light, MatCap, Material, Mesh, OutlineStyle, RimLight, Scene,
+    ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
 };
 use verion_stylization::{ColorGrade, Frame, PostFrame, color_grade, outline, stylize_image};
 
@@ -205,6 +205,7 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
     let gpu = r.render_stylized(&mut acc, &s, &gpu_grade).unwrap();
 
     let l = acc.lighting().unwrap();
+    let instance_transforms: Vec<_> = s.instances().iter().map(|i| i.transform).collect();
     let mut cpu = stylize_image(
         s.materials(),
         &Frame {
@@ -221,6 +222,11 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
             normal: &normals,
             albedo: &aov.albedo,
             material_id: &aov.material_id,
+            uv: &aov.uv,
+            face_sdf: &aov.face_sdf,
+            tangent: &aov.tangent,
+            object_id: &aov.object_id,
+            instance_transforms: &instance_transforms,
             images: s.images(),
             camera: *s.camera(),
             width: w as usize,
@@ -242,4 +248,240 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
 
     let err = max_diff(&gpu, &cpu);
     assert!(err < 1.0e-4, "gpu vs cpu stylize max diff: {err}");
+}
+
+#[test]
+fn gpu_face_shadow_and_hair_highlight_match_cpu_and_stay_smooth_under_motion() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+
+    // 8x4 horizontal SDF texture (0 on left, 1 on right) and 4x4 strand shift noise texture.
+    let sdf_px: Vec<[f32; 3]> = (0..4)
+        .flat_map(|_| (0..8).map(|x| [x as f32 / 7.0; 3]))
+        .collect();
+    let sdf_tex = s.add_image(Image::new(8, 4, sdf_px).unwrap());
+    let shift_px: Vec<[f32; 3]> = (0..16)
+        .map(|i| [0.2 + 0.6 * ((i * 7) % 16) as f32 / 15.0; 3])
+        .collect();
+    let shift_tex = s.add_image(Image::new(4, 4, shift_px).unwrap());
+
+    // Material 0: FaceShadow with 2D SDF texture
+    let mat_face_tex = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.95, 0.82, 0.74],
+            roughness: 0.7,
+            ..Default::default()
+        },
+        stylization: vec![
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::FaceShadow(FaceShadow {
+                sdf_texture: Some(sdf_tex),
+                shadow_color: [0.45, 0.35, 0.42],
+                feather: 0.08,
+                offset: 0.02,
+                strength: 1.0,
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    });
+
+    // Material 1: FaceShadow with per-vertex SDF attribute
+    let mat_face_vtx = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.92, 0.8, 0.72],
+            roughness: 0.7,
+            ..Default::default()
+        },
+        stylization: vec![
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::FaceShadow(FaceShadow {
+                sdf_texture: None,
+                shadow_color: [0.4, 0.32, 0.4],
+                feather: 0.06,
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    });
+
+    // Material 2: HairHighlight with shift texture, angle rotation and secondary lobe
+    let mat_hair = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.25, 0.18, 0.35],
+            roughness: 0.25,
+            ..Default::default()
+        },
+        stylization: vec![
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::HairHighlight(HairHighlight {
+                color: [1.0, 0.92, 0.85],
+                strength: 1.4,
+                size: 0.08,
+                feather: 0.03,
+                shift: -0.05,
+                shift_texture: Some(shift_tex),
+                shift_scale: 0.35,
+                angle: 12.0,
+                secondary_color: [0.7, 0.55, 0.85],
+                secondary_strength: 0.6,
+                secondary_shift: 0.2,
+            }),
+        ],
+        ..Default::default()
+    });
+
+    let quad = |cx: f32, cy: f32, half: f32, with_sdf: bool| {
+        let m = Mesh::new(
+            vec![
+                [cx - half, cy - half, 0.0],
+                [cx + half, cy - half, 0.0],
+                [cx + half, cy + half, 0.0],
+                [cx - half, cy + half, 0.0],
+            ],
+            Some(vec![[0.0, 0.0, 1.0]; 4]),
+            Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]),
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap();
+        if with_sdf {
+            m.with_face_sdf(vec![0.1, 0.9, 0.9, 0.1]).unwrap()
+        } else {
+            m
+        }
+    };
+
+    let m_tex = s.add_mesh(quad(-0.85, 0.0, 0.38, false));
+    let m_vtx = s.add_mesh(quad(0.0, 0.0, 0.38, true));
+    let m_hair = s.add_mesh(quad(0.85, 0.0, 0.38, false));
+
+    // Rotate the textured face slightly around Y to exercise instance transform handling.
+    let a = 15.0f32.to_radians();
+    let (sn, cs) = a.sin_cos();
+    let rot_y = [
+        [cs, 0.0, sn, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-sn, 0.0, cs, 0.0],
+    ];
+    let inst_tex = s
+        .add_instance(Instance {
+            mesh: m_tex,
+            material: mat_face_tex,
+            transform: rot_y,
+        })
+        .unwrap();
+    s.add_instance(Instance {
+        mesh: m_vtx,
+        material: mat_face_vtx,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_instance(Instance {
+        mesh: m_hair,
+        material: mat_hair,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    let light = s.add_light(Light::Directional {
+        direction: [-0.5, -0.2, -0.8],
+        color: [1.0, 0.98, 0.95],
+        intensity: 3.0,
+    });
+    let mut cam = Camera::default();
+    cam.transform[2][3] = 2.6;
+    s.set_camera(cam);
+
+    let (w, h) = (64, 32);
+    let mut r = Renderer::new(&ctx, &s).unwrap();
+    let mut acc = r.new_accumulation(w, h, true).unwrap();
+    r.accumulate(&mut acc, 8).unwrap();
+
+    let (normals, aov) = r.ensure_gbuffer(&mut acc).unwrap();
+    let gpu = r
+        .render_stylized(&mut acc, &s, &PostGrade::default())
+        .unwrap();
+    let l = acc.lighting().unwrap();
+    let instance_transforms: Vec<_> = s.instances().iter().map(|i| i.transform).collect();
+    let cpu = stylize_image(
+        s.materials(),
+        &Frame {
+            direct_diffuse: &l.direct_diffuse,
+            indirect_diffuse: &l.indirect_diffuse,
+            specular: &l.specular,
+            transmission: &l.transmission,
+            emission: &l.emission,
+            light_u: &l.light_u,
+            light_response: &l.light_response,
+            light_s: &l.light_s,
+            light_dir: &l.light_dir,
+            light_lit: &l.light_lit,
+            normal: &normals,
+            albedo: &aov.albedo,
+            material_id: &aov.material_id,
+            uv: &aov.uv,
+            face_sdf: &aov.face_sdf,
+            tangent: &aov.tangent,
+            object_id: &aov.object_id,
+            instance_transforms: &instance_transforms,
+            images: s.images(),
+            camera: *s.camera(),
+            width: w as usize,
+        },
+    );
+    let err = max_diff(&gpu, &cpu);
+    assert!(
+        err < 1.0e-4,
+        "gpu vs cpu face_shadow/hair_highlight max diff: {err}"
+    );
+
+    // Physical beauty (`acc.mean()`) is unaffected by FaceShadow / HairHighlight (Reference invariant).
+    let phys = acc.mean();
+    assert!(
+        max_diff(&phys, &gpu) > 0.01,
+        "stylized layers should visibly alter beauty"
+    );
+
+    // Small light + head motion produces a small, smooth change without NaN or popping.
+    let b = 17.0f32.to_radians();
+    let (sn2, cs2) = b.sin_cos();
+    s.set_instance(
+        inst_tex,
+        Instance {
+            mesh: m_tex,
+            material: mat_face_tex,
+            transform: [
+                [cs2, 0.0, sn2, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [-sn2, 0.0, cs2, 0.0],
+            ],
+        },
+    )
+    .unwrap();
+    s.set_light(
+        light,
+        Light::Directional {
+            direction: [-0.47, -0.2, -0.82],
+            color: [1.0, 0.98, 0.95],
+            intensity: 3.0,
+        },
+    );
+    let changes = s.take_changes();
+    r.update(&s, &changes).unwrap();
+    let mut acc2 = r.new_accumulation(w, h, true).unwrap();
+    r.accumulate(&mut acc2, 8).unwrap();
+    let gpu2 = r
+        .render_stylized(&mut acc2, &s, &PostGrade::default())
+        .unwrap();
+    assert!(gpu2.iter().flatten().all(|v| v.is_finite()));
+    let frame_rms = (gpu
+        .iter()
+        .zip(&gpu2)
+        .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).powi(2)))
+        .sum::<f32>()
+        / (gpu.len() * 3) as f32)
+        .sqrt();
+    assert!(
+        frame_rms < 0.25,
+        "small light/head motion should change smoothly, rms={frame_rms}"
+    );
 }

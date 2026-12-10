@@ -273,6 +273,9 @@ mod tests {
             material_id: vec![id; n],
             coverage: vec![1.0; n],
             motion: vec![motion; n],
+            uv: vec![[0.0; 2]; n],
+            face_sdf: vec![-1.0; n],
+            tangent: vec![[0.0; 3]; n],
         }
     }
 

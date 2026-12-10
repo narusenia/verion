@@ -12,12 +12,13 @@ mod postprocess;
 pub use postprocess::{ColorGrade, PostFrame, color_grade, outline, post_effects};
 
 use verion_scene::{
-    Camera, ColorAdjust, HighlightShape, HybridSurface, Image, LIGHT_SLOTS, Material, RimLight,
-    ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
+    Camera, ColorAdjust, FaceShadow, HairHighlight, HighlightShape, HybridSurface, IDENTITY, Image,
+    LIGHT_SLOTS, Material, RimLight, ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
+    Transform,
 };
 
 /// The first-hit lighting split of one pixel, in the working space (see `LightingAovs`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PixelInput {
     /// World-space unit normal of the hit (zero on the background).
     pub normal: [f32; 3],
@@ -28,6 +29,14 @@ pub struct PixelInput {
     /// World-space unit vectors of the camera's right and up axes; they orient shaped highlights.
     pub camera_right: [f32; 3],
     pub camera_up: [f32; 3],
+    /// Primary-hit UV coordinates (wrapped on texture lookup).
+    pub uv: [f32; 2],
+    /// Interpolated per-vertex Face SDF attribute (`< 0` when absent).
+    pub face_sdf: f32,
+    /// World-space unit strand tangent (UV `+V` orthogonalized against `normal`; zero when absent).
+    pub tangent: [f32; 3],
+    /// Object-to-world 3x4 transform of the hit instance (`IDENTITY` when unset).
+    pub object_transform: Transform,
     /// Base color at the hit (the Albedo AOV).
     pub albedo: [f32; 3],
     /// The material's mean indirect diffuse divided by albedo over the frame (see
@@ -48,6 +57,34 @@ pub struct PixelInput {
     pub light_dir: [[f32; 3]; LIGHT_SLOTS],
     /// Per light slot: share of the contribution that is not shadowed, the visibility of `light_s`.
     pub light_lit: [f32; LIGHT_SLOTS],
+}
+
+impl Default for PixelInput {
+    fn default() -> Self {
+        Self {
+            normal: [0.0; 3],
+            view: [0.0; 3],
+            normal_view: [0.0; 2],
+            camera_right: [0.0; 3],
+            camera_up: [0.0; 3],
+            uv: [0.0; 2],
+            face_sdf: -1.0,
+            tangent: [0.0; 3],
+            object_transform: IDENTITY,
+            albedo: [0.0; 3],
+            ambient: [0.0; 3],
+            direct_diffuse: [0.0; 3],
+            indirect_diffuse: [0.0; 3],
+            specular: [0.0; 3],
+            transmission: [0.0; 3],
+            emission: [0.0; 3],
+            light_u: [[0.0; 3]; LIGHT_SLOTS],
+            light_response: [0.0; LIGHT_SLOTS],
+            light_s: [[0.0; 3]; LIGHT_SLOTS],
+            light_dir: [[0.0; 3]; LIGHT_SLOTS],
+            light_lit: [0.0; LIGHT_SLOTS],
+        }
+    }
 }
 
 /// World-space unit vector from the surface toward the camera for every pixel, row-major from the
@@ -220,6 +257,17 @@ pub fn stylize_with(layers: &[StylizationLayer], p: &PixelInput, images: &[Image
                 let st = stylized_specular_with(sp, p, images);
                 let k = hybrid.specular;
                 specular = std::array::from_fn(|i| specular[i] + (st[i] - specular[i]) * k);
+            }
+            StylizationLayer::FaceShadow(fs) => {
+                if let Some(fd) = face_shadow_with(fs, p, images) {
+                    let k = hybrid.diffuse * fs.strength;
+                    diffuse = std::array::from_fn(|i| diffuse[i] + (fd[i] - diffuse[i]) * k);
+                }
+            }
+            StylizationLayer::HairHighlight(hh) => {
+                let hr = hair_highlight_with(hh, p, images);
+                let k = hybrid.specular;
+                specular = std::array::from_fn(|i| specular[i] + (hr[i] - specular[i]) * k);
             }
         }
     }
@@ -401,6 +449,181 @@ pub fn rim_light(rim: &RimLight, p: &PixelInput) -> [f32; 3] {
     rim.color.map(|c| c * s)
 }
 
+/// Face SDF shadow diffuse (REQ-STY-009): evaluates each light's horizontal azimuth against the
+/// head's object-space `forward`/`right` axes (transformed into world space by
+/// `p.object_transform`) and thresholds either `fs.sdf_texture` (mirrored on the left side) or
+/// `p.face_sdf` (`1 - sdf` on the left side). Returns `None` when inactive or when no SDF input
+/// is available.
+pub fn face_shadow_with(fs: &FaceShadow, p: &PixelInput, images: &[Image]) -> Option<[f32; 3]> {
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if fs.strength <= 0.0 || dot(p.normal, p.normal) < 0.5 {
+        return None;
+    }
+    let tex = match fs.sdf_texture {
+        Some(id) => Some(images.get(id.index())?),
+        None => {
+            if p.face_sdf < 0.0 {
+                return None;
+            }
+            None
+        }
+    };
+    let m = &p.object_transform;
+    let xform = |v: [f32; 3]| -> [f32; 3] {
+        std::array::from_fn(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2])
+    };
+    let wf0 = xform(fs.forward);
+    let wf_len2 = dot(wf0, wf0);
+    if wf_len2 < 1.0e-12 {
+        return None;
+    }
+    let wf = wf0.map(|v| v / wf_len2.sqrt());
+    let wr0 = xform(fs.right);
+    let wr1: [f32; 3] = std::array::from_fn(|i| wr0[i] - wf[i] * dot(wr0, wf));
+    let wr_len2 = dot(wr1, wr1);
+    if wr_len2 < 1.0e-12 {
+        return None;
+    }
+    let wr = wr1.map(|v| v / wr_len2.sqrt());
+
+    let u = p.uv[0] - p.uv[0].floor();
+    let v = p.uv[1] - p.uv[1].floor();
+    let mut face_diffuse = [0.0f32; 3];
+    for k in 0..LIGHT_SLOTS {
+        let ld = p.light_dir[k];
+        if dot(ld, ld) < 1.0e-6 {
+            for (dst, &u_c) in face_diffuse.iter_mut().zip(&p.light_u[k]) {
+                *dst += u_c * p.light_response[k];
+            }
+            continue;
+        }
+        let lx = dot(ld, wr);
+        let lz = dot(ld, wf);
+        let hlen2 = lx * lx + lz * lz;
+        let f_dot = if hlen2 > 1.0e-12 {
+            (lz / hlen2.sqrt()).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let right_side = if fs.flip { lx < 0.0 } else { lx >= 0.0 };
+        let thresh = (f_dot.acos() / std::f32::consts::PI + fs.offset).clamp(0.0, 1.0);
+        let sdf = match tex {
+            Some(img) => {
+                let su = if right_side { u } else { 1.0 - u };
+                bilinear(img, su, v)[0]
+            }
+            None => {
+                let s = p.face_sdf.clamp(0.0, 1.0);
+                if right_side { s } else { 1.0 - s }
+            }
+        };
+        let f_lit = if fs.feather > 0.0 {
+            smoothstep(thresh - 0.5 * fs.feather, thresh + 0.5 * fs.feather, sdf)
+        } else {
+            (sdf >= thresh) as u8 as f32
+        };
+        let lit = f_lit * p.light_lit[k];
+        for ((dst, &u_c), &sc) in face_diffuse
+            .iter_mut()
+            .zip(&p.light_u[k])
+            .zip(&fs.shadow_color)
+        {
+            let tint = sc + (1.0 - sc) * lit;
+            *dst += u_c * tint;
+        }
+    }
+    Some(face_diffuse)
+}
+
+/// Anisotropic Kajiya-Kay stylized hair highlight ("angel ring", REQ-STY-009) using the UV `+V`
+/// strand tangent (`p.tangent`), optional `shift_texture` and optional secondary lobe.
+pub fn hair_highlight_with(hh: &HairHighlight, p: &PixelInput, images: &[Image]) -> [f32; 3] {
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if (hh.strength <= 0.0 && hh.secondary_strength <= 0.0) || dot(p.normal, p.normal) < 0.5 {
+        return [0.0; 3];
+    }
+    let n = p.normal;
+    let t0 = if dot(p.tangent, p.tangent) > 0.25 {
+        p.tangent
+    } else if n[1].abs() < 0.9 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let mut t: [f32; 3] = std::array::from_fn(|i| t0[i] - n[i] * dot(t0, n));
+    if dot(t, t) < 1.0e-8 {
+        let fb = if n[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        t = std::array::from_fn(|i| fb[i] - n[i] * dot(fb, n));
+    }
+    let tl = dot(t, t).sqrt();
+    let t = t.map(|v| v / tl);
+    let b = [
+        n[1] * t[2] - n[2] * t[1],
+        n[2] * t[0] - n[0] * t[2],
+        n[0] * t[1] - n[1] * t[0],
+    ];
+    let (sn, cs) = hh.angle.to_radians().sin_cos();
+    let t_dir: [f32; 3] = std::array::from_fn(|i| cs * t[i] + sn * b[i]);
+
+    let tex_shift = hh
+        .shift_texture
+        .and_then(|id| images.get(id.index()))
+        .map_or(0.0, |img| {
+            let u = p.uv[0] - p.uv[0].floor();
+            let v = p.uv[1] - p.uv[1].floor();
+            (bilinear(img, u, v)[0] - 0.5) * hh.shift_scale
+        });
+
+    let shift_tangent = |sh: f32| -> [f32; 3] {
+        let s: [f32; 3] = std::array::from_fn(|i| t_dir[i] + n[i] * sh);
+        let l = dot(s, s).sqrt().max(1.0e-6);
+        s.map(|v| v / l)
+    };
+    let t1 = shift_tangent(hh.shift + tex_shift);
+    let t2 = shift_tangent(hh.secondary_shift + tex_shift);
+
+    let band = |tv: [f32; 3], hn: [f32; 3]| -> f32 {
+        let tdoth = dot(tv, hn).clamp(-1.0, 1.0);
+        let sin_th = (1.0 - tdoth * tdoth).max(0.0).sqrt();
+        let x = 1.0 - sin_th;
+        if hh.feather > 0.0 {
+            1.0 - smoothstep(hh.size - 0.5 * hh.feather, hh.size + 0.5 * hh.feather, x)
+        } else {
+            (x <= hh.size) as u8 as f32
+        }
+    };
+
+    let mut out = [0.0f32; 3];
+    for k in 0..LIGHT_SLOTS {
+        let h: [f32; 3] = std::array::from_fn(|i| p.light_dir[k][i] + p.view[i]);
+        let len2 = dot(h, h);
+        if lum(p.light_s[k]) < 1.0e-6 || len2 < 1.0e-8 {
+            continue;
+        }
+        let hn = h.map(|v| v / len2.sqrt());
+        if dot(n, hn) <= 0.0 {
+            continue;
+        }
+        if hh.strength > 0.0 {
+            let w = band(t1, hn) * p.light_lit[k] * hh.strength;
+            for (dst, &hc) in out.iter_mut().zip(&hh.color) {
+                *dst += hc * w;
+            }
+        }
+        if hh.secondary_strength > 0.0 {
+            let w = band(t2, hn) * p.light_lit[k] * hh.secondary_strength;
+            for (dst, &sc) in out.iter_mut().zip(&hh.secondary_color) {
+                *dst += sc * w;
+            }
+        }
+    }
+    out
+}
+
 /// Per-pixel inputs for a whole frame; every slice has the same length.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame<'a> {
@@ -420,6 +643,16 @@ pub struct Frame<'a> {
     pub albedo: &'a [[f32; 3]],
     /// Material index plus one; 0 (background) is left unstylized.
     pub material_id: &'a [u32],
+    /// Primary-hit UV coordinates (`&[]` when unused).
+    pub uv: &'a [[f32; 2]],
+    /// Primary-hit interpolated vertex Face SDF (`&[]` when unused).
+    pub face_sdf: &'a [f32],
+    /// Primary-hit world-space strand tangent (`&[]` when unused).
+    pub tangent: &'a [[f32; 3]],
+    /// Instance index plus one per pixel (`&[]` when unused).
+    pub object_id: &'a [u32],
+    /// Object-to-world transform per instance (`&[]` when unused).
+    pub instance_transforms: &'a [Transform],
     /// The scene's images (`Scene::images`), for layers that sample one.
     pub images: &'a [Image],
     /// The camera and image width the frame was rendered with; the height follows from the length.
@@ -518,12 +751,23 @@ pub fn stylize_image(materials: &[Material], f: &Frame) -> Vec<[f32; 3]> {
         let inv_n = 1.0 / (d[0] * d[0] + d[1] * d[1] + 1.0).sqrt();
         let view: [f32; 3] =
             std::array::from_fn(|r| -(m[r][0] * d[0] + m[r][1] * d[1] + m[r][2] * d[2]) * inv_n);
+        let object_transform = f
+            .object_id
+            .get(i)
+            .copied()
+            .and_then(|id| id.checked_sub(1))
+            .and_then(|idx| f.instance_transforms.get(idx as usize).copied())
+            .unwrap_or(IDENTITY);
         let p = PixelInput {
             normal: f.normal[i],
             view,
             normal_view: [dot3(f.normal[i], right), dot3(f.normal[i], up)],
             camera_right: right,
             camera_up: up,
+            uv: f.uv.get(i).copied().unwrap_or([0.0; 2]),
+            face_sdf: f.face_sdf.get(i).copied().unwrap_or(-1.0),
+            tangent: f.tangent.get(i).copied().unwrap_or([0.0; 3]),
+            object_transform,
             albedo: f.albedo[i],
             ambient: match f.material_id[i] {
                 0 => [0.0; 3],
@@ -992,6 +1236,11 @@ mod tests {
                 normal: &z,
                 albedo: &alb,
                 material_id: &[1, 1, 1, 1, 0],
+                uv: &[],
+                face_sdf: &[],
+                tangent: &[],
+                object_id: &[],
+                instance_transforms: &[],
                 images: &[],
                 camera: Camera::default(),
                 width: 5,
@@ -1194,6 +1443,11 @@ mod tests {
                 normal: &z,
                 albedo: &z,
                 material_id: &[0, 1, 2],
+                uv: &[],
+                face_sdf: &[],
+                tangent: &[],
+                object_id: &[],
+                instance_transforms: &[],
                 images: &[],
                 camera: Camera::default(),
                 width: 3,
@@ -1202,5 +1456,129 @@ mod tests {
         assert_eq!(out[0], [0.6 / PI; 3]); // background: untouched
         assert_eq!(out[1], [0.6 / PI; 3]); // material without layers
         assert!((out[2][0] - 1.0 / PI).abs() < 1e-6); // toon material
+    }
+
+    #[test]
+    fn face_shadow_supports_2d_texture_and_vertex_sdf_with_mirroring_and_rotation() {
+        // Horizontal linear SDF ramp image: u=0 -> 0.0, u=1 -> 1.0 (authored for +X light).
+        let img = Image::new(2, 1, vec![[0.0; 3], [1.0; 3]]).unwrap();
+        let mut scene = verion_scene::Scene::new();
+        let tex = scene.add_image(img.clone());
+        let layers_tex = [
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::FaceShadow(FaceShadow {
+                sdf_texture: Some(tex),
+                shadow_color: [0.2; 3],
+                feather: 0.0,
+                ..Default::default()
+            }),
+        ];
+        let mut p = PixelInput {
+            normal: [0.0, 0.0, 1.0],
+            view: [0.0, 0.0, 1.0],
+            uv: [0.8, 0.5], // right cheek: sdf ~ 0.8 for +X light, mirrored 0.2 for -X light
+            ..Default::default()
+        };
+        p.light_u[0] = [1.0; 3];
+        p.light_lit[0] = 1.0;
+
+        // Light from front (+Z): thresh = 0 -> lit on both sides.
+        p.light_dir[0] = [0.0, 0.0, 1.0];
+        assert!(close(
+            stylize_with(&layers_tex, &p, std::slice::from_ref(&img)),
+            [1.0; 3]
+        ));
+
+        // Light from +X (90 deg right): thresh = 0.5, sdf(0.8) = 0.8 >= 0.5 -> lit.
+        p.light_dir[0] = [1.0, 0.0, 0.0];
+        assert!(close(
+            stylize_with(&layers_tex, &p, std::slice::from_ref(&img)),
+            [1.0; 3]
+        ));
+
+        // Light from -X (90 deg left): mirrored sdf(0.2) = 0.2 < 0.5 -> shadow_color.
+        p.light_dir[0] = [-1.0, 0.0, 0.0];
+        assert!(close(
+            stylize_with(&layers_tex, &p, std::slice::from_ref(&img)),
+            [0.2; 3]
+        ));
+
+        // Rotating head 90 deg CCW around Y turns local +Z to +X, so a +X light is now straight ahead!
+        p.object_transform = [
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+        ];
+        p.light_dir[0] = [1.0, 0.0, 0.0];
+        p.uv = [0.1, 0.5]; // even far-left cheek is lit when light is straight in front of rotated head
+        assert!(close(stylize_with(&layers_tex, &p, &[img]), [1.0; 3]));
+
+        // Vertex-attribute Face SDF (no texture): sdf = 0.8 on right, 1 - 0.8 = 0.2 on left.
+        let layers_vtx = [
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::FaceShadow(FaceShadow {
+                sdf_texture: None,
+                shadow_color: [0.25; 3],
+                feather: 0.0,
+                ..Default::default()
+            }),
+        ];
+        p.object_transform = IDENTITY;
+        p.face_sdf = 0.8;
+        p.light_dir[0] = [1.0, 0.0, 0.0];
+        assert!(close(stylize(&layers_vtx, &p), [1.0; 3]));
+        p.light_dir[0] = [-1.0, 0.0, 0.0];
+        assert!(close(stylize(&layers_vtx, &p), [0.25; 3]));
+
+        // Missing vertex SDF (< 0) leaves physical diffuse untouched.
+        p.face_sdf = -1.0;
+        p.direct_diffuse = [0.6; 3];
+        assert!(close(stylize(&layers_vtx, &p), [0.6; 3]));
+    }
+
+    #[test]
+    fn hair_highlight_forms_anisotropic_angel_ring_with_shift_and_secondary_lobe() {
+        let mut p = PixelInput {
+            normal: [0.0, 0.0, 1.0],
+            view: [0.0, 0.0, 1.0],
+            tangent: [0.0, 1.0, 0.0], // strand runs vertically (+Y)
+            ..Default::default()
+        };
+        p.light_s[0] = [1.0; 3];
+        p.light_lit[0] = 1.0;
+
+        let hh = HairHighlight {
+            color: [1.0, 0.9, 0.8],
+            strength: 1.0,
+            size: 0.05,
+            feather: 0.0,
+            shift: 0.0,
+            secondary_color: [0.5, 0.4, 0.3],
+            secondary_strength: 0.5,
+            secondary_shift: 0.5,
+            ..Default::default()
+        };
+        let layers = [
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::HairHighlight(hh),
+        ];
+
+        // Light along +Z -> H = +Z, perpendicular to strand tangent +Y (T·H = 0, sin_th = 1): primary hits!
+        p.light_dir[0] = [0.0, 0.0, 1.0];
+        let at_ring = stylize(&layers, &p);
+        assert!(close(at_ring, [1.0, 0.9, 0.8]), "{at_ring:?}");
+
+        // Tilting light horizontally (+X) keeps H in the XZ plane, STILL perpendicular to +Y strand!
+        // That is the defining anisotropic "angel ring" across hair strands.
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        p.light_dir[0] = [s, 0.0, s];
+        assert!(close(stylize(&layers, &p), [1.0, 0.9, 0.8]));
+
+        // Tilting light vertically (-Y) shifts H toward -Y, hitting the secondary shifted tangent
+        // T2 = normalize((0, 1, 0.5)) where T2·H = 0 when H is along (0, -0.5, 1)!
+        // L + V = (0, -0.5, 1) -> V=(0,0,1) so L near (0, -0.8, 0.6) gives H || (0, -0.5, 1).
+        p.light_dir[0] = [0.0, -0.8, 0.6];
+        let at_secondary = stylize(&layers, &p);
+        assert!(close(at_secondary, [0.25, 0.2, 0.15]), "{at_secondary:?}");
     }
 }

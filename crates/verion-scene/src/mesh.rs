@@ -6,6 +6,9 @@ pub struct Mesh {
     positions: Vec<[f32; 3]>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
+    /// Per-vertex Face SDF scalar attribute in `0..=1` (REQ-STY-009), used when `FaceShadow` has
+    /// no 2D texture.
+    face_sdf: Option<Vec<f32>>,
     indices: Vec<u32>,
 }
 
@@ -76,8 +79,23 @@ impl Mesh {
             positions,
             normals,
             uvs,
+            face_sdf: None,
             indices,
         })
+    }
+
+    /// Attaches a per-vertex Face SDF scalar attribute (`0..=1`).
+    pub fn with_face_sdf(mut self, face_sdf: Vec<f32>) -> Result<Self, MeshError> {
+        let expected = self.positions.len();
+        if face_sdf.len() != expected {
+            return Err(MeshError::AttributeLength {
+                attribute: "face_sdf",
+                expected,
+                actual: face_sdf.len(),
+            });
+        }
+        self.face_sdf = Some(face_sdf);
+        Ok(self)
     }
 
     /// Builds a mesh from the way DCC tools store one: shared vertex positions and, per triangle
@@ -90,6 +108,17 @@ impl Mesh {
         normals: Option<&[[f32; 3]]>,
         uvs: Option<&[[f32; 2]]>,
     ) -> Result<Self, MeshError> {
+        Self::from_corners_with_face_sdf(positions, tri_vertices, normals, uvs, None)
+    }
+
+    /// Like `from_corners`, also welding an optional per-corner Face SDF scalar attribute.
+    pub fn from_corners_with_face_sdf(
+        positions: &[[f32; 3]],
+        tri_vertices: &[u32],
+        normals: Option<&[[f32; 3]]>,
+        uvs: Option<&[[f32; 2]]>,
+        face_sdf: Option<&[f32]>,
+    ) -> Result<Self, MeshError> {
         let corners = tri_vertices.len();
         let check = |attribute, actual: Option<usize>| match actual {
             Some(actual) if actual != corners => Err(MeshError::AttributeLength {
@@ -101,8 +130,9 @@ impl Mesh {
         };
         check("normals", normals.map(<[_]>::len))?;
         check("uvs", uvs.map(<[_]>::len))?;
-        let mut seen = std::collections::HashMap::<(u32, [u32; 3], [u32; 2]), u32>::new();
-        let (mut p, mut n, mut t) = (Vec::new(), Vec::new(), Vec::new());
+        check("face_sdf", face_sdf.map(<[_]>::len))?;
+        let mut seen = std::collections::HashMap::<(u32, [u32; 3], [u32; 2], u32), u32>::new();
+        let (mut p, mut n, mut t, mut s) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut indices = Vec::with_capacity(corners);
         for (c, &v) in tri_vertices.iter().enumerate() {
             let pos = *positions
@@ -111,21 +141,31 @@ impl Mesh {
                     index: v,
                     vertices: positions.len(),
                 })?;
-            let (nc, uc) = (normals.map(|a| a[c]), uvs.map(|a| a[c]));
+            let (nc, uc, sc) = (
+                normals.map(|a| a[c]),
+                uvs.map(|a| a[c]),
+                face_sdf.map(|a| a[c]),
+            );
             let key = (
                 v,
                 nc.map_or([0; 3], |a| a.map(f32::to_bits)),
                 uc.map_or([0; 2], |a| a.map(f32::to_bits)),
+                sc.map_or(0, f32::to_bits),
             );
             let next = p.len() as u32;
             indices.push(*seen.entry(key).or_insert_with(|| {
                 p.push(pos);
                 n.extend(nc);
                 t.extend(uc);
+                s.extend(sc);
                 next
             }));
         }
-        Self::new(p, normals.map(|_| n), uvs.map(|_| t), indices)
+        let mesh = Self::new(p, normals.map(|_| n), uvs.map(|_| t), indices)?;
+        match face_sdf {
+            Some(_) => mesh.with_face_sdf(s),
+            None => Ok(mesh),
+        }
     }
 
     pub fn positions(&self) -> &[[f32; 3]] {
@@ -138,6 +178,10 @@ impl Mesh {
 
     pub fn uvs(&self) -> Option<&[[f32; 2]]> {
         self.uvs.as_deref()
+    }
+
+    pub fn face_sdf(&self) -> Option<&[f32]> {
+        self.face_sdf.as_deref()
     }
 
     pub fn indices(&self) -> &[u32] {
