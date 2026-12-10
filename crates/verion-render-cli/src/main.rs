@@ -583,11 +583,7 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 anim.apply(&mut scene, *time_s);
             }
             let changes = scene.take_changes();
-            if changes.geometry
-                || changes.instance_materials
-                || !changes.materials.is_empty()
-                || changes.lights
-            {
+            if changes.geometry || changes.instance_materials || !changes.materials.is_empty() {
                 temporal_acc.reset();
                 prev_restir_acc = None;
             }
@@ -668,6 +664,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 .render_stylized(&mut acc, &scene, &post_grade)
                 .map_err(|e| format!("stylize: {e:?}"))?;
             total_stylize_s += t.elapsed().as_secs_f64();
+            if let Some(ts) = temporal_settings {
+                temporal_acc.apply(w as usize, h as usize, &mut beauty, &normals, &aov, ts);
+            }
         } else {
             let times = verion_render::finish(
                 verion_render::PostInput {
@@ -685,15 +684,13 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                         };
                         (d, stage)
                     }),
+                    temporal: temporal_settings.map(|ts| (&mut temporal_acc, ts)),
                 },
                 &mut beauty,
                 lighting.as_mut(),
             )?;
             total_denoise_s += times.denoise_s;
             total_stylize_s += times.stylize_s;
-        }
-        if let Some(ts) = temporal_settings {
-            temporal_acc.apply(w as usize, h as usize, &mut beauty, &normals, &aov, ts);
         }
 
         let space = scene.working_space();

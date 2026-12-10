@@ -3,6 +3,8 @@ use verion_gpu::{Aovs, LightingAovs};
 use verion_scene::Scene;
 use verion_stylization::ColorGrade;
 
+use crate::temporal::{TemporalAccumulator, TemporalSettings};
+
 /// Render mode. Approximations that bias the image (ReSTIR now, NRC later) live outside Reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -39,6 +41,10 @@ pub struct PostInput<'a> {
     pub aov: &'a Aovs,
     pub grade: &'a ColorGrade,
     pub denoise: Option<(&'a mut Denoiser, DenoiseStage)>,
+    /// Optional post-OIDN temporal stabilizer (M8 item 6). Applied right after OIDN and before
+    /// Stylization (for `DenoiseStage::Input`) or outline/color-grade (for `DenoiseStage::Output`
+    /// and Interactive).
+    pub temporal: Option<(&'a mut TemporalAccumulator, TemporalSettings)>,
 }
 
 /// Seconds spent in each post step.
@@ -66,6 +72,7 @@ pub fn finish(
         aov,
         grade,
         mut denoise,
+        mut temporal,
     } = input;
     let aux = Aux {
         albedo: Some(&aov.albedo),
@@ -74,13 +81,23 @@ pub fn finish(
     let err = |e: verion_denoise::Error| format!("denoise: {e}");
     let mut times = PostTimes::default();
     let t = Instant::now();
+    let mut temporal_done = false;
     if let Some((d, stage)) = denoise.as_mut() {
         match (mode, lighting.as_deref_mut()) {
-            (Mode::Stylized, Some(l)) if *stage == DenoiseStage::Input => l
-                .denoise_radiance(|planes| d.denoise_many(planes, aux, w, h))
-                .map_err(err)?,
+            (Mode::Stylized, Some(l)) if *stage == DenoiseStage::Input => {
+                l.denoise_radiance(|planes| d.denoise_many(planes, aux, w, h))
+                    .map_err(err)?;
+                if let Some((acc, ts)) = temporal.as_mut() {
+                    acc.apply_lighting(w, h, l, normals, aov, *ts, true);
+                    temporal_done = true;
+                }
+            }
             (Mode::Reference | Mode::Interactive, _) => {
-                d.denoise(beauty, aux, w, h).map_err(err)?
+                d.denoise(beauty, aux, w, h).map_err(err)?;
+                if let Some((acc, ts)) = temporal.as_mut() {
+                    acc.apply_denoised(w, h, beauty, normals, aov, *ts);
+                    temporal_done = true;
+                }
             }
             _ => {}
         }
@@ -120,6 +137,10 @@ pub fn finish(
         if let Some((d, DenoiseStage::Output)) = denoise.as_mut() {
             let t = Instant::now();
             d.denoise(beauty, aux, w, h).map_err(err)?;
+            if let Some((acc, ts)) = temporal.as_mut() {
+                acc.apply_denoised(w, h, beauty, normals, aov, *ts);
+                temporal_done = true;
+            }
             times.denoise_s += t.elapsed().as_secs_f64();
         }
         let t = Instant::now();
@@ -140,6 +161,9 @@ pub fn finish(
         );
         verion_stylization::color_grade(beauty, grade);
         times.stylize_s += t.elapsed().as_secs_f64();
+    }
+    if !temporal_done && let Some((acc, ts)) = temporal {
+        acc.apply(w, h, beauty, normals, aov, ts);
     }
     Ok(times)
 }

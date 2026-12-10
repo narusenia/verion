@@ -375,6 +375,7 @@ impl<B: RayTracingBackend> Session<B> {
                     (Some(d), Some((_, den))) => Some((den, d.stage)),
                     _ => None,
                 };
+                let temporal = s.temporal.map(|ts| (&mut self.temporal, ts));
                 times = finish(
                     PostInput {
                         scene: &scene,
@@ -385,13 +386,17 @@ impl<B: RayTracingBackend> Session<B> {
                         aov: a,
                         grade: &s.grade,
                         denoise,
+                        temporal,
                     },
                     &mut beauty,
                     lighting.as_mut(),
                 )?;
             }
         }
-        if post && let (Some(ts), Some((normals, a))) = (s.temporal, &run.aovs) {
+        if gpu_stylize
+            && post
+            && let (Some(ts), Some((normals, a))) = (s.temporal, &run.aovs)
+        {
             self.temporal
                 .apply(w as usize, h as usize, &mut beauty, normals, a, ts);
         }

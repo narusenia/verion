@@ -26,6 +26,16 @@ $cli "$out/video.gltf" -o "$out/oidn_phys.exr" --mode reference --width 512 --he
   $eval_bin "$out/ref_phys" "$out/oidn_phys" "$frames"
 } | tee -a "$out/report.txt"
 
+echo "== interactive (${frames} frames @ 24fps, ${spp} spp vs ${ref_spp} spp)" | tee -a "$out/report.txt"
+$cli "$out/video.gltf" -o "$out/restir_phys.exr" --mode interactive --width 512 --height 384 --spp "$spp" --frames "0..${frames}" --fps 24 --metrics "$out/restir_phys.json"
+$cli "$out/video.gltf" -o "$out/restir_oidn.exr" --mode interactive --width 512 --height 384 --spp "$spp" --denoise --frames "0..${frames}" --fps 24 --metrics "$out/restir_oidn.json"
+$cli "$out/video.gltf" -o "$out/restir_temp_oidn.exr" --mode interactive --width 512 --height 384 --spp "$spp" --denoise --temporal --frames "0..${frames}" --fps 24 --metrics "$out/restir_temp_oidn.json"
+{
+  $eval_bin "$out/ref_phys" "$out/restir_phys" "$frames"
+  $eval_bin "$out/ref_phys" "$out/restir_oidn" "$frames"
+  $eval_bin "$out/ref_phys" "$out/restir_temp_oidn" "$frames"
+} | tee -a "$out/report.txt"
+
 echo "== stylized (${frames} frames @ 24fps, ${spp} spp vs ${ref_spp} spp)" | tee -a "$out/report.txt"
 $cli "$out/video.gltf" -o "$out/ref_sty.exr" --mode stylized --width 512 --height 384 --spp "$ref_spp" --frames "0..${frames}" --fps 24
 $cli "$out/video.gltf" -o "$out/raw_sty.exr" --mode stylized --width 512 --height 384 --spp "$spp" --frames "0..${frames}" --fps 24 --metrics "$out/raw_sty.json"
