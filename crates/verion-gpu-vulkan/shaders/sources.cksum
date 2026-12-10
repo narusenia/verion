@@ -1,5 +1,5 @@
 shaders/aov.slang 257390343 7523
-shaders/gbuffer.slang 1169712840 8253
+shaders/gbuffer.slang 959755609 10855
 shaders/normals.slang 3106127268 4763
 shaders/nrc_adam.slang 3330883392 956
 shaders/nrc_collect.slang 2076796589 3286

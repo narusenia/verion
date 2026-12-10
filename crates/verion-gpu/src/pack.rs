@@ -119,6 +119,84 @@ impl View {
         record[16..].copy_from_slice(&self.shift);
         record
     }
+
+    /// Extended camera record for `shaders/gbuffer.slang` (34 floats):
+    /// - `0..18`: current camera (`camera_record_with_translucent`)
+    /// - `18`: `has_prev` (`1.0` when `prev` is `Some`, else `0.0`)
+    /// - `19`: `prev_tan_half_fov`
+    /// - `20..32`: previous world-to-camera row-major 3x4 affine matrix
+    /// - `32..34`: previous lens shift `(x, y)`
+    pub fn gbuffer_camera_record(
+        &self,
+        width: u32,
+        height: u32,
+        has_translucent: bool,
+        prev: Option<&Self>,
+    ) -> [f32; 34] {
+        let mut record = [0.0; 34];
+        record[..18].copy_from_slice(&self.camera_record_with_translucent(
+            width,
+            height,
+            has_translucent,
+        ));
+        if let Some(p) = prev {
+            record[18] = 1.0;
+            record[19] = p.camera[2];
+            let inv = invert_affine(&p.camera[4..16]);
+            record[20..32].copy_from_slice(&inv);
+            record[32..34].copy_from_slice(&p.shift);
+        }
+        record
+    }
+}
+
+/// Inverts a row-major 3x4 affine matrix `[r00..r03, r10..r13, r20..r23]`.
+fn invert_affine(m: &[f32]) -> [f32; 12] {
+    let (a, b, c, tx) = (m[0], m[1], m[2], m[3]);
+    let (d, e, f, ty) = (m[4], m[5], m[6], m[7]);
+    let (g, h, i, tz) = (m[8], m[9], m[10], m[11]);
+
+    let c00 = e * i - f * h;
+    let c01 = -(d * i - f * g);
+    let c02 = d * h - e * g;
+    let det = a * c00 + b * c01 + c * c02;
+    if det.abs() < 1e-20 {
+        return [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    }
+    let inv_det = 1.0 / det;
+    let r00 = c00 * inv_det;
+    let r01 = -(b * i - c * h) * inv_det;
+    let r02 = (b * f - c * e) * inv_det;
+    let r10 = c01 * inv_det;
+    let r11 = (a * i - c * g) * inv_det;
+    let r12 = -(a * f - c * d) * inv_det;
+    let r20 = c02 * inv_det;
+    let r21 = -(a * h - b * g) * inv_det;
+    let r22 = (a * e - b * d) * inv_det;
+
+    let itx = -(r00 * tx + r01 * ty + r02 * tz);
+    let ity = -(r10 * tx + r11 * ty + r12 * tz);
+    let itz = -(r20 * tx + r21 * ty + r22 * tz);
+    [r00, r01, r02, itx, r10, r11, r12, ity, r20, r21, r22, itz]
+}
+
+/// Flattens previous-frame instance transforms (12 floats per instance) for `gbuffer.slang`.
+/// Falls back to current transforms when `scene.prev_frame()` is absent or has a different count.
+pub fn pack_prev_instances(scene: &Scene) -> Vec<f32> {
+    let n = scene.instances().len();
+    let mut out = Vec::with_capacity(n * 12);
+    if let Some(prev) = scene.prev_frame()
+        && prev.instance_transforms.len() == n
+    {
+        for t in &prev.instance_transforms {
+            out.extend(t.iter().flatten().copied());
+        }
+    } else {
+        for inst in scene.instances() {
+            out.extend(inst.transform.iter().flatten().copied());
+        }
+    }
+    out
 }
 
 /// A scene flattened into the tables the kernels read.

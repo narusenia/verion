@@ -145,6 +145,8 @@ pub struct Frame {
     pub material_id: Vec<u32>,
     /// Fraction of each pixel the scene covers (alpha when the background is transparent).
     pub coverage: Vec<f32>,
+    /// Screen-space motion vector `(prev_x - cur_x, prev_y - cur_y)` in pixels.
+    pub motion: Vec<[f32; 2]>,
     pub sample_count: Option<Vec<u32>>,
     pub lighting: Option<LightingAovs>,
     pub physical: bool,
@@ -336,17 +338,19 @@ impl<B: RayTracingBackend> Session<B> {
                 )?;
             }
         }
-        let (normal, albedo, depth, object_id, material_id, coverage) = match run.aovs.as_ref() {
-            Some((n, a)) => (
-                n.clone(),
-                a.albedo.clone(),
-                a.depth.clone(),
-                a.object_id.clone(),
-                a.material_id.clone(),
-                a.coverage.clone(),
-            ),
-            None => Default::default(),
-        };
+        let (normal, albedo, depth, object_id, material_id, coverage, motion) =
+            match run.aovs.as_ref() {
+                Some((n, a)) => (
+                    n.clone(),
+                    a.albedo.clone(),
+                    a.depth.clone(),
+                    a.object_id.clone(),
+                    a.material_id.clone(),
+                    a.coverage.clone(),
+                    a.motion.clone(),
+                ),
+                None => Default::default(),
+            };
         Ok(Frame {
             width: w,
             height: h,
@@ -358,6 +362,7 @@ impl<B: RayTracingBackend> Session<B> {
             object_id,
             material_id,
             coverage,
+            motion,
             sample_count: run.acc.sample_counts(),
             lighting,
             physical: s.physical(),

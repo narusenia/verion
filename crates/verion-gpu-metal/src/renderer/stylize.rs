@@ -45,6 +45,7 @@ pub(super) struct GbufferBuffers {
     pub(super) object_ids: Obj<dyn MTLBuffer>,
     pub(super) material_ids: Obj<dyn MTLBuffer>,
     pub(super) coverage: Obj<dyn MTLBuffer>,
+    pub(super) motion: Obj<dyn MTLBuffer>,
     out_color: Obj<dyn MTLBuffer>,
     out_beauty: Obj<dyn MTLBuffer>,
 }
@@ -70,6 +71,7 @@ impl GbufferBuffers {
             object_ids: shared(pixels * size_of::<u32>())?,
             material_ids: shared(pixels * size_of::<u32>())?,
             coverage: shared(pixels * size_of::<f32>())?,
+            motion: shared(pixels * size_of::<[f32; 2]>())?,
             out_color: priv_buf(pixels * size_of::<[f32; 3]>())?,
             out_beauty: shared(pixels * size_of::<[f32; 3]>())?,
         })
@@ -77,7 +79,7 @@ impl GbufferBuffers {
 
     pub(super) fn read_host(&self, pixels: usize) -> (Vec<[f32; 3]>, Aovs) {
         // SAFETY: buffers hold `pixels` elements and the command buffer writing them completed.
-        let (ns, ad, ids, mids, cov) = unsafe {
+        let (ns, ad, ids, mids, cov, mot) = unsafe {
             (
                 std::slice::from_raw_parts(
                     self.normals.contents().as_ptr().cast::<f32>(),
@@ -96,6 +98,10 @@ impl GbufferBuffers {
                     pixels,
                 ),
                 std::slice::from_raw_parts(self.coverage.contents().as_ptr().cast::<f32>(), pixels),
+                std::slice::from_raw_parts(
+                    self.motion.contents().as_ptr().cast::<f32>(),
+                    pixels * 2,
+                ),
             )
         };
         let ad = ad.as_chunks::<4>().0;
@@ -107,6 +113,7 @@ impl GbufferBuffers {
                 object_id: ids.to_vec(),
                 material_id: mids.to_vec(),
                 coverage: cov.to_vec(),
+                motion: mot.as_chunks::<2>().0.to_vec(),
             },
         )
     }
@@ -167,9 +174,12 @@ impl Renderer {
             .map_err(Clone::clone)?;
         let camera = upload(
             &self.ctx,
-            &self
-                .view
-                .camera_record_with_translucent(width, height, self.info.has_translucent),
+            &self.view.gbuffer_camera_record(
+                width,
+                height,
+                self.info.has_translucent,
+                self.prev_view.as_ref(),
+            ),
         )?;
         let cb = self
             .ctx
@@ -184,6 +194,7 @@ impl Renderer {
             enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
         }
         self.bind_tex_heap(&enc, pipe)?;
+        let prev_pos = self.prev_positions.as_ref().unwrap_or(&self.positions);
         // SAFETY: indices match `shaders/gbuffer.slang`.
         unsafe {
             enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 1);
@@ -199,6 +210,9 @@ impl Renderer {
             enc.setBuffer_offset_atIndex(Some(&bufs.object_ids), 0, 11);
             enc.setBuffer_offset_atIndex(Some(&bufs.material_ids), 0, 12);
             enc.setBuffer_offset_atIndex(Some(&bufs.coverage), 0, 13);
+            enc.setBuffer_offset_atIndex(Some(prev_pos), 0, 14);
+            enc.setBuffer_offset_atIndex(Some(&self.prev_instances), 0, 15);
+            enc.setBuffer_offset_atIndex(Some(&bufs.motion), 0, 16);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {

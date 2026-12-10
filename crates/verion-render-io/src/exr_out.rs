@@ -50,6 +50,8 @@ pub struct ExrAovs<'a> {
     pub object_id: Option<&'a [u32]>,
     /// Material index plus one (0 = background), written as the 32-bit integer channel `MaterialId`.
     pub material_id: Option<&'a [u32]>,
+    /// Screen-space motion vector `(prev_x - cur_x, prev_y - cur_y)` in pixels, written as `Motion.X`, `Motion.Y`.
+    pub motion: Option<&'a [[f32; 2]]>,
     /// Samples each pixel took under adaptive sampling, written as the integer channel `SampleCount`.
     pub sample_count: Option<&'a [u32]>,
     pub lighting: Option<ExrLighting<'a>>,
@@ -127,6 +129,7 @@ pub fn write_exr(
         || a.depth.is_some_and(|p| p.len() != size)
         || a.object_id.is_some_and(|p| p.len() != size)
         || a.material_id.is_some_and(|p| p.len() != size)
+        || a.motion.is_some_and(|p| p.len() != size)
         || a.sample_count.is_some_and(|p| p.len() != size)
         || a.lighting.is_some_and(|l| {
             [
@@ -209,6 +212,16 @@ pub fn write_exr(
         channels.push(AnyChannel::new(
             "MaterialId",
             FlatSamples::U32(ids.to_vec()),
+        ));
+    }
+    if let Some(motion) = a.motion {
+        channels.push(AnyChannel::new(
+            "Motion.X",
+            FlatSamples::F32(motion.iter().map(|v| v[0]).collect()),
+        ));
+        channels.push(AnyChannel::new(
+            "Motion.Y",
+            FlatSamples::F32(motion.iter().map(|v| v[1]).collect()),
         ));
     }
 

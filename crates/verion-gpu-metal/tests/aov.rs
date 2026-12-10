@@ -152,4 +152,92 @@ fn gbuffer_matches_separate_normals_and_aovs() {
     assert_eq!(got_a.object_id, want_a.object_id);
     assert_eq!(got_a.material_id, want_a.material_id);
     assert_eq!(got_a.coverage, want_a.coverage);
+    assert!(got_a.motion.iter().all(|&m| m == [0.0, 0.0]));
+}
+
+#[test]
+fn gbuffer_motion_vectors_match_camera_rigid_and_deformed_motion() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    let quad = |dx: f32, dy: f32| {
+        Mesh::new(
+            vec![
+                [-2.0 + dx, -2.0 + dy, 0.0],
+                [2.0 + dx, -2.0 + dy, 0.0],
+                [2.0 + dx, 2.0 + dy, 0.0],
+                [-2.0 + dx, 2.0 + dy, 0.0],
+            ],
+            None,
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap()
+    };
+    let mesh = s.add_mesh(quad(0.0, 0.0));
+    let mat = s.add_material(colored([0.5; 3]));
+    let inst = s
+        .add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: IDENTITY,
+        })
+        .unwrap();
+    let mut cam = Camera::default();
+    cam.transform[2][3] = 3.0;
+    s.set_camera(cam);
+    let _ = s.take_changes();
+
+    let mut r = Renderer::new(&ctx, &s).unwrap();
+    let px_per_unit = (N as f32 * 0.5) / (3.0 * (cam.vertical_fov * 0.5).tan());
+    let center = (N / 2) * N + (N / 2);
+
+    // 1. Rigid instance translation (+0.2 in X -> previous pixel was to the left: negative dx)
+    s.advance_frame(verion_scene::FrameTime::at(1, 1.0 / 24.0));
+    let mut moved = IDENTITY;
+    moved[0][3] = 0.2;
+    s.set_instance(
+        inst,
+        Instance {
+            mesh,
+            material: mat,
+            transform: moved,
+        },
+    )
+    .unwrap();
+    let ch = s.take_changes();
+    r.update(&s, &ch).unwrap();
+    let (_, aov) = r.render_gbuffer(N as u32, N as u32).unwrap();
+    let want_dx = -0.2 * px_per_unit;
+    assert!(
+        (aov.motion[center][0] - want_dx).abs() < 1e-3 && aov.motion[center][1].abs() < 1e-3,
+        "rigid motion got {:?}, want ({want_dx}, 0)",
+        aov.motion[center]
+    );
+
+    // 2. Camera translation (+0.15 in X -> previous pixel was to the right: positive dx)
+    s.advance_frame(verion_scene::FrameTime::at(2, 2.0 / 24.0));
+    cam.transform[0][3] = 0.15;
+    s.set_camera(cam);
+    let ch = s.take_changes();
+    r.update(&s, &ch).unwrap();
+    let (_, aov) = r.render_gbuffer(N as u32, N as u32).unwrap();
+    let want_dx = 0.15 * px_per_unit;
+    assert!(
+        (aov.motion[center][0] - want_dx).abs() < 1e-3 && aov.motion[center][1].abs() < 1e-3,
+        "camera motion got {:?}, want ({want_dx}, 0)",
+        aov.motion[center]
+    );
+
+    // 3. Mesh deformation (+0.1 in Y -> previous vertex was lower -> larger screen Y: positive dy)
+    s.advance_frame(verion_scene::FrameTime::at(3, 3.0 / 24.0));
+    s.set_mesh(mesh, quad(0.0, 0.1));
+    let ch = s.take_changes();
+    r.update(&s, &ch).unwrap();
+    let (_, aov) = r.render_gbuffer(N as u32, N as u32).unwrap();
+    let want_dy = 0.1 * px_per_unit;
+    assert!(
+        aov.motion[center][0].abs() < 1e-3 && (aov.motion[center][1] - want_dy).abs() < 1e-3,
+        "deformed motion got {:?}, want (0, {want_dy})",
+        aov.motion[center]
+    );
 }

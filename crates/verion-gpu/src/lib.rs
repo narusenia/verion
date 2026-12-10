@@ -238,6 +238,9 @@ pub struct Aovs {
     pub material_id: Vec<u32>,
     /// Fraction of 16 stratified rays through the pixel that hit the scene (anti-aliased alpha).
     pub coverage: Vec<f32>,
+    /// Screen-space motion vector `(prev_x - cur_x, prev_y - cur_y)` in pixels; zero when there is
+    /// no previous frame or the hit projects behind the previous camera.
+    pub motion: Vec<[f32; 2]>,
 }
 
 /// First-hit lighting split (REQ-STY-006), mean per pixel, row-major from the top-left. Radiance

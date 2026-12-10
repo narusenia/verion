@@ -5,20 +5,75 @@
 #include "include/tex_heap.slang"
 
 RaytracingAccelerationStructure scene;
-StructuredBuffer<float> positions;   // xyz per vertex, all meshes concatenated
-StructuredBuffer<uint> indices;      // triangle vertex indices, all meshes concatenated
-StructuredBuffer<uint> instances;    // 16 words each: vertex offset, index offset, material, emitter base, 12 floats (row-major 3x4)
-StructuredBuffer<float> camera;      // width, height, tan(fov/2), has_translucent, 12 floats (camera-to-world 3x4), lens shift x and y
-StructuredBuffer<float> materials;   // 24 words each
-StructuredBuffer<float> uvs;         // uv per vertex (zero when a mesh has none)
-StructuredBuffer<float> vnormals;    // xyz per vertex, all meshes concatenated (zero when a mesh has none)
+StructuredBuffer<float> positions;     // xyz per vertex, all meshes concatenated
+StructuredBuffer<uint> indices;        // triangle vertex indices, all meshes concatenated
+StructuredBuffer<uint> instances;      // 16 words each: vertex offset, index offset, material, emitter base, 12 floats (row-major 3x4)
+StructuredBuffer<float> camera;        // 0..18 current camera; 18 has_prev, 19 prev_tan, 20..32 prev_w2c (3x4), 32..34 prev_shift
+StructuredBuffer<float> materials;     // 24 words each
+StructuredBuffer<float> uvs;           // uv per vertex (zero when a mesh has none)
+StructuredBuffer<float> vnormals;      // xyz per vertex, all meshes concatenated (zero when a mesh has none)
 RWStructuredBuffer<float> normalsOut;  // xyz world-space normal per pixel
 RWStructuredBuffer<float> albedoDepth; // rgb albedo then depth (distance along the camera's forward axis), per pixel
 RWStructuredBuffer<uint> objectIds;    // instance index + 1 per pixel, 0 where the ray misses
 RWStructuredBuffer<uint> materialIds;  // material index + 1 per pixel, 0 where the ray misses
 RWStructuredBuffer<float> coverage;    // fraction of 16 stratified rays through the pixel that hit something
+StructuredBuffer<float> prevPositions; // xyz per vertex of the previous frame (aliases positions when undeformed)
+StructuredBuffer<float> prevInstances; // 12 floats per instance (previous row-major 3x4 object-to-world)
+RWStructuredBuffer<float> motionOut;   // xy motion vector (prev_px - cur_px) in pixels
 
 float3 vertex(uint v) { return float3(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]); }
+
+float3 prevVertex(uint v) { return float3(prevPositions[3 * v], prevPositions[3 * v + 1], prevPositions[3 * v + 2]); }
+
+float3 prevTransformPoint(uint instIdx, float3 p)
+{
+    uint base = instIdx * 12;
+    float3 r;
+    for (uint row = 0; row < 3; row++)
+    {
+        uint o = base + 4 * row;
+        r[row] = prevInstances[o] * p.x + prevInstances[o + 1] * p.y + prevInstances[o + 2] * p.z + prevInstances[o + 3];
+    }
+    return r;
+}
+
+float2 projectPrev(float3 pPrevWorld, float w, float h, float aspect, float2 curPx)
+{
+    float3 pc;
+    for (uint r = 0; r < 3; r++)
+    {
+        uint o = 20 + 4 * r;
+        pc[r] = camera[o] * pPrevWorld.x + camera[o + 1] * pPrevWorld.y + camera[o + 2] * pPrevWorld.z + camera[o + 3];
+    }
+    if (pc.z >= -1.0e-6)
+        return float2(0.0, 0.0);
+    float prevTan = camera[19];
+    float u = pc.x / (-pc.z);
+    float v = pc.y / (-pc.z);
+    float ndcX = u / (aspect * prevTan) - camera[32];
+    float ndcY = v / prevTan - camera[33];
+    float2 prevPx = float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h);
+    return prevPx - curPx;
+}
+
+float2 projectPrevDir(float3 worldDir, float w, float h, float aspect, float2 curPx)
+{
+    float3 pc;
+    for (uint r = 0; r < 3; r++)
+    {
+        uint o = 20 + 4 * r;
+        pc[r] = camera[o] * worldDir.x + camera[o + 1] * worldDir.y + camera[o + 2] * worldDir.z;
+    }
+    if (pc.z >= -1.0e-6)
+        return float2(0.0, 0.0);
+    float prevTan = camera[19];
+    float u = pc.x / (-pc.z);
+    float v = pc.y / (-pc.z);
+    float ndcX = u / (aspect * prevTan) - camera[32];
+    float ndcY = v / prevTan - camera[33];
+    float2 prevPx = float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h);
+    return prevPx - curPx;
+}
 
 float3 vertexNormal(uint v) { return float3(vnormals[3 * v], vnormals[3 * v + 1], vnormals[3 * v + 2]); }
 
@@ -101,6 +156,8 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
     float depth = 0.0;
     uint id = 0;
     uint matId = 0;
+    bool hasPrev = camera[18] != 0.0;
+    float2 motion = float2(0.0, 0.0);
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
         uint instance = q.CommittedInstanceIndex();
@@ -130,6 +187,13 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
         float b1 = (d22 * dot(e3, e1) - d12 * dot(e3, e2)) / den;
         float b2 = (d11 * dot(e3, e2) - d12 * dot(e3, e1)) / den;
 
+        if (hasPrev)
+        {
+            float3 pObjPrev = (1.0 - b1 - b2) * prevVertex(i0) + b1 * prevVertex(i1) + b2 * prevVertex(i2);
+            float3 pWorldPrev = prevTransformPoint(instance, pObjPrev);
+            motion = projectPrev(pWorldPrev, camera[0], camera[1], aspect, px);
+        }
+
         float3 nsObj = (1.0 - b1 - b2) * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
         if (dot(nsObj, nsObj) > 1.0e-12)
         {
@@ -151,6 +215,10 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
             float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
             albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).rgb;
         }
+    }
+    else if (hasPrev)
+    {
+        motion = projectPrevDir(ray.Direction, camera[0], camera[1], aspect, px);
     }
 
     float cover = 0.0;
@@ -198,4 +266,6 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
     albedoDepth[4 * pixel + 3] = depth;
     objectIds[pixel] = id;
     materialIds[pixel] = matId;
+    motionOut[2 * pixel] = motion.x;
+    motionOut[2 * pixel + 1] = motion.y;
 }

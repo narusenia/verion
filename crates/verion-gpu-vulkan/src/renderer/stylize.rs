@@ -41,6 +41,7 @@ pub(super) struct GbufferBuffers {
     pub(super) object_ids: Buffer,
     pub(super) material_ids: Buffer,
     pub(super) coverage: Buffer,
+    pub(super) motion: Buffer,
     out_color: Buffer,
     out_beauty: Buffer,
 }
@@ -57,6 +58,7 @@ impl GbufferBuffers {
             object_ids: buf(p * 4, RESULT, "gbuffer object ids")?,
             material_ids: buf(p * 4, RESULT, "gbuffer material ids")?,
             coverage: buf(p * 4, RESULT, "gbuffer coverage")?,
+            motion: buf(p * 8, RESULT, "gbuffer motion")?,
             out_color: buf(p * 12, STORAGE, "stylize color")?,
             out_beauty: buf(p * 12, RESULT, "stylize beauty")?,
         })
@@ -70,6 +72,7 @@ impl GbufferBuffers {
         let ns = ctx.read_f32(&self.normals, pixels * 3)?;
         let ad = ctx.read_f32(&self.albedo_depth, pixels * 4)?;
         let ad = ad.as_chunks::<4>().0;
+        let mot = ctx.read_f32(&self.motion, pixels * 2)?;
         Ok((
             ns.as_chunks::<3>().0.to_vec(),
             Aovs {
@@ -78,6 +81,7 @@ impl GbufferBuffers {
                 object_id: ctx.read_u32(&self.object_ids, pixels)?,
                 material_id: ctx.read_u32(&self.material_ids, pixels)?,
                 coverage: ctx.read_f32(&self.coverage, pixels)?,
+                motion: mot.as_chunks::<2>().0.to_vec(),
             },
         ))
     }
@@ -135,7 +139,8 @@ impl Renderer {
         height: u32,
         bufs: &GbufferBuffers,
     ) -> Result<(), Error> {
-        let camera = self.camera_buffer(width, height)?;
+        let camera = self.gbuffer_camera_buffer(width, height)?;
+        let prev_pos = self.prev_positions.as_ref().unwrap_or(&self.positions);
         self.run_once(
             &self.gbuffer,
             &[
@@ -152,6 +157,9 @@ impl Renderer {
                 (10, Res::Buffer(&bufs.object_ids)),
                 (11, Res::Buffer(&bufs.material_ids)),
                 (12, Res::Buffer(&bufs.coverage)),
+                (13, Res::Buffer(prev_pos)),
+                (14, Res::Buffer(&self.prev_instances)),
+                (15, Res::Buffer(&bufs.motion)),
             ],
             (width, height),
         )

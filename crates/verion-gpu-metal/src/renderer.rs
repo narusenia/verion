@@ -158,8 +158,10 @@ pub struct Renderer {
     texture_images: Vec<usize>,
     env_key: Option<(usize, u32)>,
     positions: Obj<dyn MTLBuffer>,
+    prev_positions: Option<Obj<dyn MTLBuffer>>,
     indices: Obj<dyn MTLBuffer>,
     instances: Obj<dyn MTLBuffer>,
+    prev_instances: Obj<dyn MTLBuffer>,
     materials: Obj<dyn MTLBuffer>,
     lights: Obj<dyn MTLBuffer>,
     emitters: Obj<dyn MTLBuffer>,
@@ -171,6 +173,7 @@ pub struct Renderer {
     tex_info: Obj<dyn MTLBuffer>,
     info: SceneInfo,
     view: View,
+    prev_view: Option<View>,
     multiscatter: bool,
     normals: OnceCell<Result<Pipeline, Error>>,
     aov: OnceCell<Result<Pipeline, Error>>,
@@ -249,8 +252,10 @@ impl Renderer {
         Ok(Self {
             ctx: ctx.clone(),
             positions: upload(ctx, &packed.positions)?,
+            prev_positions: None,
             indices: upload(ctx, &packed.indices)?,
             instances: upload(ctx, &packed.instances)?,
+            prev_instances: upload(ctx, &pack::pack_prev_instances(scene))?,
             tlas,
             blases,
             meshes: packed.meshes.clone(),
@@ -271,6 +276,7 @@ impl Renderer {
             emit_cdf: upload(ctx, &packed.emit_cdf)?,
             info: packed.info,
             view: packed.view,
+            prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
             multiscatter: true,
             normals: pipelines.0,
             aov: pipelines.1,
@@ -314,10 +320,16 @@ impl Renderer {
         if plan.camera {
             self.view = View::new(scene.camera());
         }
+        self.prev_view = scene.prev_frame().map(|p| View::new(&p.camera));
+        if scene.prev_frame().is_some() {
+            let prev_inst = pack::pack_prev_instances(scene);
+            self.prev_instances = upload(&self.ctx, &prev_inst)?;
+        }
         if plan.full {
             let ctx = self.ctx.clone();
             let mut fresh = Self::build(&ctx, scene, Some(self))?;
             fresh.view = self.view;
+            fresh.prev_view = self.prev_view;
             fresh.multiscatter = self.multiscatter;
             fresh.integrator = self.integrator;
             fresh.stage_timing = self.stage_timing;
@@ -331,6 +343,23 @@ impl Renderer {
             return Ok(report);
         }
         if plan.vertices {
+            // Snapshot previous vertex positions before overwriting them so gbuffer can compute
+            // accurate motion vectors for deformed meshes.
+            let len = self.positions.length();
+            let snap = self
+                .ctx
+                .device
+                .newBufferWithLength_options(len, MTLResourceOptions::StorageModeShared)
+                .ok_or(Error::Resource("prev positions"))?;
+            // SAFETY: both buffers are `StorageModeShared` with length `len` and no GPU work is running.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.positions.contents().as_ptr().cast::<u8>(),
+                    snap.contents().as_ptr().cast::<u8>(),
+                    len,
+                );
+            }
+            self.prev_positions = Some(snap);
             for &m in &plan.blases {
                 let mesh = &scene.meshes()[m];
                 let r = self.meshes[m];
@@ -434,6 +463,9 @@ impl Renderer {
                 self.tlas = Tlas::build(&self.ctx, &refs, &insts)?;
                 report.tlas_built = true;
             }
+        }
+        if !plan.vertices {
+            self.prev_positions = None;
         }
         Ok(report)
     }
@@ -1080,6 +1112,7 @@ impl RayTracingBackend for Renderer {
             object_id: ids.to_vec(),
             material_id: mids.to_vec(),
             coverage: cov.to_vec(),
+            motion: vec![[0.0; 2]; pixels],
         })
     }
 
@@ -1094,9 +1127,12 @@ impl RayTracingBackend for Renderer {
             .map_err(Clone::clone)?;
         let camera = upload(
             &self.ctx,
-            &self
-                .view
-                .camera_record_with_translucent(width, height, self.info.has_translucent),
+            &self.view.gbuffer_camera_record(
+                width,
+                height,
+                self.info.has_translucent,
+                self.prev_view.as_ref(),
+            ),
         )?;
 
         let pixels = width as usize * height as usize;
@@ -1111,6 +1147,7 @@ impl RayTracingBackend for Renderer {
         let ids = buffer(pixels * size_of::<u32>())?;
         let material_ids = buffer(pixels * size_of::<u32>())?;
         let coverage = buffer(pixels * size_of::<f32>())?;
+        let motion_out = buffer(pixels * size_of::<[f32; 2]>())?;
 
         let cb = self
             .ctx
@@ -1125,6 +1162,7 @@ impl RayTracingBackend for Renderer {
             enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
         }
         self.bind_tex_heap(&enc, pipe)?;
+        let prev_pos = self.prev_positions.as_ref().unwrap_or(&self.positions);
         // SAFETY: indices match the `[[buffer(n)]]` order in `shaders/gbuffer.slang`.
         unsafe {
             enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 1);
@@ -1140,6 +1178,9 @@ impl RayTracingBackend for Renderer {
             enc.setBuffer_offset_atIndex(Some(&ids), 0, 11);
             enc.setBuffer_offset_atIndex(Some(&material_ids), 0, 12);
             enc.setBuffer_offset_atIndex(Some(&coverage), 0, 13);
+            enc.setBuffer_offset_atIndex(Some(prev_pos), 0, 14);
+            enc.setBuffer_offset_atIndex(Some(&self.prev_instances), 0, 15);
+            enc.setBuffer_offset_atIndex(Some(&motion_out), 0, 16);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {
@@ -1158,7 +1199,7 @@ impl RayTracingBackend for Renderer {
         cb.waitUntilCompleted();
 
         // SAFETY: buffers hold `pixels` outputs and the command buffer has completed.
-        let (ns, ad, ids, mids, cov) = unsafe {
+        let (ns, ad, ids, mids, cov, mot) = unsafe {
             (
                 std::slice::from_raw_parts(
                     normals_out.contents().as_ptr().cast::<f32>(),
@@ -1171,6 +1212,10 @@ impl RayTracingBackend for Renderer {
                 std::slice::from_raw_parts(ids.contents().as_ptr().cast::<u32>(), pixels),
                 std::slice::from_raw_parts(material_ids.contents().as_ptr().cast::<u32>(), pixels),
                 std::slice::from_raw_parts(coverage.contents().as_ptr().cast::<f32>(), pixels),
+                std::slice::from_raw_parts(
+                    motion_out.contents().as_ptr().cast::<f32>(),
+                    pixels * 2,
+                ),
             )
         };
         let ad = ad.as_chunks::<4>().0;
@@ -1182,6 +1227,7 @@ impl RayTracingBackend for Renderer {
                 object_id: ids.to_vec(),
                 material_id: mids.to_vec(),
                 coverage: cov.to_vec(),
+                motion: mot.as_chunks::<2>().0.to_vec(),
             },
         ))
     }

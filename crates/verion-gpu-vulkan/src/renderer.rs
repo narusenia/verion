@@ -69,8 +69,10 @@ pub struct Renderer {
     texture_images: Vec<usize>,
     env_key: Option<(usize, u32)>,
     positions: Buffer,
+    prev_positions: Option<Buffer>,
     indices: Buffer,
     instances: Buffer,
+    prev_instances: Buffer,
     materials: Buffer,
     lights: Buffer,
     emitters: Buffer,
@@ -86,6 +88,7 @@ pub struct Renderer {
     dummy: Buffer,
     info: SceneInfo,
     view: View,
+    prev_view: Option<View>,
     multiscatter: bool,
     normals: Pipeline,
     aov: Pipeline,
@@ -115,6 +118,8 @@ impl Renderer {
         let positions = up.buffer(&packed.positions, geometry, "positions")?;
         let indices = up.buffer(&packed.indices, geometry, "indices")?;
         let instances = up.buffer(&packed.instances, STORAGE, "instances")?;
+        let prev_instances =
+            up.buffer(&pack::pack_prev_instances(scene), STORAGE, "prev instances")?;
         let materials = up.buffer(&packed.materials, STORAGE, "materials")?;
         let lights = up.buffer(&packed.lights, STORAGE, "lights")?;
         let emitters = up.buffer(&packed.emitters, STORAGE, "emitters")?;
@@ -138,8 +143,10 @@ impl Renderer {
             texture_images: packed.texture_images.clone(),
             env_key: pack::env_key(scene),
             positions,
+            prev_positions: None,
             indices,
             instances,
+            prev_instances,
             materials,
             lights,
             emitters,
@@ -154,6 +161,7 @@ impl Renderer {
             dummy: ctx.zeroed(16, STORAGE, "dummy")?,
             info: packed.info,
             view: packed.view,
+            prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
             multiscatter: true,
             normals: pipe("normals", None)?,
             aov: pipe("aov", None)?,
@@ -248,6 +256,22 @@ impl Renderer {
                 d.cmd_dispatch(cmd, groups(width, 8), groups(height, 8), 1);
             }
         })
+    }
+
+    fn gbuffer_camera_buffer(&self, width: u32, height: u32) -> Result<Buffer, Error> {
+        let mut up = Upload::new(&self.ctx);
+        let camera = up.buffer(
+            &self.view.gbuffer_camera_record(
+                width,
+                height,
+                self.info.has_translucent,
+                self.prev_view.as_ref(),
+            ),
+            STORAGE,
+            "gbuffer camera",
+        )?;
+        up.flush()?;
+        Ok(camera)
     }
 
     fn camera_buffer(&self, width: u32, height: u32) -> Result<Buffer, Error> {
@@ -466,6 +490,11 @@ impl RayTracingBackend for Renderer {
         if plan.camera {
             self.view = View::new(scene.camera());
         }
+        self.prev_view = scene.prev_frame().map(|p| View::new(&p.camera));
+        if scene.prev_frame().is_some() {
+            let prev_inst = pack::pack_prev_instances(scene);
+            self.prev_instances = put(&self.ctx, &prev_inst, STORAGE, "prev instances")?;
+        }
         let ctx = self.ctx.clone();
         let size = |n: usize| n * 4;
         if plan.vertices {
@@ -473,7 +502,9 @@ impl RayTracingBackend for Renderer {
             let geometry =
                 STORAGE | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR;
             let mut up = Upload::new(&ctx);
-            self.positions = up.buffer(&g.positions, geometry, "positions")?;
+            let new_positions = up.buffer(&g.positions, geometry, "positions")?;
+            let old_positions = std::mem::replace(&mut self.positions, new_positions);
+            self.prev_positions = (!plan.full).then_some(old_positions);
             self.uvs = up.buffer(&g.uvs, STORAGE, "uvs")?;
             self.vnormals = up.buffer(&g.vnormals, STORAGE, "vertex normals")?;
             report.bytes_uploaded += size(g.positions.len() + g.uvs.len() + g.vnormals.len());
@@ -557,6 +588,9 @@ impl RayTracingBackend for Renderer {
                 self.tlas = accel::build_tlas(&ctx, &self.blases, &tlas)?;
                 report.tlas_built = true;
             }
+        }
+        if !plan.vertices {
+            self.prev_positions = None;
         }
         Ok(report)
     }
@@ -986,6 +1020,7 @@ impl RayTracingBackend for Renderer {
             object_id: self.ctx.read_u32(&ids, pixels)?,
             material_id: self.ctx.read_u32(&material_ids, pixels)?,
             coverage: self.ctx.read_f32(&coverage, pixels)?,
+            motion: vec![[0.0; 2]; pixels],
         })
     }
 
@@ -993,7 +1028,7 @@ impl RayTracingBackend for Renderer {
         if width == 0 || height == 0 {
             return Err(Error::Scene("image size must be non-zero".into()));
         }
-        let camera = self.camera_buffer(width, height)?;
+        let camera = self.gbuffer_camera_buffer(width, height)?;
         let pixels = width as usize * height as usize;
         let normals_out = self.ctx.zeroed(pixels as u64 * 12, RESULT, "normals")?;
         let albedo_depth = self
@@ -1002,6 +1037,8 @@ impl RayTracingBackend for Renderer {
         let ids = self.ctx.zeroed(pixels as u64 * 4, RESULT, "object ids")?;
         let material_ids = self.ctx.zeroed(pixels as u64 * 4, RESULT, "material ids")?;
         let coverage = self.ctx.zeroed(pixels as u64 * 4, RESULT, "coverage")?;
+        let motion_out = self.ctx.zeroed(pixels as u64 * 8, RESULT, "motion")?;
+        let prev_pos = self.prev_positions.as_ref().unwrap_or(&self.positions);
         self.run_once(
             &self.gbuffer,
             &[
@@ -1018,12 +1055,16 @@ impl RayTracingBackend for Renderer {
                 (10, Res::Buffer(&ids)),
                 (11, Res::Buffer(&material_ids)),
                 (12, Res::Buffer(&coverage)),
+                (13, Res::Buffer(prev_pos)),
+                (14, Res::Buffer(&self.prev_instances)),
+                (15, Res::Buffer(&motion_out)),
             ],
             (width, height),
         )?;
         let ns = self.ctx.read_f32(&normals_out, pixels * 3)?;
         let ad = self.ctx.read_f32(&albedo_depth, pixels * 4)?;
         let ad = ad.as_chunks::<4>().0;
+        let mot = self.ctx.read_f32(&motion_out, pixels * 2)?;
         Ok((
             ns.as_chunks::<3>().0.to_vec(),
             Aovs {
@@ -1032,6 +1073,7 @@ impl RayTracingBackend for Renderer {
                 object_id: self.ctx.read_u32(&ids, pixels)?,
                 material_id: self.ctx.read_u32(&material_ids, pixels)?,
                 coverage: self.ctx.read_f32(&coverage, pixels)?,
+                motion: mot.as_chunks::<2>().0.to_vec(),
             },
         ))
     }

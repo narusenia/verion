@@ -62,6 +62,7 @@ pub struct VerionFrame {
     object_id: Option<Vec<u32>>,
     material_id: Option<Vec<u32>>,
     coverage: Option<Vec<f32>>,
+    motion: Option<Vec<f32>>,
     sample_count: Option<Vec<u32>>,
     lighting: Option<LightingBuffers>,
 }
@@ -95,6 +96,7 @@ impl VerionFrame {
             object_id: has_aovs.then_some(f.object_id),
             material_id: has_aovs.then_some(f.material_id),
             coverage: has_aovs.then_some(f.coverage),
+            motion: has_aovs.then(|| f.motion.iter().flatten().copied().collect()),
             sample_count: f.sample_count,
             lighting,
         }
@@ -822,6 +824,24 @@ pub unsafe extern "C" fn verion_frame_coverage(frame: *const VerionFrame) -> *co
         // SAFETY: `frame` is non-null.
         unsafe { &*frame }
             .coverage
+            .as_ref()
+            .map_or(ptr::null(), Vec::as_ptr)
+    }
+}
+
+/// Returns `(height, width, 2)` screen-space motion vectors `(prev_x - cur_x, prev_y - cur_y)` in
+/// pixels, or `NULL` when G-Buffer AOVs were not captured.
+///
+/// # Safety
+/// `frame` must be `NULL` or a valid `VerionFrame` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_frame_motion(frame: *const VerionFrame) -> *const f32 {
+    if frame.is_null() {
+        ptr::null()
+    } else {
+        // SAFETY: `frame` is non-null.
+        unsafe { &*frame }
+            .motion
             .as_ref()
             .map_or(ptr::null(), Vec::as_ptr)
     }

@@ -417,6 +417,13 @@ impl Job {
             put(py, &d, "object_id", f.object_id, &[h, w])?;
             put(py, &d, "material_id", f.material_id, &[h, w])?;
             put(py, &d, "coverage", f.coverage, &[h, w])?;
+            put(
+                py,
+                &d,
+                "motion",
+                f.motion.iter().flatten().copied().collect(),
+                &[h, w, 2],
+            )?;
         }
         if let Some(c) = f.sample_count {
             put(py, &d, "sample_count", c, &[h, w])?;

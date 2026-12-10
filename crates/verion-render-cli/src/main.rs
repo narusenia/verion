@@ -602,6 +602,7 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 depth: Some(&aov.depth),
                 object_id: Some(&aov.object_id),
                 material_id: Some(&aov.material_id),
+                motion: Some(&aov.motion),
                 sample_count: sample_count.as_deref(),
                 lighting: lighting.as_ref().map(|l| ExrLighting {
                     direct_diffuse: &l.direct_diffuse,

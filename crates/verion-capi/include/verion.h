@@ -419,6 +419,15 @@ const uint32_t *verion_frame_material_id(const struct VerionFrame *frame);
 const float *verion_frame_coverage(const struct VerionFrame *frame);
 
 /**
+ * Returns `(height, width, 2)` screen-space motion vectors `(prev_x - cur_x, prev_y - cur_y)` in
+ * pixels, or `NULL` when G-Buffer AOVs were not captured.
+ *
+ * # Safety
+ * `frame` must be `NULL` or a valid `VerionFrame` pointer.
+ */
+const float *verion_frame_motion(const struct VerionFrame *frame);
+
+/**
  * # Safety
  * `frame` must be `NULL` or a valid `VerionFrame` pointer.
  */
