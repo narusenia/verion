@@ -2855,6 +2855,7 @@ dependencies = [
  "verion-gpu",
  "verion-gpu-metal",
  "verion-gpu-vulkan",
+ "verion-render",
  "verion-render-io",
  "verion-scene",
  "verion-stylization",
