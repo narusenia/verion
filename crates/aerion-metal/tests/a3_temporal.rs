@@ -1,9 +1,13 @@
 #![cfg(target_os = "macos")]
 
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 use aerion_core::{FrameBudget, TemporalOptions};
 use aerion_metal::{AerionRenderer, MetalContext, MetalRenderScene, RenderOptions};
+
+// Keep the two GPU tests in this binary from overlapping on the same Metal queue while
+// measuring strict 60 FPS frame budgets.
+static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn metal_ctx() -> Option<MetalContext> {
     match MetalContext::new() {
@@ -27,6 +31,7 @@ fn frame_diff_mae(a: &[[f32; 3]], b: &[[f32; 3]]) -> f64 {
 
 #[test]
 fn svgf_temporal_and_atrous_cut_area_light_flicker_without_ghosting() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ctx) = metal_ctx() else { return };
     let path = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -121,6 +126,7 @@ fn svgf_temporal_and_atrous_cut_area_light_flicker_without_ghosting() {
 
 #[test]
 fn decoupled_upscaling_preserves_native_1080p_stylized_edges_and_runs_above_60fps() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ctx) = metal_ctx() else { return };
     let path = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -144,11 +150,11 @@ fn decoupled_upscaling_preserves_native_1080p_stylized_edges_and_runs_above_60fp
         render_scale: 1.0,
     };
     let mut t_native = None;
-    for f in 0..5 {
+    for f in 0..8 {
         let t = renderer
             .render(&rscene, &scene, opts_native)
             .expect("native 1080p");
-        if f >= 2
+        if f >= 3
             && t_native
                 .as_ref()
                 .is_none_or(|b: &aerion_core::FrameTimings| t.total_gpu_ms < b.total_gpu_ms)
@@ -171,11 +177,11 @@ fn decoupled_upscaling_preserves_native_1080p_stylized_edges_and_runs_above_60fp
         render_scale: 0.67,
     };
     let mut t_up = None;
-    for f in 0..5 {
+    for f in 0..8 {
         let t = renderer
             .render(&rscene, &scene, opts_up)
             .expect("upscaled 1080p");
-        if f >= 2
+        if f >= 3
             && t_up
                 .as_ref()
                 .is_none_or(|b: &aerion_core::FrameTimings| t.total_gpu_ms < b.total_gpu_ms)

@@ -16,7 +16,7 @@ use objc2_metal::{
     MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
     MTLComputeCommandEncoder, MTLComputePipelineState, MTLCullMode, MTLDepthStencilDescriptor,
     MTLDepthStencilState, MTLDevice, MTLFunction, MTLIndexType, MTLLibrary, MTLLoadAction,
-    MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLResourceUsage,
     MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
     MTLTextureUsage,
@@ -586,6 +586,7 @@ pub struct AerionRenderer {
     clear_gi_cache: bool,
     gi_fast_decay_frames: u32,
     last_scene_rev: u64,
+    last_full_scene_rev: u64,
     stylize_tables: Option<StylizeTables>,
     dummy_stats: Obj<dyn MTLBuffer>,
     graph: Option<FrameGraph>,
@@ -675,6 +676,7 @@ impl AerionRenderer {
             clear_gi_cache: true,
             gi_fast_decay_frames: 0,
             last_scene_rev: 0,
+            last_full_scene_rev: 0,
             stylize_tables: None,
             dummy_stats,
             graph: None,
@@ -693,6 +695,7 @@ impl AerionRenderer {
         self.has_history = false;
         self.last_view = None;
         self.last_view_proj = None;
+        self.last_full_scene_rev = 0;
         self.hiz_valid = false;
         self.clear_gi_cache = true;
         self.frame_index = 0;
@@ -722,8 +725,11 @@ impl AerionRenderer {
         let temporal_on = opts.temporal.enabled;
         let compose = temporal_on || upscaling;
         let dof_coc = stylize::dof_coc_scale(scene, h);
+        let shutter_frac = verion_gpu::pack::shutter_fraction(scene);
+        let motion_blur_on = shutter_frac > 0.0 && rscene.prev_view().is_some();
         let aa_on = opts.anti_aliasing;
-        let post_on = opts.stylized || opts.grade.has_effects() || dof_coc > 0.0 || aa_on;
+        let post_on =
+            opts.stylized || opts.grade.has_effects() || dof_coc > 0.0 || motion_blur_on || aa_on;
         let atrous_iters = if temporal_on {
             opts.temporal.atrous_iterations.min(3)
         } else {
@@ -852,7 +858,17 @@ impl AerionRenderer {
             _pad: [0; 3],
         };
 
-        let prev_view = rscene.prev_view().or(self.last_view.as_ref());
+        let lighting_changed =
+            self.last_scene_rev != 0 && self.last_scene_rev != rscene.lighting_rev();
+        let static_frame =
+            !lighting_changed && self.has_history && self.last_full_scene_rev == rscene.scene_rev();
+        let prev_view = if motion_blur_on {
+            rscene.prev_view()
+        } else if static_frame {
+            Some(rscene.view())
+        } else {
+            self.last_view.as_ref().or(rscene.prev_view())
+        };
 
         let mut direct_opts = opts;
         // When A4 Hybrid GI is active, it integrates exact sky/HDRI indirect light physically,
@@ -874,8 +890,6 @@ impl AerionRenderer {
         );
         let resolve_params_buf = upload_shared(&self.ctx, &resolve_params)?;
 
-        let lighting_changed =
-            self.last_scene_rev != 0 && self.last_scene_rev != rscene.lighting_rev();
         if lighting_changed {
             self.has_history = false;
             self.hiz_valid = false;
@@ -939,9 +953,15 @@ impl AerionRenderer {
         };
 
         let gbuf_params_buf = if upscaling {
+            // Native-res G-Buffer only needs motion vectors when screen-space Motion Blur is active.
+            let gbuf_prev = if motion_blur_on {
+                rscene.prev_view()
+            } else {
+                None
+            };
             let gp = build_resolve_params(
                 rscene,
-                prev_view,
+                gbuf_prev,
                 w,
                 h,
                 w,
@@ -968,11 +988,19 @@ impl AerionRenderer {
             sty_params[35] = u32::from(opts.stylized)
                 | (u32::from(aa_on) << 1)
                 | ((self.frame_index & 0x00FF_FFFF) << 8);
+            sty_params[36] = if motion_blur_on {
+                shutter_frac.to_bits()
+            } else {
+                0.0f32.to_bits()
+            };
         }
 
         let cur_slot = if temporal_on { self.cur_slot } else { 0 };
         let prev_slot = if temporal_on { 1 - cur_slot } else { 0 };
-        let has_history = temporal_on && self.has_history;
+        // On a moving shutter frame, `curMotion` holds shutter velocity rather than frame-to-frame
+        // reprojection, so start fresh temporal history; once static (e.g. paused animation frame),
+        // `static_frame` accumulates GI cleanly in-place with zero motion drift.
+        let has_history = temporal_on && self.has_history && (!motion_blur_on || static_frame);
 
         let irrad_src = if !temporal_on {
             InternalIrradSource::Raw
@@ -1161,7 +1189,6 @@ impl AerionRenderer {
                 }
                 enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_gbuf {
-                let pipes = temp_pipes.ok_or(Error::Resource("temporal pipelines"))?;
                 let ng = outs
                     .native_gbuf
                     .as_ref()
@@ -1169,18 +1196,36 @@ impl AerionRenderer {
                 let gp = gbuf_params_buf
                     .as_ref()
                     .ok_or(Error::Resource("gbuf params"))?;
-                let tex_arg = gbuf_tex_arg.ok_or(Error::Resource("gbuf tex arg"))?;
-                encode_gbuffer(
-                    pass.cmd,
-                    &pipes.gbuffer,
-                    tex_arg,
-                    pass.resources.texture(fg.vbuf)?,
-                    rscene,
-                    gp,
-                    ng,
-                    w,
-                    h,
-                )?;
+                if motion_blur_on {
+                    // Use `resolve_direct` with `skip_lighting = true` so native `ng.motion` is
+                    // populated for decoupled Motion Blur while keeping `resolve_gbuffer` lean.
+                    encode_resolve(
+                        pass.cmd,
+                        resolve_pipe,
+                        resolve_tex_arg,
+                        pass.resources.texture(fg.vbuf)?,
+                        rscene,
+                        gp,
+                        outs,
+                        ng,
+                        w,
+                        h,
+                    )?;
+                } else {
+                    let pipes = temp_pipes.ok_or(Error::Resource("temporal pipelines"))?;
+                    let tex_arg = gbuf_tex_arg.ok_or(Error::Resource("gbuf tex arg"))?;
+                    encode_gbuffer(
+                        pass.cmd,
+                        &pipes.gbuffer,
+                        tex_arg,
+                        pass.resources.texture(fg.vbuf)?,
+                        rscene,
+                        gp,
+                        ng,
+                        w,
+                        h,
+                    )?;
+                }
             } else if pass.pass_id == fg.p_resolve {
                 encode_resolve(
                     pass.cmd,
@@ -1303,8 +1348,8 @@ impl AerionRenderer {
                     low_h,
                     u32::from(has_history),
                     opts.temporal.max_history.max(1),
-                    0,
-                    0,
+                    u32::from(static_frame),
+                    u32::from(gi_on),
                     0,
                     0,
                 ];
@@ -1347,13 +1392,8 @@ impl AerionRenderer {
                 let cur = &outs.slots[cur_slot];
                 let cur_hist = cur.hist.as_ref().ok_or(Error::Resource("cur hist"))?;
                 let atrous = outs.atrous.as_ref().ok_or(Error::Resource("atrous"))?;
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
-                enc.setComputePipelineState(&pipes.atrous);
-
-                for iter in 0..atrous_iters {
+                let run_atrous_iter = |enc: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+                                       iter: u32| {
                     let step = 1u32 << iter;
                     let src = if iter == 0 {
                         cur_hist
@@ -1365,7 +1405,7 @@ impl AerionRenderer {
                         low_w,
                         low_h,
                         step,
-                        0,
+                        u32::from(gi_on),
                         4.0f32.to_bits(),
                         64.0f32.to_bits(),
                         0.02f32.to_bits(),
@@ -1389,9 +1429,73 @@ impl AerionRenderer {
                         enc.setTexture_atIndex(Some(&dst.spec), 8);
                         enc.setTexture_atIndex(Some(&dst.moments), 9);
                     }
-                    dispatch_2d(&enc, low_w, low_h);
+                    dispatch_2d(enc, low_w, low_h);
+                };
+                let blit_indirect_feedback = || -> Result<(), Error> {
+                    // SVGF 1st-iteration Indirect GI feedback: copy lightly filtered indirect GI
+                    // back into `cur_hist.indirect` for next frame's temporal input while leaving
+                    // Direct shadows and Specular reflections razor-sharp.
+                    let blit = pass
+                        .cmd
+                        .blitCommandEncoder()
+                        .ok_or(Error::Resource("blit encoder"))?;
+                    let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+                    let size = MTLSize {
+                        width: low_w as usize,
+                        height: low_h as usize,
+                        depth: 1,
+                    };
+                    // SAFETY: both textures are RGBA16Float of identical `(low_w, low_h)` size.
+                    unsafe {
+                        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                            &atrous[0].indirect,
+                            0,
+                            0,
+                            origin,
+                            size,
+                            &cur_hist.indirect,
+                            0,
+                            0,
+                            origin,
+                        );
+                    }
+                    blit.endEncoding();
+                    Ok(())
+                };
+
+                if atrous_iters <= 2 || !gi_on {
+                    let enc = pass
+                        .cmd
+                        .computeCommandEncoder()
+                        .ok_or(Error::Resource("compute encoder"))?;
+                    enc.setComputePipelineState(&pipes.atrous);
+                    for iter in 0..atrous_iters {
+                        run_atrous_iter(&enc, iter);
+                    }
+                    enc.endEncoding();
+                    if gi_on && atrous_iters >= 1 {
+                        blit_indirect_feedback()?;
+                    }
+                } else {
+                    let enc = pass
+                        .cmd
+                        .computeCommandEncoder()
+                        .ok_or(Error::Resource("compute encoder"))?;
+                    enc.setComputePipelineState(&pipes.atrous);
+                    run_atrous_iter(&enc, 0);
+                    enc.endEncoding();
+                    blit_indirect_feedback()?;
+
+                    let enc2 = pass
+                        .cmd
+                        .computeCommandEncoder()
+                        .ok_or(Error::Resource("compute encoder"))?;
+                    enc2.setComputePipelineState(&pipes.atrous);
+                    for iter in 1..atrous_iters {
+                        run_atrous_iter(&enc2, iter);
+                    }
+                    enc2.endEncoding();
                 }
-                enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_upsample {
                 let pipes = temp_pipes.ok_or(Error::Resource("temporal pipelines"))?;
                 let (lo_dir, lo_ind, lo_spc) = select_irrad(outs, irrad_src);
@@ -1405,7 +1509,7 @@ impl AerionRenderer {
                     u32::from(opts.write_lighting),
                     slot_mask,
                     u32::from(opts.stylized),
-                    0,
+                    u32::from(gi_on) | (u32::from(rscene.info().emitter_count > 0) << 1),
                 ];
                 let enc = pass
                     .cmd
@@ -1558,7 +1662,7 @@ impl AerionRenderer {
                     .computeCommandEncoder()
                     .ok_or(Error::Resource("compute encoder"))?;
                 enc.setComputePipelineState(&pipes.postprocess);
-                // SAFETY: bindings 0..11 match `shaders/postprocess.slang`.
+                // SAFETY: bindings 0..12 match `shaders/postprocess.slang`.
                 unsafe {
                     enc.setBytes_length_atIndex(
                         NonNull::from(&sty_params).cast(),
@@ -1576,6 +1680,7 @@ impl AerionRenderer {
                     enc.setBuffer_offset_atIndex(Some(&fin_gbuf.coverage), 0, 9);
                     enc.setBuffer_offset_atIndex(Some(&tables.tex_info), 0, 10);
                     enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 11);
+                    enc.setBuffer_offset_atIndex(Some(&fin_gbuf.motion), 0, 12);
                 }
                 enc.dispatchThreads_threadsPerThreadgroup(
                     MTLSize {
@@ -1598,6 +1703,7 @@ impl AerionRenderer {
         self.last_gbuf_slot = cur_slot;
         self.last_view = Some(*rscene.view());
         self.last_scene_rev = rscene.lighting_rev();
+        self.last_full_scene_rev = rscene.scene_rev();
         if cull_on {
             // SAFETY: `cull_counters` is 16 bytes `StorageModeShared` and command buffer completed.
             let c = unsafe {

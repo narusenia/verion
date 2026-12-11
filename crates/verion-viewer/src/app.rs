@@ -55,7 +55,7 @@ enum Engine {
 }
 
 #[cfg(target_os = "macos")]
-const AERION_SETTLE_FRAMES: u32 = 24;
+const AERION_SETTLE_FRAMES: u32 = 48;
 
 #[cfg(target_os = "macos")]
 struct AerionState {
@@ -672,6 +672,48 @@ impl App {
         self.fetch_aovs();
     }
 
+    /// Extrapolates `prev_cam` backwards from `cur_cam` by `scale` while keeping the 3x3 rotation
+    /// orthonormal, so high-refresh-rate interactive drags produce physical `1 / anim_fps` velocity.
+    fn extrapolate_prev_camera(prev_cam: &Camera, cur_cam: &Camera, scale: f32) -> Camera {
+        if scale <= 1.001 {
+            return *prev_cam;
+        }
+        let mut out = *prev_cam;
+        let col = |m: &[[f32; 4]; 3], c: usize| -> V3 { [m[0][c], m[1][c], m[2][c]] };
+        let norm = |v: V3| -> V3 {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-8);
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        let cross = |a: V3, b: V3| -> V3 {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let extrap = |c: usize| -> V3 {
+            let p = col(&prev_cam.transform, c);
+            let q = col(&cur_cam.transform, c);
+            [
+                q[0] - (q[0] - p[0]) * scale,
+                q[1] - (q[1] - p[1]) * scale,
+                q[2] - (q[2] - p[2]) * scale,
+            ]
+        };
+        let z = norm(extrap(2));
+        let y_raw = extrap(1);
+        let x = norm(cross(y_raw, z));
+        let y = cross(z, x);
+        let pos = extrap(3);
+        for r in 0..3 {
+            out.transform[r][0] = x[r];
+            out.transform[r][1] = y[r];
+            out.transform[r][2] = z[r];
+            out.transform[r][3] = pos[r];
+        }
+        out
+    }
+
     /// Pushes the scene camera (orbit pose plus lens) to the renderer. The AOVs only matter to the
     /// stylized and AOV views, so for the beauty pass they are redone once the camera settles;
     /// reading them back every frame is what makes flying choppy.
@@ -682,6 +724,23 @@ impl App {
             cam.focus_distance = self.focus_distance.max(1e-3);
         } else {
             self.focus_distance = cam.focus_distance;
+        }
+        // Reset Aerion SVGF history on violent single-frame camera snaps/whips so rapid swings
+        // never leave lingering specular/GI ghosting after stopping.
+        #[cfg(target_os = "macos")]
+        if self.engine == Engine::Aerion && self.shutter <= 0.0 {
+            let cos_rot = prev_cam.transform[0][2] * cam.transform[0][2]
+                + prev_cam.transform[1][2] * cam.transform[1][2]
+                + prev_cam.transform[2][2] * cam.transform[2][2];
+            let dx = cam.transform[0][3] - prev_cam.transform[0][3];
+            let dy = cam.transform[1][3] - prev_cam.transform[1][3];
+            let dz = cam.transform[2][3] - prev_cam.transform[2][3];
+            let move_dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            if (cos_rot < 0.992 || move_dist > self.orbit.dist.max(0.1) * 0.15)
+                && let Some(renderer) = self.aerion.renderer.as_mut()
+            {
+                renderer.reset_temporal_history();
+            }
         }
         if self.temporal && self.shutter <= 0.0 && !self.last_linear.is_empty() && !self.aov_stale {
             self.temporal_acc.record(
@@ -694,9 +753,17 @@ impl App {
         }
         if self.shutter > 0.0 {
             let dt = 1.0 / self.anim_fps.max(1.0);
+            let drag_dt = self
+                .last_move
+                .elapsed()
+                .as_secs_f32()
+                .clamp(1.0 / 240.0, dt);
+            let vel_scale = (dt / drag_dt).clamp(1.0, 4.0);
+            let scaled_prev = Self::extrapolate_prev_camera(&prev_cam, &cam, vel_scale);
             let f0 = self.frame_counter;
             let f1 = f0 + 1;
             self.frame_counter = f1;
+            self.scene.set_camera(scaled_prev);
             self.scene.set_frame_time(FrameTime::at(f0, f0 as f32 * dt));
             self.scene.advance_frame(
                 FrameTime::at(f1, f1 as f32 * dt).with_shutter(0.0, self.shutter * dt),
@@ -2333,6 +2400,27 @@ impl eframe::App for App {
             self.seek_animation(next);
             ctx.request_repaint();
         }
+        let moving = self.last_move.elapsed() < MOTION_SETTLE;
+        // On static scenes (no animation), auto-clear interactive camera motion blur once the
+        // camera comes to rest so stopping after a fast drag never leaves a frozen afterimage.
+        if self.shutter > 0.0 && self.animation.is_none() && self.scene.prev_frame().is_some() {
+            if moving {
+                ctx.request_repaint_after(MOTION_SETTLE / 2);
+            } else {
+                self.scene.reset_temporal_history();
+                let ft = self.scene.frame_time();
+                self.scene.set_frame_time(FrameTime::at(ft.frame, ft.time));
+                let changes = self.scene.take_changes();
+                if let Err(e) = self.renderer.update(&self.scene, &changes) {
+                    eprintln!("update: {e:?}");
+                }
+                self.sync_aerion_changes(&changes);
+                if !self.is_aerion() {
+                    self.restart();
+                }
+                ctx.request_repaint();
+            }
+        }
         if self.is_aerion() {
             #[cfg(target_os = "macos")]
             if !self.paused && (self.aerion.remaining_frames > 0 || self.anim_playing) {
@@ -2343,7 +2431,6 @@ impl eframe::App for App {
             }
             return;
         }
-        let moving = self.last_move.elapsed() < MOTION_SETTLE;
         if self.aov_stale {
             if moving {
                 ctx.request_repaint_after(MOTION_SETTLE / 3);

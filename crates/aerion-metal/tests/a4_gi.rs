@@ -1,10 +1,14 @@
 #![cfg(target_os = "macos")]
 
-use std::path::Path;
+use std::{path::Path, sync::Mutex};
 
 use aerion_core::{GiOptions, TemporalOptions};
 use aerion_metal::{AerionRenderer, MetalContext, MetalRenderScene, RenderOptions};
 use verion_gpu::{Accumulation as _, RayTracingBackend};
+
+// Keep the GPU tests in this binary from overlapping on the same Metal queue while
+// measuring strict real-time frame budgets.
+static GPU_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn metal_ctx() -> Option<MetalContext> {
     match MetalContext::new() {
@@ -44,6 +48,7 @@ fn region_mean(img: &[[f32; 3]], w: usize, x0: usize, y0: usize, x1: usize, y1: 
 
 #[test]
 fn cornell_box_multi_bounce_gi_approaches_verion_reference_and_bleeds_color() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ctx) = metal_ctx() else { return };
     let path = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -169,6 +174,7 @@ fn cornell_box_multi_bounce_gi_approaches_verion_reference_and_bleeds_color() {
 
 #[test]
 fn dynamic_lighting_change_decays_hash_cache_without_stale_glow() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ctx) = metal_ctx() else { return };
     let path = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -244,6 +250,7 @@ fn dynamic_lighting_change_decays_hash_cache_without_stale_glow() {
 
 #[test]
 fn renders_cornell_box_1080p_hybrid_gi_at_realtime_frame_rate() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(ctx) = metal_ctx() else { return };
     let path = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),

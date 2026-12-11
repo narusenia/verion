@@ -13,11 +13,20 @@ StructuredBuffer<float> uvSdf;
 StructuredBuffer<float> coverage;
 StructuredBuffer<uint> stylizeTexInfo;
 StructuredBuffer<float> stylizeTexels;
+StructuredBuffer<float> motionBuf;
 
 static const uint HEADER_WORDS = 20;
 static const float GOLDEN_ANGLE = 2.39996323;
+static const float TWO_PI = 6.283185307;
 
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// Interleaved Gradient Noise (Jimenez 2014): high-frequency blue-noise-like spatial distribution.
+float ign(uint2 p, uint seed)
+{
+    float2 fp = float2(p) + float2(float(seed & 63u) * 5.588238, float((seed >> 6u) & 63u) * 5.588238);
+    return frac(52.9829189 * frac(dot(fp, float2(0.06711056, 0.00583715))));
+}
 
 float grainNoise(uint idx)
 {
@@ -31,49 +40,165 @@ float cocPixels(float depth, float focus, float cocScale)
 {
     // Sky / background (`depth <= 0`) sits at infinity -> CoC = cocScale / focus.
     float d = depth > 1.0e-5 ? depth : 1.0e6;
-    return clamp(cocScale * abs(d - focus) / max(d * focus, 1.0e-5), 0.0, 24.0);
+    return clamp(cocScale * abs(d - focus) / max(d * focus, 1.0e-5), 0.0, 32.0);
 }
 
-// Depth-aware 24-tap Vogel spiral Bokeh Depth-of-Field matching Verion's thin-lens CoC.
-float3 evalBokehDof(uint w, uint h, uint2 tid, uint pixel, float focus, float cocScale)
+// Depth-aware adaptive 24/48/64-tap jittered Vogel disk Bokeh Depth-of-Field matching Verion's
+// thin-lens CoC. Per-pixel IGN rotation + radial jitter + bilinear sampling eliminate spiral dots
+// and rectangular stair-stepping on bright out-of-focus lights.
+float3 evalBokehDof(uint w, uint h, uint2 tid, uint pixel, float focus, float cocScale, bool fxaaOn)
 {
     float myDepth = albedoDepth[4u * pixel + 3u];
     float myZ = myDepth > 1.0e-5 ? myDepth : 1.0e6;
     float c0 = cocPixels(myDepth, focus, cocScale);
-    float fgProbe = min(cocScale * 0.08, 12.0);
+    float fgProbe = min(cocScale * 0.12, 18.0);
     float radius = max(c0, fgProbe);
-    float3 centerCol = float3(inColor[3u * pixel], inColor[3u * pixel + 1u], inColor[3u * pixel + 2u]);
+    float3 centerCol = (fxaaOn && c0 < 0.65)
+        ? evalFxaa(w, h, tid)
+        : float3(inColor[3u * pixel], inColor[3u * pixel + 1u], inColor[3u * pixel + 2u]);
     if (radius < 0.35)
         return centerCol;
 
-    float3 sum = centerCol;
-    float wSum = 1.0;
-    const uint TAPS = 24u;
-    float invTaps = 1.0 / float(TAPS);
+    uint taps = radius <= 4.0 ? 24u : (radius <= 10.0 ? 48u : 64u);
+    float invTaps = 1.0 / float(taps);
+    float j0 = ign(tid, 0u);
+    float j1 = ign(tid + uint2(17u, 31u), 0u);
+    float ang0 = j0 * TWO_PI;
 
-    for (uint s = 0u; s < TAPS; s++)
+    // Down-weight the single unblurred center texel at large CoC so sharp silhouettes don't ghost.
+    float centerW = 1.0 / max(1.0, c0 * 0.35);
+    float3 sum = centerCol * centerW;
+    float wSum = centerW;
+    float2 centerPos = float2(float(tid.x), float(tid.y));
+
+    for (uint s = 0u; s < taps; s++)
     {
-        float rNorm = sqrt((float(s) + 0.5) * invTaps);
+        float rJit = frac(j1 + float(s) * 0.61803399);
+        float rNorm = sqrt((float(s) + 0.25 + 0.5 * rJit) * invTaps);
         float dist = rNorm * radius;
-        float ang = float(s) * GOLDEN_ANGLE;
-        int sx = clamp(int(round(float(tid.x) + cos(ang) * dist)), 0, int(w) - 1);
-        int sy = clamp(int(round(float(tid.y) + sin(ang) * dist)), 0, int(h) - 1);
-        uint j = uint(sy) * w + uint(sx);
+        float ang = ang0 + float(s) * GOLDEN_ANGLE;
+        float sx = clamp(centerPos.x + cos(ang) * dist, 0.0, float(w - 1u));
+        float sy = clamp(centerPos.y + sin(ang) * dist, 0.0, float(h - 1u));
+        uint ix = uint(clamp(int(round(sx)), 0, int(w) - 1));
+        uint iy = uint(clamp(int(round(sy)), 0, int(h) - 1));
+        uint j = iy * w + ix;
         float sDepth = albedoDepth[4u * j + 3u];
         float sZ = sDepth > 1.0e-5 ? sDepth : 1.0e6;
         float cS = cocPixels(sDepth, focus, cocScale);
 
         // Foreground out-of-focus bleeds over sharper background; sharper foreground never leaks into blurry background.
         bool isFg = sZ < myZ * 0.98;
-        float effCoc = isFg ? cS : min(c0, cS * 1.35 + 0.5);
-        float wt = effCoc > 0.25 ? smoothstepRust(dist - 0.5, dist + 0.5, effCoc) : 0.0;
+        float effCoc = isFg ? cS : min(c0, cS * 1.25 + 0.5);
+        if (effCoc <= 0.25)
+            continue;
+        // Soft apodized aperture edge tapers outer taps smoothly so extreme HDR emitters
+        // (L > 10) never show 1-pixel rim stipple while preserving creamy bokeh disks.
+        float edgeSoft = max(1.25, effCoc * 0.28);
+        float wt = smoothstepRust(dist - 0.5, dist + edgeSoft, effCoc);
         if (wt > 1.0e-4)
         {
-            float3 sc = float3(inColor[3u * j], inColor[3u * j + 1u], inColor[3u * j + 2u]);
-            // Slight bokeh highlight energy preservation (cats-eye / bright point bokeh).
-            float bokehW = wt * (1.0 + min(lum(sc), 4.0) * 0.15);
+            float3 sc = sampleColor(w, h, sx, sy);
+            // Subtle bokeh highlight energy preservation without exaggerating rim noise.
+            float bokehW = wt * (1.0 + min(lum(sc), 4.0) * 0.06);
             sum += sc * bokehW;
             wSum += bokehW;
+        }
+    }
+    return sum / max(wSum, 1.0e-5);
+}
+
+// Depth-aware 16-tap centered bidirectional screen-space Motion Blur driven by `motionBuf`
+// (`prev_px - cur_px`) scaled by the camera shutter fraction.
+float3 evalMotionBlur(uint w, uint h, uint2 tid, uint pixel, float3 baseCol, float mbScale)
+{
+    float myDepth = albedoDepth[4u * pixel + 3u];
+    float myZ = myDepth > 1.0e-5 ? myDepth : 1.0e6;
+    float2 ownVel = float2(motionBuf[2u * pixel], motionBuf[2u * pixel + 1u]) * mbScale;
+    float ownSpeed = length(ownVel);
+    float2 vel = ownVel;
+    float speed = ownSpeed;
+
+    // Small foreground-velocity dilation so moving foreground objects feather cleanly over
+    // a static background without full-screen tile passes.
+    if (speed < 2.0)
+    {
+        static const int2 PROBES[8] = {
+            int2(-8, 0), int2(8, 0), int2(0, -8), int2(0, 8),
+            int2(-16, -8), int2(16, 8), int2(-8, 16), int2(8, -16)
+        };
+        for (uint k = 0u; k < 8u; k++)
+        {
+            int px = clamp(int(tid.x) + PROBES[k].x, 0, int(w) - 1);
+            int py = clamp(int(tid.y) + PROBES[k].y, 0, int(h) - 1);
+            uint j = uint(py) * w + uint(px);
+            float nDepth = albedoDepth[4u * j + 3u];
+            float nZ = nDepth > 1.0e-5 ? nDepth : 1.0e6;
+            if (nZ < myZ * 0.98)
+            {
+                float2 nv = float2(motionBuf[2u * j], motionBuf[2u * j + 1u]) * mbScale;
+                float ns = length(nv);
+                if (ns > speed)
+                {
+                    vel = nv;
+                    speed = ns;
+                }
+            }
+        }
+    }
+
+    if (speed < 0.35)
+        return baseCol;
+
+    float clampedSpeed = min(speed, 48.0);
+    vel *= clampedSpeed / max(speed, 1.0e-5);
+    speed = clampedSpeed;
+
+    const uint TAPS = 16u;
+    float jitter = ign(tid, 1u) - 0.5;
+    float3 sum = baseCol * 0.5;
+    float wSum = 0.5;
+    float2 centerPos = float2(float(tid.x), float(tid.y));
+
+    for (uint s = 0u; s < TAPS; s++)
+    {
+        float t = (float(s) + 0.5 + jitter) / float(TAPS) - 0.5;
+        float2 sp = centerPos + vel * t;
+        float sx = clamp(sp.x, 0.0, float(w - 1u));
+        float sy = clamp(sp.y, 0.0, float(h - 1u));
+        uint ix = uint(clamp(int(round(sx)), 0, int(w) - 1));
+        uint iy = uint(clamp(int(round(sy)), 0, int(h) - 1));
+        uint j = iy * w + ix;
+
+        float sDepth = albedoDepth[4u * j + 3u];
+        float sZ = sDepth > 1.0e-5 ? sDepth : 1.0e6;
+        float2 sVel = float2(motionBuf[2u * j], motionBuf[2u * j + 1u]) * mbScale;
+        float sSpeed = length(sVel);
+
+        float distPx = abs(t) * speed;
+        // Smooth shutter open/close ramp prevents hard 1-pixel step cliffs on bright HDR emitters.
+        float shutterW = smoothstepRust(0.54, 0.16, abs(t));
+        bool sameDepth = abs(sZ - myZ) <= max(myZ * 0.06, 0.05);
+        float wt = 0.0;
+        if (sameDepth)
+        {
+            wt = shutterW;
+        }
+        else if (sZ < myZ * 0.98)
+        {
+            // Moving foreground blurs cleanly across background; static foreground never leaks.
+            wt = shutterW * smoothstepRust(0.25, 1.5, sSpeed)
+                * smoothstepRust(distPx - 1.0, distPx + 1.0, sSpeed * 0.55 + 1.0);
+        }
+        else
+        {
+            // Background peeks through only if center pixel itself is moving.
+            wt = shutterW * smoothstepRust(0.25, 1.5, ownSpeed) * 0.85;
+        }
+
+        if (wt > 1.0e-4)
+        {
+            sum += sampleColor(w, h, sx, sy) * wt;
+            wSum += wt;
         }
     }
     return sum / max(wSum, 1.0e-5);
@@ -272,7 +397,7 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
     float3 col;
     if (dofScale > 0.0)
     {
-        col = evalBokehDof(w, h, tid.xy, pixel, dofFocus, dofScale);
+        col = evalBokehDof(w, h, tid.xy, pixel, dofFocus, dofScale, (postFlags & 2u) != 0u);
         if (ca > 0.0)
         {
             float nx = (float(tid.x) + 0.5) / float(w) * 2.0 - 1.0;
@@ -302,6 +427,12 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
     else
     {
         col = float3(inColor[3u * pixel], inColor[3u * pixel + 1u], inColor[3u * pixel + 2u]);
+    }
+
+    float mbScale = asfloat(stylizeParams[36]);
+    if (mbScale > 0.0)
+    {
+        col = evalMotionBlur(w, h, tid.xy, pixel, col, mbScale);
     }
 
     float sharpenAmt = asfloat(stylizeParams[32]);

@@ -64,7 +64,7 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
     aerion_atrous_iterations: IntProperty(
         name="A-Trous Passes",
         description="Edge-avoiding A-Trous wavelet iterations in Aerion SVGF",
-        default=1,
+        default=2,
         min=0,
         max=3,
     )
@@ -230,7 +230,7 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
                 "temporal": self.aerion_temporal,
                 "render_scale": float(self.aerion_render_scale),
                 "atrous_iterations": int(self.aerion_atrous_iterations),
-                "settle_frames": 24,
+                "settle_frames": 36,
             }
             if has_grade:
                 d["grade"] = grade

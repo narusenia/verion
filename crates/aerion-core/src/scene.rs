@@ -30,8 +30,8 @@ impl Default for TemporalOptions {
         Self {
             enabled: false,
             jitter: false,
-            max_history: 16,
-            atrous_iterations: 1,
+            max_history: 32,
+            atrous_iterations: 2,
             render_scale: 1.0,
         }
     }

@@ -2,7 +2,9 @@
 
 use aerion_metal::{AerionRenderer, MetalContext, MetalRenderScene, RenderOptions};
 use verion_gpu::PostGrade;
-use verion_scene::{BaseBsdf, Camera, Instance, Light, Material, Mesh, Scene, Transform};
+use verion_scene::{
+    BaseBsdf, Camera, FrameTime, Instance, Light, Material, Mesh, Scene, Transform,
+};
 
 fn metal_ctx() -> Option<MetalContext> {
     match MetalContext::new() {
@@ -468,5 +470,172 @@ fn aerion_gtao_darkens_concave_corner_while_keeping_open_flat_surface_bright() {
     assert!(
         open_ao > open_no_ao * 0.90,
         "GTAO should leave open flat wall nearly unchanged: no_ao={open_no_ao} ao={open_ao}"
+    );
+}
+
+#[test]
+fn aerion_motion_blur_blurs_moving_camera_when_shutter_is_open() {
+    let Some(ctx) = metal_ctx() else { return };
+    let mut scene = Scene::default();
+    let bar = scene.add_mesh(quad_mesh(0.18, 0.9));
+    let mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.95; 3],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh: bar,
+            material: mat,
+            transform: translate(0.0, 0.0, -3.0),
+        })
+        .unwrap();
+    scene.add_light(Light::Directional {
+        color: [1.0; 3],
+        intensity: 3.0,
+        direction: [0.0, 0.0, -1.0],
+    });
+
+    let dt = 1.0 / 24.0;
+    let cam0 = Camera::default();
+    let mut cam1 = Camera::default();
+    cam1.transform[0][3] = 0.25;
+    scene.set_camera(cam0);
+    scene.set_frame_time(FrameTime::at(0, 0.0));
+    scene.advance_frame(FrameTime::at(1, dt));
+    scene.set_camera(cam1);
+
+    let (mut rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let (w, h) = (128u32, 128u32);
+    let mut opts = RenderOptions::new(w, h);
+    opts.anti_aliasing = false;
+
+    // Shutter closed -> sharp vertical edge.
+    renderer.render(&rscene, &scene, opts).expect("no shutter");
+    let img_sharp = renderer.read_beauty();
+
+    // Shutter open -> postprocess motion blur widens the bar horizontally into mid-tones.
+    scene.set_frame_time(FrameTime::at(1, dt).with_shutter(0.0, 0.8 * dt));
+    let ch = scene.take_changes();
+    rscene.update(&scene, &ch).expect("shutter update");
+    let t_mb = renderer.render(&rscene, &scene, opts).expect("motion blur");
+    let img_mb = renderer.read_beauty();
+    assert!(
+        t_mb.passes.iter().any(|p| p.name == "postprocess"),
+        "shutter > 0 with prev_frame must invoke postprocess motion blur"
+    );
+    assert!(img_mb.iter().flatten().all(|v| v.is_finite() && *v >= 0.0));
+
+    let mid_row = |img: &[[f32; 3]]| -> usize {
+        let row = (h as usize / 2) * w as usize;
+        (0..w as usize)
+            .filter(|&x| {
+                let l = lum(img[row + x]);
+                l > 0.05 && l < 0.70
+            })
+            .count()
+    };
+    let m_sharp = mid_row(&img_sharp);
+    let m_mb = mid_row(&img_mb);
+    eprintln!("[aerion motion blur] mid-tone bar edge pixels: sharp={m_sharp} mb={m_mb}");
+    assert!(
+        m_mb > m_sharp + 6,
+        "motion blur should create smooth transition pixels across the moving bar: sharp={m_sharp} mb={m_mb}"
+    );
+}
+
+#[test]
+fn aerion_rapid_camera_stop_leaves_zero_stale_prev_view_ghosting() {
+    let Some(ctx) = metal_ctx() else { return };
+    let mut scene = Scene::default();
+    let card = scene.add_mesh(quad_mesh(0.45, 0.45));
+    let red = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.9, 0.15, 0.1],
+            roughness: 0.35,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let wall = scene.add_mesh(quad_mesh(4.0, 4.0));
+    let gray = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.55; 3],
+            roughness: 0.8,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh: card,
+            material: red,
+            transform: translate(0.0, 0.0, -2.5),
+        })
+        .unwrap();
+    scene
+        .add_instance(Instance {
+            mesh: wall,
+            material: gray,
+            transform: translate(0.0, 0.0, -4.0),
+        })
+        .unwrap();
+    scene.add_light(Light::Directional {
+        color: [1.0; 3],
+        intensity: 3.0,
+        direction: [-0.2, -0.3, -1.0],
+    });
+    scene.add_light(Light::Environment { color: [0.25; 3] });
+
+    let (mut rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let (w, h) = (128u32, 128u32);
+    let mut opts = RenderOptions::new(w, h);
+    opts.temporal.enabled = true;
+    opts.temporal.atrous_iterations = 2;
+    opts.gi.enabled = true;
+
+    // Rapidly pan the camera across several frames with `advance_frame` (populating `prev_frame`),
+    // then stop moving while `prev_frame` remains set on `scene`.
+    let dt = 1.0 / 24.0;
+    for step in 1..=6u32 {
+        scene.advance_frame(FrameTime::at(step, step as f32 * dt));
+        let mut cam = Camera::default();
+        cam.transform[0][3] = 0.22 * step as f32;
+        scene.set_camera(cam);
+        let ch = scene.take_changes();
+        rscene.update(&scene, &ch).expect("pan");
+        renderer.render(&rscene, &scene, opts).expect("pan render");
+    }
+    // Now stop moving for 32 settle frames without clearing `scene.prev_frame()`.
+    for _ in 0..32 {
+        renderer.render(&rscene, &scene, opts).expect("settle");
+    }
+    let settled = renderer.read_beauty();
+
+    // Compare against a clean reference renderer at the exact same stopped camera pose.
+    let mut ref_renderer = AerionRenderer::new(&ctx).expect("ref");
+    for _ in 0..32 {
+        ref_renderer
+            .render(&rscene, &scene, opts)
+            .expect("ref settle");
+    }
+    let reference = ref_renderer.read_beauty();
+
+    let mut mae = 0.0f64;
+    for (a, b) in settled.iter().zip(reference.iter()) {
+        for c in 0..3 {
+            mae += f64::from((a[c].min(2.0) - b[c].min(2.0)).abs());
+        }
+    }
+    mae /= (settled.len() * 3) as f64;
+    eprintln!("[aerion stop settle] mae vs clean reference={mae:.5}");
+    assert!(
+        mae < 0.02,
+        "stopping after rapid camera pan left residual ghosting: mae={mae:.5}"
     );
 }

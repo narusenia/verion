@@ -11,7 +11,7 @@ pub const HEADER_WORDS: usize = 20;
 /// Words per stylization layer record in `stylizeLayers`.
 pub const LAYER_WORDS: usize = 16;
 /// Words of the stylize parameter block (`stylizeParams`).
-pub const STYLIZE_PARAM_WORDS: usize = 36;
+pub const STYLIZE_PARAM_WORDS: usize = 40;
 
 pub const LAYER_TOON_RAMP: u32 = 0;
 pub const LAYER_SHADOW_PALETTE: u32 = 1;
@@ -361,6 +361,7 @@ pub fn stylize_params(
     p[33] = 0.0f32.to_bits(); // dof_coc_scale (0 = off; set by Aerion when camera aperture > 0)
     p[34] = cam.focus_distance.max(1e-3).to_bits();
     p[35] = 1u32; // bit 0: apply_outlines = 1 by default (Verion Stylized); bits 8..31: grain frame seed
+    p[36] = 0.0f32.to_bits(); // motion_blur_scale (0 = off; set by Aerion when shutter > 0)
     p
 }
 

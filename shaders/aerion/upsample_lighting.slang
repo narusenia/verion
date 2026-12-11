@@ -6,7 +6,8 @@
 static const uint LIGHTING_STRIDE = 65u;
 
 // Params (8 words):
-// 0 outW, 1 outH, 2 lowW, 3 lowH, 4 write_lighting, 5 active_slot_mask, 6 skip_beauty, 7 pad.
+// 0 outW, 1 outH, 2 lowW, 3 lowH, 4 write_lighting, 5 active_slot_mask, 6 skip_beauty,
+// 7 flags (bit 0: has_indirect, bit 1: has_emitters).
 StructuredBuffer<uint> params;
 StructuredBuffer<float> lowLighting;
 StructuredBuffer<float> lowAlbedoDepth;
@@ -39,6 +40,8 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
     bool writeLighting = (params[4u] != 0u);
     uint slotMask = params[5u];
     bool writeBeauty = (params[6u] == 0u);
+    bool hasIndirect = (params[7u] & 1u) != 0u;
+    bool hasEmitters = (params[7u] & 2u) != 0u;
     uint hiPx = tid.y * outW + tid.x;
     int2 hip = int2(tid.xy);
 
@@ -47,7 +50,7 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
     if (outW == lowW && outH == lowH)
     {
         float4 fDir = lowDirect.Load(int3(hip, 0));
-        float4 fInd = lowIndirect.Load(int3(hip, 0));
+        float4 fInd = hasIndirect ? lowIndirect.Load(int3(hip, 0)) : float4(0.0);
         float4 fSpc = lowSpec.Load(int3(hip, 0));
         float3 em = lowEmissive.Load(int3(hip, 0)).rgb;
         float3 tot = fDir.rgb + fInd.rgb + fSpc.rgb + em;
@@ -148,6 +151,10 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
         clamp(int(round(lowCoord.y)), 0, int(lowH) - 1));
     float bestScore = -1.0;
 
+    static const float LOG2_E = 1.44269504;
+    float invDepth = LOG2_E / max(0.05 * hiZ, 1.0e-3);
+    float invZNorm = 1.0 / max(hiZ, 1.0);
+
     for (uint t = 0u; t < 4u; t++)
     {
         int lx = clamp(x0 + off[t].x, 0, int(lowW) - 1);
@@ -155,26 +162,28 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
         int2 lc = int2(lx, ly);
         uint2 loId = lowIds.Load(int3(lc, 0));
         float4 loG = lowGuide.Load(int3(lc, 0));
+        float nd = max(dot(hiN, loG.xyz), 0.0);
 
         float wt = 0.0;
-        if (hiId.x == 0u)
+        if (loId.x == hiId.x && loId.y == hiId.y)
         {
-            if (loId.x == 0u)
-                wt = bw[t];
-        }
-        else if (loId.x == hiId.x && loId.y == hiId.y)
-        {
-            float wN = pow(max(dot(hiN, loG.xyz), 0.0), 32.0);
-            float wZ = exp(-abs(hiZ - loG.w) / max(0.05 * hiZ, 1.0e-3));
+            float nd2 = nd * nd;
+            float nd4 = nd2 * nd2;
+            float nd8 = nd4 * nd4;
+            float nd16 = nd8 * nd8;
+            float wN = nd16 * nd16;
+            float wZ = exp2(-abs(hiZ - loG.w) * invDepth);
             wt = bw[t] * wN * wZ;
         }
-        if (wt > 0.0)
+        if (wt > 1.0e-6)
         {
             wSum += wt;
             sumDir += wt * lowDirect.Load(int3(lc, 0));
-            sumInd += wt * lowIndirect.Load(int3(lc, 0));
+            if (hasIndirect)
+                sumInd += wt * lowIndirect.Load(int3(lc, 0));
             sumSpc += wt * lowSpec.Load(int3(lc, 0));
-            sumEm += wt * lowEmissive.Load(int3(lc, 0)).rgb;
+            if (hasEmitters)
+                sumEm += wt * lowEmissive.Load(int3(lc, 0)).rgb;
             if (writeBeauty)
             {
                 uint lIdx = uint(ly) * lowW + uint(lx);
@@ -184,8 +193,8 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
 
         float score = (loId.x == hiId.x ? 2.0 : 0.0)
             + (loId.y == hiId.y ? 1.0 : 0.0)
-            + max(dot(hiN, loG.xyz), 0.0) * 0.5
-            - abs(hiZ - loG.w) / max(hiZ, 1.0);
+            + nd * 0.5
+            - abs(hiZ - loG.w) * invZNorm;
         if (score > bestScore)
         {
             bestScore = score;
@@ -202,7 +211,7 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
     {
         float invW = 1.0 / wSum;
         fDir = sumDir * invW;
-        fInd = sumInd * invW;
+        fInd = hasIndirect ? (sumInd * invW) : float4(0.0);
         fSpc = sumSpc * invW;
         em = sumEm * invW;
         loAlb = sumAlb * invW;
@@ -210,9 +219,9 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
     else
     {
         fDir = lowDirect.Load(int3(bestCoord, 0));
-        fInd = lowIndirect.Load(int3(bestCoord, 0));
+        fInd = hasIndirect ? lowIndirect.Load(int3(bestCoord, 0)) : float4(0.0);
         fSpc = lowSpec.Load(int3(bestCoord, 0));
-        em = lowEmissive.Load(int3(bestCoord, 0)).rgb;
+        em = hasEmitters ? lowEmissive.Load(int3(bestCoord, 0)).rgb : float3(0.0);
         if (writeBeauty)
         {
             uint bIdx = uint(bestCoord.y) * lowW + uint(bestCoord.x);
@@ -274,13 +283,21 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
             if ((slotMask & (1u << s)) == 0u)
                 continue;
             uint so = 17u + 12u * s;
-            for (uint k = 0u; k < 12u; k++)
-                hiLighting[ho + so + k] = lowLighting[lo + so + k];
-            if (rawRatio > 1.0e-4)
-            {
-                hiLighting[ho + so + 4u] = clamp(lowLighting[lo + so + 4u] * visScale, 0.0, lowLighting[lo + so + 3u]);
-                hiLighting[ho + so + 11u] *= visScale;
-            }
+            float s3 = lowLighting[lo + so + 3u];
+            float s4 = lowLighting[lo + so + 4u];
+            float s11 = lowLighting[lo + so + 11u];
+            hiLighting[ho + so] = lowLighting[lo + so];
+            hiLighting[ho + so + 1u] = lowLighting[lo + so + 1u];
+            hiLighting[ho + so + 2u] = lowLighting[lo + so + 2u];
+            hiLighting[ho + so + 3u] = s3;
+            hiLighting[ho + so + 4u] = rawRatio > 1.0e-4 ? clamp(s4 * visScale, 0.0, s3) : s4;
+            hiLighting[ho + so + 5u] = lowLighting[lo + so + 5u];
+            hiLighting[ho + so + 6u] = lowLighting[lo + so + 6u];
+            hiLighting[ho + so + 7u] = lowLighting[lo + so + 7u];
+            hiLighting[ho + so + 8u] = lowLighting[lo + so + 8u];
+            hiLighting[ho + so + 9u] = lowLighting[lo + so + 9u];
+            hiLighting[ho + so + 10u] = lowLighting[lo + so + 10u];
+            hiLighting[ho + so + 11u] = rawRatio > 1.0e-4 ? (s11 * visScale) : s11;
         }
     }
 }

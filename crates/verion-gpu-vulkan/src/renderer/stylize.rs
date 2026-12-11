@@ -300,6 +300,7 @@ impl Renderer {
                 (9, Res::Buffer(&gb.coverage)),
                 (10, Res::Buffer(&tables.tex_info)),
                 (11, Res::Buffer(&tables.texels)),
+                (12, Res::Buffer(&gb.motion)),
             ],
         )?;
 
