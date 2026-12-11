@@ -297,3 +297,72 @@ fn aerion_multi_layer_alpha_composites_semitransparent_cards_without_cutoff() {
         "opacity=0.4 green card over red backdrop must composite both colors: {px:?}"
     );
 }
+
+#[test]
+fn aerion_fxaa_smooths_high_contrast_diagonal_silhouettes() {
+    let Some(ctx) = metal_ctx() else { return };
+    let mut scene = Scene::default();
+    // Tilted bright quad against dark sky produces a high-contrast diagonal silhouette edge.
+    let tilt = 22.0f32.to_radians();
+    let (sn, cs) = tilt.sin_cos();
+    let mesh = scene.add_mesh(quad_mesh(0.9, 0.9));
+    let mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.95; 3],
+            roughness: 0.8,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: [
+                [cs, -sn, 0.0, 0.0],
+                [sn, cs, 0.0, 0.0],
+                [0.0, 0.0, 1.0, -3.0],
+            ],
+        })
+        .unwrap();
+    scene.add_light(Light::Directional {
+        color: [1.0; 3],
+        intensity: 3.0,
+        direction: [0.0, 0.0, -1.0],
+    });
+    scene.set_camera(Camera::default());
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let (w, h) = (128u32, 128u32);
+
+    let mut opts_off = RenderOptions::new(w, h);
+    opts_off.anti_aliasing = false;
+    renderer.render(&rscene, &scene, opts_off).expect("no aa");
+    let img_off = renderer.read_beauty();
+
+    let mut opts_on = RenderOptions::new(w, h);
+    opts_on.anti_aliasing = true;
+    let t_aa = renderer.render(&rscene, &scene, opts_on).expect("fxaa");
+    let img_on = renderer.read_beauty();
+    assert!(t_aa.passes.iter().any(|p| p.name == "postprocess"));
+    assert!(img_on.iter().flatten().all(|v| v.is_finite() && *v >= 0.0));
+
+    // FXAA introduces smooth intermediate transition pixels along the diagonal silhouette
+    // compared to hard 0/1 aliased rasterization.
+    let mid_count = |img: &[[f32; 3]]| -> usize {
+        img.iter()
+            .filter(|c| {
+                let l = lum(**c);
+                l > 0.05 && l < 0.75
+            })
+            .count()
+    };
+    let m_off = mid_count(&img_off);
+    let m_on = mid_count(&img_on);
+    eprintln!("[aerion FXAA] edge mid-tone pixels: off={m_off} on={m_on}");
+    assert!(
+        m_on > m_off + 20,
+        "FXAA should produce smooth transition pixels along diagonal silhouette: off={m_off} on={m_on}"
+    );
+}

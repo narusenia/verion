@@ -282,6 +282,7 @@ fn aerion_render_options(js: &JobSettings) -> aerion_metal::RenderOptions {
     opts.multiscatter = s.multiscatter;
     opts.temporal = js.aerion.temporal;
     opts.gi = js.aerion.gi;
+    opts.anti_aliasing = true;
     opts.grade = verion_gpu::PostGrade {
         exposure: s.grade.exposure,
         saturation: s.grade.saturation,

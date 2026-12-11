@@ -555,6 +555,87 @@ def project_uvs(coords_3d, normals_3d, projection="FLAT"):
     return np.ascontiguousarray(coords_3d[:, :2], np.float32)
 
 
+# -- True 3D Geometric Vertex Displacement --------------------------------------------------------
+
+def displacement_spec(material, image_cache):
+    """Returns `(height_2d, midlevel, scale)` when `material` uses true geometric displacement
+    (`displacement_method in {'DISPLACEMENT', 'BOTH'}`) fed by a height image, else `None`."""
+    if material is None or not material.use_nodes or material.node_tree is None:
+        return None
+    if getattr(material, "displacement_method", "BUMP") not in {"DISPLACEMENT", "BOTH"}:
+        return None
+    outs = [n for n in material.node_tree.nodes if n.bl_idname == "ShaderNodeOutputMaterial" and n.target in {"ALL", "CYCLES"}]
+    out = next((n for n in outs if n.is_active_output), outs[0] if outs else None)
+    if out is None or "Displacement" not in out.inputs or not out.inputs["Displacement"].is_linked:
+        return None
+    dn = out.inputs["Displacement"].links[0].from_node
+    if dn.bl_idname != "ShaderNodeDisplacement" or not dn.inputs["Height"].is_linked:
+        return None
+    scale = float(dn.inputs["Scale"].default_value) if "Scale" in dn.inputs else 0.0
+    if abs(scale) <= 1e-6:
+        return None
+    mid = float(dn.inputs["Midlevel"].default_value) if "Midlevel" in dn.inputs else 0.5
+    h = eval_socket(dn.inputs["Height"], image_cache)
+    if h is None or np.ndim(h) < 2:
+        return None
+    h2d = _to_scalar(h)
+    return h2d, mid, scale
+
+
+def displace_mesh(co, tv, normals, uvs, height_2d, midlevel, scale):
+    """Applies true Cycles-style vertex displacement along smooth vertex normals and recomputes
+    smooth displaced corner normals. `uvs` are top-row-first `(N_corners, 2)`."""
+    if uvs is None or len(tv) == 0 or len(co) == 0:
+        return co, normals
+    hh, ww = height_2d.shape[:2]
+    # Bilinear repeat-wrapped height lookup at each corner UV.
+    u = np.mod(uvs[:, 0], 1.0) * ww - 0.5
+    v = np.mod(uvs[:, 1], 1.0) * hh - 0.5
+    x0 = np.floor(u).astype(np.int32)
+    y0 = np.floor(v).astype(np.int32)
+    fx = (u - x0).astype(np.float32)
+    fy = (v - y0).astype(np.float32)
+    x0 %= ww
+    y0 %= hh
+    x1 = (x0 + 1) % ww
+    y1 = (y0 + 1) % hh
+    h00 = height_2d[y0, x0]
+    h10 = height_2d[y0, x1]
+    h01 = height_2d[y1, x0]
+    h11 = height_2d[y1, x1]
+    h_c = (h00 * (1.0 - fx) + h10 * fx) * (1.0 - fy) + (h01 * (1.0 - fx) + h11 * fx) * fy
+
+    # Accumulate smooth vertex normal and average height per shared vertex index (crack-free!).
+    n_verts = len(co)
+    v_norm = np.zeros((n_verts, 3), np.float32)
+    v_h = np.zeros(n_verts, np.float32)
+    v_cnt = np.zeros(n_verts, np.float32)
+    np.add.at(v_norm, tv, normals)
+    np.add.at(v_h, tv, h_c)
+    np.add.at(v_cnt, tv, 1.0)
+    used = v_cnt > 0.0
+    v_len = np.maximum(np.linalg.norm(v_norm, axis=1, keepdims=True), 1e-8)
+    v_norm = np.where(used[:, None], v_norm / v_len, 0.0)
+    v_disp = np.where(used, (v_h / np.maximum(v_cnt, 1.0) - float(midlevel)) * float(scale), 0.0)
+
+    co_disp = (co + v_norm * v_disp[:, None]).astype(np.float32)
+
+    # Recompute area-weighted smooth vertex normals on the displaced mesh so lighting & shadows
+    # match the 3D displaced ice crags cleanly.
+    tris = tv.reshape(-1, 3)
+    p0 = co_disp[tris[:, 0]]
+    p1 = co_disp[tris[:, 1]]
+    p2 = co_disp[tris[:, 2]]
+    fn = np.cross(p1 - p0, p2 - p0)
+    new_vn = np.zeros((n_verts, 3), np.float32)
+    np.add.at(new_vn, tris[:, 0], fn)
+    np.add.at(new_vn, tris[:, 1], fn)
+    np.add.at(new_vn, tris[:, 2], fn)
+    nl = np.maximum(np.linalg.norm(new_vn, axis=1, keepdims=True), 1e-8)
+    new_vn = (new_vn / nl).astype(np.float32)
+    return co_disp, np.ascontiguousarray(new_vn[tv])
+
+
 # -- Volume node extraction -----------------------------------------------------------------------
 
 def extract_volume(node, depth=0):

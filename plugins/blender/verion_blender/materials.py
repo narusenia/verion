@@ -118,7 +118,7 @@ class Converter:
         self._normal_px = None
         p = self.closure(out.inputs["Surface"].links[0].from_node, material)
         p = p if p is not None else dict(DEFAULT)
-        self._apply_displacement_bump(out, p)
+        self._apply_displacement_bump(out, p, material)
         if vol is not None:
             self._apply_surface_volume(p, vol)
         return p
@@ -149,7 +149,7 @@ class Converter:
     @staticmethod
     def _apply_surface_volume(p, vol):
         """Wires a dense interior Volume (e.g. ocean water absorption/scatter) into Verion's
-        Beer-Lambert volume absorption medium underneath the glossy water reflection."""
+        Beer-Lambert volume absorption medium underneath the tinted glossy water reflection."""
         dens = float(vol["density"])
         op = float(p.get("opacity", 1.0))
         trans = float(p.get("transmission", 0.0))
@@ -157,22 +157,21 @@ class Converter:
             return
         body = np.clip(vol["absorption"] * 0.72 + vol["scatter"] * 0.28, 0.0, 1.0)
         surf_col = np.array(p.get("base_color", [0.8, 0.8, 0.8]), np.float32)
-        body_tinted = np.clip(body * 0.24 + surf_col * 0.06, 0.0, 1.0)
-        p["base_color"] = body_tinted.tolist()
-        p["clearcoat"] = max(float(p.get("clearcoat", 0.0)), 0.95)
-        p["clearcoat_roughness"] = min(float(p.get("roughness", 0.05)), 0.025)
-        p["roughness"] = max(min(float(p.get("roughness", 0.05)), 0.08), 0.025)
-        p["metallic"] = min(float(p.get("metallic", 0.0)), 0.12)
-        em = np.array(p.get("emission", [0.0, 0.0, 0.0]), np.float32) + vol["emission"] * 0.14
+        # Keep the surface reflection tinted blue-teal (matching Cycles' metallic/tinted water surface)
+        # instead of an overpowering white dielectric clearcoat mirror.
+        p["base_color"] = np.clip(surf_col * 0.62 + body * 0.38, 0.0, 1.0).tolist()
+        p["metallic"] = min(float(p.get("metallic", 0.0)), 0.82)
+        p["roughness"] = max(min(float(p.get("roughness", 0.05)), 0.08), 0.035)
+        p["clearcoat"] = max(float(p.get("clearcoat", 0.0)), 0.14)
+        p["clearcoat_roughness"] = 0.03
+        em = np.array(p.get("emission", [0.0, 0.0, 0.0]), np.float32) + vol["emission"] * 0.08
         p["emission"] = np.clip(em, 0.0, 10.0).tolist()
-        # Keep the surface translucent (e.g. Alpha=0.4 -> ~0.35..0.55) so shallow water reveals
-        # submerged snow/terrain cleanly while Beer-Lambert depth absorption shades deep water emerald.
-        p["opacity"] = float(np.clip(op, 0.25, 0.55))
+        p["opacity"] = float(np.clip(op, 0.22, 0.42))
         p["volume_absorption"] = np.clip(body, 0.0, 1.0).tolist()
         p["volume_density"] = float(dens)
 
-    def _apply_displacement_bump(self, out_node, p):
-        """Applies `Material Output.Displacement` (height-driven bump) on top of any Normal Map."""
+    def _apply_displacement_bump(self, out_node, p, material):
+        """Applies `Material Output.Displacement` bump micro-detail on top of any Normal Map."""
         if "Displacement" not in out_node.inputs or not out_node.inputs["Displacement"].is_linked:
             return
         dn = out_node.inputs["Displacement"].links[0].from_node
@@ -184,13 +183,15 @@ class Converter:
         scale = float(dn.inputs["Scale"].default_value) if "Scale" in dn.inputs else 0.1
         if abs(scale) <= 1e-6:
             return
-        # Respect actual displacement scale so gentle snow (`0.01`) stays soft while steep cliffs (`0.06`) pop.
+        # When `sync.py` already applied true 3D vertex displacement, add only subtle sub-vertex micro-bump.
+        geom_disp = getattr(material, "displacement_method", "BUMP") in {"DISPLACEMENT", "BOTH"}
         sss = float(p.get("subsurface", 0.0))
-        strength = 0.85 * (1.0 - 0.55 * sss) if abs(scale) < 0.03 else 0.9
+        detail_mult = 0.35 if geom_disp else 1.0
+        strength = (0.85 * (1.0 - 0.55 * sss) if abs(scale) < 0.03 else 0.9) * detail_mult
         disp_nm = node_eval.height_to_normal(h, strength=strength, distance=abs(scale) * 2.5, invert=scale < 0.0)
         if self._normal_px is not None:
             base_str = float(p.get("normal_scale", 1.0))
-            eff_base = min(base_str, 4.5) * (1.0 - 0.45 * sss if base_str <= 2.0 else 1.0)
+            eff_base = min(base_str, 5.0) * (1.0 - 0.40 * sss if base_str <= 2.0 else 1.0)
             merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=eff_base, detail_strength=1.0)
             self._normal_px = merged
             p["normal_texture"] = self.scene.add_image(merged)

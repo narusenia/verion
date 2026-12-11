@@ -81,6 +81,8 @@ pub struct RenderOptions {
     pub gpu_culling: bool,
     /// Enable previous-frame Hi-Z depth pyramid occlusion culling when `gpu_culling` is enabled (A5).
     pub hiz_culling: bool,
+    /// Enable perceptual-luma FXAA 3.11 edge anti-aliasing in the postprocess pass.
+    pub anti_aliasing: bool,
 }
 
 impl RenderOptions {
@@ -100,6 +102,7 @@ impl RenderOptions {
             multiscatter: true,
             gpu_culling: true,
             hiz_culling: true,
+            anti_aliasing: false,
         }
     }
 }
@@ -719,7 +722,8 @@ impl AerionRenderer {
         let temporal_on = opts.temporal.enabled;
         let compose = temporal_on || upscaling;
         let dof_coc = stylize::dof_coc_scale(scene, h);
-        let post_on = opts.stylized || opts.grade.has_effects() || dof_coc > 0.0;
+        let aa_on = opts.anti_aliasing;
+        let post_on = opts.stylized || opts.grade.has_effects() || dof_coc > 0.0 || aa_on;
         let atrous_iters = if temporal_on {
             opts.temporal.atrous_iterations.min(3)
         } else {
@@ -961,7 +965,9 @@ impl AerionRenderer {
         };
         if post_on {
             sty_params[33] = dof_coc.to_bits();
-            sty_params[35] = u32::from(opts.stylized) | ((self.frame_index & 0x00FF_FFFF) << 8);
+            sty_params[35] = u32::from(opts.stylized)
+                | (u32::from(aa_on) << 1)
+                | ((self.frame_index & 0x00FF_FFFF) << 8);
         }
 
         let cur_slot = if temporal_on { self.cur_slot } else { 0 };

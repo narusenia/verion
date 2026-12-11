@@ -886,7 +886,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         if (c > 0.0 || (sss > 0.001 && cWrap > 0.0))
         {
             float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
-            float sssLift = sss > 0.001 ? (0.25 * sss * clamp(sssAvgR * 12.0, 0.2, 1.0)) : 0.0;
+            float sssLift = sss > 0.001 ? (sss * clamp(sssAvgR * 2.6, 0.0, 0.22)) : 0.0;
             float diffTr = sss > 0.001 ? lerp(tr, max(tr, sssLift), sss * 0.70) : tr;
             Lobes l;
             l.diffuse = float3(0.0);
@@ -1075,8 +1075,27 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         bool promotedGuide = isVolWater;
         giWeight = isVolWater ? 1.0 : 0.0;
         bool inWater = isVolWater;
-        float3 waterSigmaA = ((float3(1.0) - volAbs) * 0.24 + 0.03) * volDensity;
-        float3 waterBodyColor = volAbs * 0.22 * ((hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + float3(0.18));
+        float3 waterSigmaA = ((float3(1.0) - volAbs) * 0.34 + 0.05) * volDensity;
+        float3 wSunScatter = float3(0.0);
+        if (isVolWater)
+        {
+            for (uint sli = 0u; sli < lightCount; sli++)
+            {
+                uint so = sli * 16u;
+                if (lights[so] == 1u)
+                {
+                    float3 sWi = -normalize(float3(asfloat(lights[so + 5u]), asfloat(lights[so + 6u]), asfloat(lights[so + 7u])));
+                    if (sWi.y > 0.0)
+                    {
+                        float sTr = shadowTransmittance(p + nOut * 2.0e-3, sWi, 1.0e30);
+                        float3 sCol = float3(asfloat(lights[so + 1u]), asfloat(lights[so + 2u]), asfloat(lights[so + 3u])) * asfloat(lights[so + 4u]);
+                        wSunScatter += clamp(sCol * (0.012 * sWi.y * sTr), float3(0.0), float3(0.28));
+                    }
+                    break;
+                }
+            }
+        }
+        float3 waterBodyColor = volAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + wSunScatter + float3(0.045));
 
         for (uint layer = 0u; layer < 4u && max(remain.x, max(remain.y, remain.z)) > 0.02; layer++)
         {
@@ -1302,7 +1321,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 if (c > 0.0 || (lSss > 0.001 && lcWrap > 0.0))
                 {
                     float tr = shadowTransmittance(lShOrg, wi, dist * (1.0 - 1.0e-3));
-                    float lLift = lSss > 0.001 ? (0.25 * lSss * clamp(lSssAvgR * 12.0, 0.2, 1.0)) : 0.0;
+                    float lLift = lSss > 0.001 ? (lSss * clamp(lSssAvgR * 2.6, 0.0, 0.22)) : 0.0;
                     float dTr = lSss > 0.001 ? lerp(tr, max(tr, lLift), lSss * 0.70) : tr;
                     Lobes l;
                     l.diffuse = float3(0.0);
@@ -1368,8 +1387,24 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             if (lVolDens > 0.0 && lOut && opL < 0.995)
             {
                 inWater = true;
-                waterSigmaA = ((float3(1.0) - lVolAbs) * 0.24 + 0.03) * lVolDens;
-                waterBodyColor = lVolAbs * 0.22 * ((hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + float3(0.18));
+                waterSigmaA = ((float3(1.0) - lVolAbs) * 0.34 + 0.05) * lVolDens;
+                float3 lSunSc = float3(0.0);
+                for (uint sli = 0u; sli < lightCount; sli++)
+                {
+                    uint so = sli * 16u;
+                    if (lights[so] == 1u)
+                    {
+                        float3 sWi = -normalize(float3(asfloat(lights[so + 5u]), asfloat(lights[so + 6u]), asfloat(lights[so + 7u])));
+                        if (sWi.y > 0.0)
+                        {
+                            float sTr = shadowTransmittance(lP + lNout * 2.0e-3, sWi, 1.0e30);
+                            float3 sCol = float3(asfloat(lights[so + 1u]), asfloat(lights[so + 2u]), asfloat(lights[so + 3u])) * asfloat(lights[so + 4u]);
+                            lSunSc += clamp(sCol * (0.012 * sWi.y * sTr), float3(0.0), float3(0.28));
+                        }
+                        break;
+                    }
+                }
+                waterBodyColor = lVolAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + lSunSc + float3(0.045));
             }
             if (opL >= 0.995)
                 break;

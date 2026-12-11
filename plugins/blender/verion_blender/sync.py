@@ -131,7 +131,13 @@ class Sync:
                     part_uvs = materials.atlas_uvs(part_uvs, layout[1], layout[2])
                 if part_uvs is not None:
                     part_uvs = np.stack([part_uvs[:, 0], 1.0 - part_uvs[:, 1]], axis=1)  # images are stored top row first
-                parts.append((int(s), co, tv[sel], np.ascontiguousarray(normals[sel]), part_uvs, part_sdf))
+                part_co = co
+                part_tv = tv[sel]
+                part_n = np.ascontiguousarray(normals[sel])
+                dspec = node_eval.displacement_spec(bmat, self.materials._img_px)
+                if dspec is not None and part_uvs is not None:
+                    part_co, part_n = node_eval.displace_mesh(part_co, part_tv, part_n, part_uvs, *dspec)
+                parts.append((int(s), part_co, part_tv, part_n, part_uvs, part_sdf))
             return parts
         finally:
             ob.to_mesh_clear()

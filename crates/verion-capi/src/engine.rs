@@ -339,6 +339,7 @@ fn aerion_render_options(ps: &ParsedSettings) -> aerion_metal::RenderOptions {
     opts.multiscatter = s.multiscatter;
     opts.temporal = ps.aerion.temporal;
     opts.gi = ps.aerion.gi;
+    opts.anti_aliasing = true;
     opts.grade = verion_gpu::PostGrade {
         exposure: s.grade.exposure,
         saturation: s.grade.saturation,

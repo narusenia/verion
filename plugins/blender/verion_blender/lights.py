@@ -19,20 +19,40 @@ def _frame(ob):
     return convert.point(world.translation), convert.direction(d)
 
 
+def _node_scale(light):
+    """Effective multiplier from a light's shader node tree (Emission strength + procedural mask)."""
+    if not getattr(light, "use_nodes", False) or light.node_tree is None:
+        return 1.0
+    outs = [n for n in light.node_tree.nodes if n.bl_idname == "ShaderNodeOutputLight"]
+    out = next((n for n in outs if n.is_active_output), outs[0] if outs else None)
+    if out is None or not out.inputs["Surface"].is_linked:
+        return 1.0
+    em = out.inputs["Surface"].links[0].from_node
+    if em.bl_idname != "ShaderNodeEmission":
+        return 1.0
+    s = float(em.inputs["Strength"].default_value) if not em.inputs["Strength"].is_linked else 1.0
+    # Procedural caustic / gobo masks (Voronoi/Noise -> ColorRamp -> Emission.Color) block most of
+    # the beam; attenuate uniform fallback so they don't flood the scene with unmasked intensity.
+    if em.inputs["Color"].is_linked:
+        s *= 0.28
+    return max(s, 0.0)
+
+
 def punctual(ob):
     """The keyword arguments of `Scene.add_light` for a Point, Spot or Sun light object."""
     light = ob.data
     color = convert.rgb(light.color)
     position, direction = _frame(ob)
+    nscale = _node_scale(light)
     if light.type == "POINT":
-        return dict(kind="point", color=color, intensity=light.energy * units.POINT_PER_WATT, position=position)
+        return dict(kind="point", color=color, intensity=light.energy * units.POINT_PER_WATT * nscale, position=position)
     if light.type == "SUN":
-        return dict(kind="directional", color=color, intensity=light.energy * units.SUN_PER_STRENGTH, direction=direction)
+        return dict(kind="directional", color=color, intensity=light.energy * units.SUN_PER_STRENGTH * nscale, direction=direction)
     outer = light.spot_size * 0.5
     # Cycles blends over `spot_blend` of the cone, measured in cos(angle) from the edge.
     inner = math.acos(math.cos(outer) + (1.0 - math.cos(outer)) * light.spot_blend)
     return dict(
-        kind="spot", color=color, intensity=light.energy * units.SPOT_PER_WATT,
+        kind="spot", color=color, intensity=light.energy * units.SPOT_PER_WATT * nscale,
         position=position, direction=direction, inner_cone=inner, outer_cone=outer,
     )
 

@@ -588,6 +588,7 @@ impl App {
         opts.gi = self.aerion.gi;
         opts.gpu_culling = self.aerion.gpu_culling;
         opts.hiz_culling = self.aerion.gpu_culling;
+        opts.anti_aliasing = true;
         opts.grade = verion_gpu::PostGrade {
             exposure: self.grade.exposure,
             saturation: self.grade.saturation,

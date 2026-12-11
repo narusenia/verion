@@ -7,7 +7,7 @@ shaders/nrc_infer.slang 3072844272 815
 shaders/nrc_train.slang 2193531265 1455
 shaders/nrc_validate.slang 2932669522 2592
 shaders/pathtrace.slang 2358497555 989
-shaders/postprocess.slang 1985736597 15460
+shaders/postprocess.slang 1291189917 19939
 shaders/restir_reproject.slang 788603052 3063
 shaders/stylize_ambient.slang 4073715753 2524
 shaders/stylize.slang 2617905528 24800
@@ -20,7 +20,7 @@ shaders/include/ggx_albedo.slang 3601325883 275
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 3951664046 6915
-shaders/include/pt_core.slang 4286996382 84664
+shaders/include/pt_core.slang 3876227361 85671
 shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/tex_heap.slang 752002438 356
 shaders/include/wf_state.slang 2095008147 4130

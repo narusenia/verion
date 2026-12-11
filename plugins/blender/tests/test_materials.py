@@ -248,8 +248,8 @@ class MaterialTests(unittest.TestCase):
         wnt.links.new(vabs.outputs["Volume"], wnt.nodes["Material Output"].inputs["Volume"])
         params_w = conv.params(m_water)
         self.assertIn("normal_texture", params_w)
-        self.assertGreater(params_w["clearcoat"], 0.8)
-        self.assertGreater(params_w["base_color"][1], params_w["base_color"][0])
+        self.assertGreater(params_w["volume_density"], 10.0)
+        self.assertGreater(params_w["volume_absorption"][1], params_w["volume_absorption"][0])
 
         # 3. Volume-only material must stay transparent instead of becoming opaque grey
         m_vol = bpy.data.materials.new("vol_only")

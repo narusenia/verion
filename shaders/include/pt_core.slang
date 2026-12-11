@@ -1211,7 +1211,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                 if (volDens > 0.0 && outside)
                 {
                     float3 volAbs = float3(materials[miPass + 28], materials[miPass + 29], materials[miPass + 30]);
-                    float3 sigmaA = ((float3(1.0) - volAbs) * 0.24 + 0.03) * volDens;
+                    float3 sigmaA = ((float3(1.0) - volAbs) * 0.34 + 0.05) * volDens;
                     float3 wOrg = hit + dir * 1.0e-4;
                     float wDist = 0.0;
                     bool wHit = false;
@@ -1240,7 +1240,23 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                     }
                     float3 wTrans = wHit ? exp(-sigmaA * wDist) : float3(0.0);
                     float3 wEnv = hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky;
-                    float3 wBody = volAbs * 0.22 * (wEnv + float3(0.18));
+                    // Shadow-test primary directional Sun light so glaciers cast deep dark-teal shadows onto water.
+                    float3 sunScatter = float3(0.0);
+                    for (uint sli = 0; sli < lightCount; sli++)
+                    {
+                        uint so = sli * 16;
+                        if (lights[so] == 1)
+                        {
+                            float3 sWi = -normalize(float3(asfloat(lights[so + 5]), asfloat(lights[so + 6]), asfloat(lights[so + 7])));
+                            if (sWi.y > 0.0 && !occluded(hit + ng * 2.0e-3, sWi, 1.0e30))
+                            {
+                                float3 sCol = float3(asfloat(lights[so + 1]), asfloat(lights[so + 2]), asfloat(lights[so + 3])) * asfloat(lights[so + 4]);
+                                sunScatter += clamp(sCol * (0.012 * sWi.y), float3(0.0), float3(0.28));
+                            }
+                            break;
+                        }
+                    }
+                    float3 wBody = volAbs * (0.045 * wEnv + sunScatter + float3(0.045));
                     st.parts.add(depth, cls, thr * (float3(1.0) - wTrans) * wBody);
                     if (!wHit)
                     {
@@ -1470,7 +1486,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
             {
                 bool occ = occluded(p, wi, dist - 1.0e-3);
                 bool track = lightingOn && depth == 0;
-                float sssLift = sss > 0.001 ? (0.24 * sss * clamp(sssAvgR * 12.0, 0.2, 1.0)) : 0.0;
+                float sssLift = sss > 0.001 ? (sss * clamp(sssAvgR * 2.6, 0.0, 0.22)) : 0.0;
                 float diffVis = occ ? (sss > 0.001 ? sssLift * sss : 0.0) : 1.0;
                 if (!occ || track || diffVis > 0.0)
                 {
