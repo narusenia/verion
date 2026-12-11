@@ -1,18 +1,18 @@
-# ADR-0006: ホスト言語は Rust を継続する
+# ADR-0006: Keep Rust as the Host Language
 
-- 状態: 採用
-- 日付: 2026-11-04
+- Status: Accepted
+- Date: 2026-11-04
 
-## 背景
+## Context
 
-Metal の新 API 追従、OptiX、Cinema 4D の C++ SDK では C++ が有利な面がある。一方、Render Graph の寿命・同期管理と個人開発の保守性では Rust が強い。
+C++ has advantages for tracking new Metal APIs, OptiX, and Cinema 4D's C++ SDK. On the other hand, Rust excels at Render Graph lifetime/synchronization safety and maintainability for a solo project.
 
-## 決定
+## Decision
 
-- 本体は Rust。モノレポ構成は草案 §10 に従う
-- NVIDIA / OptiX と Cinema 4D だけ C++ の薄層（C ABI）で隔離する
-- Metal 新 API の追従が不足した場合は、局所的に C++ / Swift へ逃がす
+- Keep the core codebase in Rust, following the monorepo layout from section 10 of the early draft.
+- Isolate NVIDIA / OptiX and Cinema 4D behind thin C++ shims exposing a C ABI.
+- If Rust bindings lag behind new Metal APIs, escape locally to C++ / Swift where needed.
 
-## 結果
+## Consequences
 
-- Cinema 4D アダプタは M9 で C++ 薄層 + C ABI が必須
+- The Cinema 4D adapter in M9 will require a thin C++ shim with a C ABI.

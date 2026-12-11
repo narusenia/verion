@@ -1,25 +1,25 @@
-# ADR-0019: Blender 連携は PyO3 で同じプロセスに入れ、4.5 LTS と 5.x を対象にする
+# ADR-0019: Integrate Blender In-Process via PyO3 Targeting 4.5 LTS and 5.x
 
-- 状態: 採用（方針。実装は M6）
-- 日付: 2026-11-06
+- Status: Accepted (policy; implemented in M6)
+- Date: 2026-11-06
 
-## 背景
+## Context
 
-M6 で Blender 連携を作る（REQ-DCC-001 / 002 / 003）。決めることは、Rust コアと Blender の結合の仕方、対応する Blender の範囲、新しい依存の可否。
+M6 implements Blender integration (REQ-DCC-001 / 002 / 003). We need to decide how the Rust core connects to Blender, which Blender versions to support, and which new dependencies are allowed.
 
-## 決定
+## Decision
 
-- **結合**: `bpy.types.RenderEngine` を実装するアドオンが、PyO3 で作った Python 拡張（新クレート `verion-py`）を呼ぶ。Blender と同じプロセスで Scene IR を直接組み立て、`update` と `accumulate` を呼ぶ（REQ-DCC-001、草案の方針どおり）
-- **別プロセスにしない理由**: IPR の応答性（編集のたびに大きなデータを送れない）と、`update`（ADR-0017）に変更だけを渡す設計が、同じプロセスなら直接使えるため。代わりに、描画中も Blender の UI を止めない（GIL を放して別スレッドで回す）、クラッシュが Blender ごと落ちる点を受け入れる
-- **対応する Blender**: 4.5 LTS と 5.x（利用者の選択）。Python の版が違うので、拡張は abi3（Python 3.11 以降）で 1 本のバイナリにする。API の差はアドオン側の薄い層に閉じ込め、両方でテストする
-- **依存の追加**（利用者が許可）: PyO3、maturin（ビルド）、numpy の受け渡しに `numpy` クレート。いずれも商用再配布できるライセンスであることを確認し、`mise run deny` を通す。Python 側のテストは標準の `unittest` で足りる範囲にとどめ、テスト用の新しいパッケージは足さない
-- **ライトの単位**: Blender のライト（W）は Cycles の換算に合わせる。既存の Blender シーンの露出がそのまま使える。換算式は M6 の項目 4 で公式の資料と実測（Cycles との明るさの比較）で確かめ、ライト種別ごとに記録する
-- **手続き型の空（Sky Texture）**: 同期時に等距円筒の HDRI（例: 2048×1024）へベイクして環境マップとして渡す。太陽の強さが重点サンプリングで拾えることを確かめる
-- **環境光だけの Toon の段**: ADR-0020
-- **配布**: アドオン zip にネイティブライブラリを入れる。OIDN は ADR-0018 のとおり CPU 版だけを同梱し、GPU 版は利用者が足す
-- **画像の受け渡し**: 最初は CPU のバッファを Blender に渡す。GPU テクスチャの直接共有は、First Clean Preview の計測で足りないと分かってから検討する
+- **Integration architecture**: A Blender add-on implementing `bpy.types.RenderEngine` calls a PyO3-built Python extension (new crate `verion-py`). It builds Scene IR directly inside Blender's process and calls `update` and `accumulate` (REQ-DCC-001, matching the early architecture draft).
+- **Why in-process**: IPR responsiveness (avoiding IPC serialization of large scene payloads on every edit) and direct use of incremental `update` (ADR-0017). Trade-offs accepted: keep Blender's UI responsive during rendering (release the GIL and render on a worker thread), and accept that native crashes bring down Blender.
+- **Supported Blender versions**: 4.5 LTS and 5.x (user's choice). Because Python versions differ, compile a single `abi3` (Python 3.11+) extension binary, isolate Blender API differences in a thin add-on shim, and test against both versions.
+- **New dependencies** (user-approved): `pyo3`, `maturin` (build tool), and the `numpy` crate for array transfer. Verify commercial-redistribution-compatible licenses and pass `mise run deny`. Keep Python tests within standard-library `unittest` and do not add test packages.
+- **Light units**: Match Blender light watts (W) to Cycles' conversion so existing Blender scenes preserve their exposure. Confirm conversion formulas per light type in M6 item 4 using official documentation and empirical brightness comparisons against Cycles.
+- **Procedural sky (Sky Texture)**: Bake to an equirectangular HDRI (e.g. 2048x1024) at sync time and pass it as an environment map. Verify that importance sampling captures sun intensity accurately.
+- **Toon banding under environment-only lighting**: See ADR-0020.
+- **Distribution**: Package the native extension inside the add-on zip. For OIDN, bundle only the CPU build per ADR-0018 and let users add GPU modules.
+- **Image transfer**: Pass CPU buffers to Blender initially. Explore direct GPU texture sharing only if First Clean Preview benchmarks prove CPU transfer insufficient.
 
-## 結果
+## Consequences
 
-- `verion-py` は Scene IR の構築、描画、結果の取り出しだけを持つ。ロジックは Rust のコアに置き、Python のアドオンは Blender のデータの読み取りと表示だけにする（DCC を増やす M9 で薄いまま使い回すため）
-- 開発機の Blender は `~/Applications/Blender/stable/` の 4.5.15 LTS（Python 3.11.15、numpy 1.26.4）と 5.2.3 LTS（Python 3.13.13、numpy 2.3.4）。numpy の主な版が違うので、`numpy` クレートが両方で動くことを `verion-py` の最初に確かめる
+- `verion-py` handles only Scene IR construction, rendering, and result retrieval. Core logic stays in Rust while the Python add-on only reads Blender data and displays output, keeping DCC adapters thin for M9 expansion.
+- Development machine Blender versions under `~/Applications/Blender/stable/` are 4.5.15 LTS (Python 3.11.15, NumPy 1.26.4) and 5.2.3 LTS (Python 3.13.13, NumPy 2.3.4). Because the major NumPy version differs, verify `numpy` crate compatibility on both versions first when building `verion-py`.

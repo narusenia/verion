@@ -1,40 +1,39 @@
-# ADR-0018: OIDN は CPU 版だけを同梱し、GPU 版は利用者が手動で足す
+# ADR-0018: Bundle Only the CPU Build of OIDN; Let Users Add GPU Modules Manually
 
-- 状態: 採用（方針のみ。同梱と GUI の導線は配布形態を作るときに実装する）
-- 日付: 2026-11-06
+- Status: Accepted (policy only; bundling and GUI guidance will be implemented when building the distribution package)
+- Date: 2026-11-06
 
-## 背景
+## Context
 
-M4 から持ち越している判断が 2 つあった。OIDN の DLL をどう配布するか、Verion 自体のライセンス判断をいつにするか（ADR-0004）。
+Two decisions carried over from M4: how to distribute OIDN dynamic libraries, and when to decide Verion's own license (ADR-0004).
 
-## 確認したこと
+## Findings
 
-一次情報は OIDN の公式リポジトリ（README、`LICENSE.txt`、`third-party-programs.txt`。2026-11-06 に取得）。
+Primary sources are the official OIDN repository (`README`, `LICENSE.txt`, and `third-party-programs.txt`, retrieved 2026-11-06):
 
-- OIDN 本体は Apache 2.0。商用再配布できる（AGENTS.md の条件を満たす）
-- 第三者の記載は oneTBB（Apache 2.0）、CUTLASS（BSD-3）、LLVM / DPC++（Apache 2.0 + LLVM 例外）。PyTorch・pytorch-msssim・Catch2 は学習とテスト用の記載
-- Verion は `libloading` で実行時に読み込み、リンクしない。OIDN は Verion 自体のライセンス選びを縛らない
-- **未確認**: GPU モジュール（CUDA など）が含むベンダーのランタイムの再配布条件。学習済みの重みの出所が、公式バイナリの配布物でどう記載されているか
+- OIDN itself is Apache 2.0, permitting commercial redistribution (satisfying `AGENTS.md`).
+- Third-party components listed are oneTBB (Apache 2.0), CUTLASS (BSD-3), and LLVM / DPC++ (Apache 2.0 with LLVM Exception). PyTorch, `pytorch-msssim`, and Catch2 are listed for training and testing only.
+- Verion loads OIDN dynamically at runtime via `libloading` without linking against it, so OIDN does not constrain Verion's license choice.
+- **Unverified**: Redistribution terms for vendor runtimes shipped with GPU modules (such as CUDA), and how the provenance of pretrained weights is documented in official binary releases.
 
-## 決定
+## Decision
 
-- 配布物には OIDN の **CPU 版だけ**を、公式のバイナリのまま改変せずに同梱する。Apache 2.0 の `LICENSE.txt` と、`third-party-programs.txt`（oneTBB などの文書を含む）を、配布物のライセンス文書の置き場に一緒に置く
-- GPU 版（CUDA など）は同梱しない。利用者が手動で足せるようにし、その導線は Viewer などの GUI に用意する（導入の案内と、`VERION_OIDN_LIB` に入れる場所の指定）。ベンダーのランタイムの再配布条件を、配布物から外せる
-- 速度の差は小さい（Cornell 16 spp のデノイズが CPU 0.34 s、CUDA 0.15 s。M4）。CPU だけでも既定の用途に足りる
-- 実行時の読み込み（`VERION_OIDN_LIB` の指定と既定の探索）は今のまま残す
-- Verion 自体のライセンス判断（ADR-0004）は **最初の外部配布の前まで**に決める（バイナリでもソースの公開でも）。ADR-0004 が待っていた NVIDIA SDK は使っていないので、OIDN は期限の理由にならない。それまでは保留のまま
+- Bundle **only the CPU build** of OIDN, unmodified from official binaries, alongside the Apache 2.0 `LICENSE.txt` and `third-party-programs.txt` (covering oneTBB and others) in the release license directory.
+- Do not bundle GPU modules (CUDA, etc.). Allow users to install them manually and provide guidance in GUI tools such as the Viewer (setup instructions and path configuration for `VERION_OIDN_LIB`). This keeps vendor runtime redistribution terms out of our distribution.
+- The speed difference is small (denoising 16 spp Cornell Box took 0.34 s on CPU vs. 0.15 s on CUDA in M4), so CPU alone suffices for default usage.
+- Keep existing runtime loading behavior (`VERION_OIDN_LIB` override plus default search paths).
+- Decide Verion's own license (ADR-0004) **before the first external release** (whether binary or source). Because we do not use the NVIDIA SDK that ADR-0004 was waiting on, OIDN is no longer a gating factor; licensing remains deferred until then.
 
-## 結果
+## Consequences
 
-- 配布物を作るときの手順: 公式の OIDN バイナリ（CPU）、そのライセンス文書、バージョン番号を記録する。そのときに、配布物が OIDN のライセンス条件（Apache 2.0 の通知の維持）を満たすことを確認する
-- GPU 版の導線の実装と、GPU 版を足したときの動作確認（M4 では Windows の CUDA で確認済み）は、配布形態を決めるときに計画へ入れる
-- GPU 版を同梱に変える場合は、ベンダーのランタイムの再配布条件を原文で確認してから、この ADR を改める
+- Release checklist: record the official CPU OIDN binary, its license documents, and version number, and verify compliance with Apache 2.0 notice preservation.
+- Schedule the GPU module setup flow and verification (already verified on Windows CUDA in M4) when defining the distribution package.
+- If we later choose to bundle GPU modules, verify vendor runtime redistribution terms from primary sources and amend this ADR.
 
-## 追記（2026-11-06、M6 の配布。利用者が承認）
+## Addendum (2026-11-06, M6 Distribution — Approved by User)
 
-Blender のアドオンでは、OIDN を同梱しない。Blender が自分の OIDN（CPU のモジュールと、その環境の GPU モジュール。macOS は Metal、Windows と Linux は CUDA・HIP など）を同梱しているので、アドオンはその場所を `verion.set_oidn_library` で渡して使う（`native.py`。探す順は `VERION_OIDN_LIB`、Blender の同梱、システムの既定）。
+Do not bundle OIDN in the Blender add-on. Blender already ships its own OIDN (CPU plus the platform GPU module: Metal on macOS, CUDA/HIP/etc. on Windows and Linux), so the add-on passes Blender's library path via `verion.set_oidn_library` (`native.py`; search order: `VERION_OIDN_LIB`, Blender's bundled library, system defaults).
 
-- 再配布するものがないので、アドオンの zip に OIDN のライセンス文書は要らない（Blender 側の配布物に付いている）
-- GPU 版を足す手作業と GUI の導線は要らなくなった。デノイズの Device の選択（CPU・Metal・CUDA・HIP）が導線になる
-- Blender の外で配る場合（`render-cli`、Viewer）は、この ADR の本文どおり CPU 版を同梱する。そのときに手順と文書を作る
-
+- Because nothing is redistributed, the add-on zip does not need OIDN license files (they ship with Blender).
+- Manual GPU installation and GUI setup guidance are no longer needed for Blender; the denoiser Device selector (CPU / Metal / CUDA / HIP) serves as the user entry point.
+- Standalone distributions outside Blender (`render-cli`, Viewer) still bundle the CPU build per the main body of this ADR, with procedures and documentation created at packaging time.

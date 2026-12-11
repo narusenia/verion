@@ -1,19 +1,19 @@
-# ADR-0003: v0.1 のシーン入力は glTF 2.0 + 独自拡張
+# ADR-0003: Use glTF 2.0 Plus Custom Extensions for v0.1 Scene Input
 
-- 状態: 採用
-- 日付: 2026-11-04
+- Status: Accepted
+- Date: 2026-11-04
 
-## 背景
+## Context
 
-Blender 連携（M6）の前に、シーンを入力する経路が要る。候補は glTF、USD（+ MaterialX）、独自形式。
+Before Blender integration (M6), we need a way to ingest scenes. Candidates are glTF, USD (+ MaterialX), and a custom format.
 
-## 決定
+## Decision
 
-- 入力は glTF 2.0 と HDRI。Stylization は材質の `extensions` に JSON 拡張で載せる
-- Scene IR は glTF に縛られない内部型として分離する。Blender / C4D アダプタは IR を直接生成する
-- USD は必須にしない。M9 で USD / Hydra delegate を再評価する
+- Use glTF 2.0 and HDRI as scene inputs. Attach stylization parameters to materials as JSON extensions under `extensions`.
+- Keep Scene IR decoupled as an internal representation independent of glTF. Blender and C4D adapters will construct the IR directly.
+- Do not make USD mandatory. Re-evaluate USD / Hydra delegates in M9.
 
-## 結果
+## Consequences
 
-- Cornell Box や既存のテストシーンをすぐ使える
-- 材質表現は glTF PBR + 拡張に限られる
+- Cornell Box and existing test scenes can be used immediately.
+- Material expressiveness is initially limited to glTF PBR plus extensions.

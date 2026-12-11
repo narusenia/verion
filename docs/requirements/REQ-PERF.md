@@ -1,137 +1,137 @@
-# PERF 要件定義（性能）
+# PERF Requirements (Performance)
 
-方針は ADR-0010。v0.1 は絶対速度目標を置かず、ベースラインを記録して退行を検出する。
+Policy is defined in ADR-0010. v0.1 sets no absolute speed targets; instead, it records baselines and detects regressions.
 
-## REQ-PERF-001: ベンチハーネス
+## REQ-PERF-001: Benchmark Harness
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-PERF-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-`benchmarks/` に固定シーン・固定設定のベンチを置く。GPU 計測値（REQ-GPU-004）を JSON で出す。
+Store fixed-scene, fixed-configuration benchmarks under `benchmarks/`. Emit GPU measurements (REQ-GPU-004) as JSON.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] M4 Pro と M5 でそれぞれベースラインを記録する
+- [ ] Record separate baselines on M4 Pro and M5
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-004
 - REQ-VIEW-001
 
-## REQ-PERF-002: 退行検知
+## REQ-PERF-002: Regression Detection
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-PERF-002 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-前回比 −10% を超える退行で警告する。
+Emit a warning on regressions exceeding −10% compared to the previous baseline.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] ベンチ結果の比較が自動で行える（`mise run bench`、チップ別ベースラインとの `gpu_s` 比較）
+- [x] Benchmark comparison runs automatically (`mise run bench`, comparing `gpu_s` against per-chip baselines)
 
-### 依存要件
+### Dependencies
 
 - REQ-PERF-001
 
-## REQ-PERF-003: 規模の下限
+## REQ-PERF-003: Minimum Scale Baseline
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-PERF-003 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-5M 三角形と複数の 4K テクスチャを、M4 Pro / M5 のユニファイドメモリ内で扱える。数値は仮置きで、M1 のベンチで見直す。VRAM 超過時は明示エラーとする。v0.1 ではストリーミングを対象外とし、Texture のみ後続で扱う（REQ-PERF-006）。Geometry は全常駐のままで、欠けたまま描画することはしない。
+Handle 5M triangles and multiple 4K textures within unified memory on M4 Pro / M5. These figures are provisional and revisited after M1 benchmarks. Exceeding VRAM produces an explicit error. Streaming is out of scope in v0.1; texture streaming is addressed later (REQ-PERF-006). Geometry remains fully resident and is never rendered partially missing.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 規模下限のシーンが動く（M5 で 500 万三角形・4K×4 を描画、ピーク約 4.5GB。M4 Pro は未確認）
-- [x] 超過時のエラーが分かりやすい（`Error::OutOfMemory`。閾値判定のテストのみで、実機での超過は未確認）
+- [x] Minimum-scale scene runs (rendered 5M triangles + 4× 4K textures on M5 at ~4.5 GB peak; M4 Pro unverified)
+- [x] Clear error message on overflow (`Error::OutOfMemory`; threshold check unit-tested, actual hardware overflow not yet verified)
 
-### 依存要件
+### Dependencies
 
 - REQ-PERF-001
 
-## REQ-PERF-004: Octane 比較
+## REQ-PERF-004: Octane Comparison
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-PERF-004 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-M4 以降。RTX 3080 で、同一ハードウェア・解像度・実質一致のシーン・比較可能な画質を前提に、Time to Quality・Final Render Time・First Clean Preview・Animation Throughput・GPU リソースを比べる。Octane 側のデノイズも含めて公平に評価する。
+M4 onward. On RTX 3080, compare Time to Quality, Final Render Time, First Clean Preview, Animation Throughput, and GPU resources under identical hardware, resolution, effectively equivalent scenes, and comparable image quality. Include Octane's denoiser for a fair comparison.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 比較条件と結果を記録する
+- [ ] Record comparison conditions and results
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-006
 
-## REQ-PERF-005: 研究目標（保証しない）
+## REQ-PERF-005: Research Targets (Non-Guaranteed)
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-PERF-005 |
-| 優先度 | Could |
-| ステータス | Draft |
+| Priority | Could |
+| Status | Draft |
 
-### 説明
+### Description
 
-静止画で同画質到達時間 2 倍、時間的再利用に適したアニメーションで総時間 3 倍。研究仮説であり保証値ではない。効果は単純に乗算されない。
+2x faster Time to Quality on still images and 3x lower total time on animations suitable for temporal reuse. These are research hypotheses rather than guaranteed targets, and gains do not multiply naively.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 到達 / 未到達を実測で記録する
+- [ ] Record measured achievement or shortfall
 
-### 依存要件
+### Dependencies
 
 - REQ-ACC-002
 - REQ-ACC-004
 
 ## REQ-PERF-006: Texture Out-of-Core
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-PERF-006 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-段階化した方針（`docs/drafts/verion_gpu_performance_optimization_plan.md` の P0〜P2 を基にする）。
+Phased policy (following the P0–P2 GPU memory residency stages):
 
-1. 全常駐と明示エラー（REQ-PERF-003）。M1
-2. Memory Budget の抽象と使用量メトリクス（VRAM ピーク、アップロード量）。挙動は変えない。M3 の Queue 容量決定と同時
-3. Texture のみ Out-of-Core（Mip・タイル単位）。M10
-4. Geometry の Residency・BLAS 管理は研究扱いで、ロードマップに入れない
+1. Full residency with explicit out-of-memory errors (REQ-PERF-003). M1.
+2. Memory Budget abstraction and usage metrics (VRAM peak, upload bytes) without changing runtime behavior. Implemented alongside M3 queue capacity sizing.
+3. Texture-only Out-of-Core streaming (per-mip / per-tile). M10.
+4. Geometry residency and BLAS management are treated as Research and excluded from the roadmap.
 
-3 の着手条件は実測。実アセットで GPU の作業セットを超える、またはピークが作業セットの半分を超えること。Final 品質では未常駐ページを低 LOD で代用せず、データを待つ。
+Stage 3 starts only when triggered by measurements: real assets exceed the GPU working set, or peak usage exceeds half of the working set. In Final quality, non-resident pages must wait for data rather than substituting lower LODs.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] Memory Budget とピーク使用量がメトリクスに出る（`gpu_budget_bytes`・`gpu_peak_bytes`・`upload_bytes`・`wavefront_bytes`。M3）
-- [ ] 着手条件を満たす実アセットまたは規模シーンを用意し、結果を記録する
-- [ ] VRAM 内外のテクスチャシーンで、Out-of-Core 有無の画像が一致する（REQ-QA-001 の閾値内）
-- [ ] VRAM 内に収まるシーンでのオーバーヘッドを測る
+- [x] Memory Budget and peak usage are exported in metrics (`gpu_budget_bytes`, `gpu_peak_bytes`, `upload_bytes`, `wavefront_bytes`; M3)
+- [ ] Prepare a real asset or large-scale scene meeting the trigger condition and record the measurements
+- [ ] On scenes both fitting within and exceeding VRAM, images with and without Out-of-Core match within REQ-QA-001 tolerances
+- [ ] Measure overhead on scenes that fit entirely inside VRAM
 
-### 依存要件
+### Dependencies
 
 - REQ-PERF-003
 - REQ-GPU-004

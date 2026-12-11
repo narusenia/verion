@@ -1,35 +1,35 @@
-# ADR-0014: Metal の既定は Megakernel のままにし、Wavefront は選択肢として残す
+# ADR-0014: Keep Megakernel as the Default on Metal and Retain Wavefront as an Option
 
-- 状態: 採用
-- 日付: 2026-11-06
+- Status: Accepted
+- Date: 2026-11-06
 
-## 背景
+## Context
 
-REQ-GPU-005 は、Wavefront と Queue Compaction を作り、Megakernel との定量比較で採否を決めることを求めている。ADR-0010 は、絶対速度目標をこの比較の後に決めるとしている。
+REQ-GPU-005 requires implementing Wavefront path tracing with queue compaction and deciding whether to adopt it based on quantitative comparison against Megakernel. ADR-0010 deferred setting absolute speed targets until after this comparison.
 
-M3 で、パスの処理を関数に分けて両形式から同じコードを呼ぶ形にし、Wavefront（extend と shade の 2 段、SoA の状態、atomic によるキューの圧縮、間接 Dispatch）を実装した。画像は全シーンで Megakernel とビット一致する。
+In M3, path-tracing logic was factored into shared functions invoked by both integrators, and Wavefront (two stages: `extend` and `shade`, SoA path state, atomic queue compaction, indirect dispatch) was implemented. Output images are bit-identical to Megakernel across all scenes.
 
-## 比較
+## Comparison
 
-Apple M5、1024×768、256 spp（`docs/implementation/M3-wavefront/README.md` の表）:
+Apple M5, 1024x768, 256 spp (table in `docs/implementation/M3-wavefront/README.md`):
 
-- Wavefront は 1.13〜1.70 倍遅い。重いシーン（ガラス・HDRI）ほど差が小さく、軽いシーン（cube）と状態の多い Stylized（Lighting AOV）で差が大きい
-- 差の主因はパス状態の読み書き（解像度に比例）。深さ 0 の状態を省き、状態を 16 語に詰めて 1.5〜4.4 倍から縮めた。SIMD 単位の atomic は効果がなかった
-- Apple の GPU には SER（シェーダー実行の並べ替え）がなく、Megakernel の分岐の不揃いを Wavefront で解く利点が出にくい。シーンの材質の種類が少ないことも Wavefront に不利
+- Wavefront is 1.13x–1.70x slower. The gap shrinks on heavy scenes (glass, HDRI) and widens on lightweight scenes (`cube`) and state-heavy Stylized scenes (Lighting AOVs).
+- The main overhead is reading and writing path state (proportional to resolution). Omitting depth-0 state and packing state into 16 words narrowed the slowdown from 1.5x–4.4x. SIMD-wide atomics showed no benefit.
+- Apple GPUs lack SER (Shader Execution Reordering), reducing Wavefront's advantage in mitigating Megakernel control-flow divergence. Low material diversity in test scenes also works against Wavefront.
 
-## 決定
+## Decision
 
-- Metal の既定は Megakernel のままにする
-- Wavefront は `Integrator::Wavefront` として残す（同じコードなので保守の費用は小さい）。次の時点で再評価する
-  - M4: Vulkan（RTX 3080）で、SER と組み合わせた比較
-  - M5 以降: ReSTIR や NRC のように、段の間でパスをまとめて扱う処理が入ったとき（段の分離がそのまま使える）
-  - 材質の種類が多い実シーン（M6 の Blender 連携）での比較。材質での並べ替えはそのときに試す
-- 絶対速度目標（ADR-0010 の保留）は置かない。理由: オフライン・逐次表示のレンダラーで、速度は機材でほぼ決まり、比較でも構造上の大きな伸びしろは見えなかった。代わりに、機材と電源ごとのベースライン（`benchmarks/baseline/`）に対する 10% の退行ゲートを続け、速度の目標は M5 の「同画質到達時間」（REQ-PERF-005 と M5 の完了条件）で相対的に置く
+- Keep Megakernel as the default on Metal.
+- Retain Wavefront as `Integrator::Wavefront` (maintenance cost is low since both share the same code) and re-evaluate at these points:
+  - M4: Vulkan (RTX 3080), comparing with SER.
+  - M5+: When features operate across batches of paths between stages (such as ReSTIR or NRC), where stage separation pays off directly.
+  - Production-like scenes with many material types (M6 Blender integration), where material sorting can be tested.
+- Do not set absolute speed targets (resolving ADR-0010's deferral). Rationale: for an offline/progressive renderer, raw throughput is largely hardware-bound and the comparison revealed no major structural headroom. Instead, maintain the 10% regression gate against per-machine, per-power-mode baselines (`benchmarks/baseline/`), and express speed goals relatively as "time to equal quality" in M5 (REQ-PERF-005 and M5 exit criteria).
 
-## 結果
+## Consequences
 
-- trace / shade の時間の分離（REQ-GPU-004）は Wavefront の段別計測（`--stage-timing`）で得られる。Megakernel の分離計測は持たない
-- 追記（2026-11-06、ADR-0015）: Megakernel を 1 スレッド最大 8 サンプルにして 7〜37% 速くなり、Wavefront との差は 1.25〜2.71 倍に広がった。既定は変えない
-- Wavefront の状態とキューは 1024×768 で約 69 MB（Lighting AOV ありで約 120 MB）。キューの容量は画素数で固定（1 パス / 画素）。複数サンプルを 1 回の波に載せる案は、同じ画素への加算が競合するので採っていない
-- 追記（2026-11-06、M4）: RTX 3080（Vulkan、1024×768、256 spp、GPU 時間の最小 3 回）で Megakernel と Wavefront を比べた。cube 0.0125 s と 0.0525 s、Cornell 0.285 s と 0.512 s、glass 0.514 s と 0.514 s、showcase 0.126 s と 0.290 s、toon（Stylized）0.395 s と 0.781 s。ガラスは同じで、ほかは Wavefront が 1.8〜4.2 倍遅い。画像は Vulkan の中でビット一致する。既定は変えない
-- 追記（2026-11-06、M4 の SER）: RTX 3080 は `VK_EXT_ray_tracing_invocation_reorder` に対応するが、`rayTracingInvocationReorderReorderingHint` は `NONE` で、Ampere では `ReorderThread` が並べ替えない。したがって、この機材では SER の効果を測れない。raygen 版の Megakernel（ブランチ `experiment/ser-raygen`、Slang の `HitObject` と `ReorderThread`）は、NEE を含めるとドライバ 616.92 が TDR（`ERROR_DEVICE_LOST`）になった。ray query・HitObject・最適化レベル・スタックサイズ・シーンを変えても同じで、compute 版の同じコードは動く。再開は、reorder hint が `NONE` でない GPU（Ada 以降）で行う。slangc 2026.21 の `HitObject.GetRayTCurrent` は SPIR-V で使えず、ブランチでは三角形の平面から距離を再計算している
+- Separating trace vs. shade timings (REQ-GPU-004) is obtained via Wavefront's per-stage timing (`--stage-timing`); Megakernel does not provide split timings.
+- Addendum (2026-11-06, ADR-0015): Running up to 8 samples per thread in Megakernel sped it up by 7–37%, widening the gap over Wavefront to 1.25x–2.71x. The default remains unchanged.
+- Wavefront state and queues consume ~69 MB at 1024x768 (~120 MB with Lighting AOVs). Queue capacity is fixed to pixel count (1 path per pixel); running multiple samples per wave was not adopted due to write contention on the same pixel.
+- Addendum (2026-11-06, M4): Compared Megakernel vs. Wavefront on RTX 3080 (Vulkan, 1024x768, 256 spp, minimum GPU time of 3 runs): `cube` 0.0125 s vs. 0.0525 s, `Cornell` 0.285 s vs. 0.512 s, `glass` 0.514 s vs. 0.514 s, `showcase` 0.126 s vs. 0.290 s, `toon` (Stylized) 0.395 s vs. 0.781 s. Glass is tied; elsewhere Wavefront is 1.8x–4.2x slower. Images are bit-identical within Vulkan. The default remains unchanged.
+- Addendum (2026-11-06, M4 SER): While RTX 3080 exposes `VK_EXT_ray_tracing_invocation_reorder`, `rayTracingInvocationReorderReorderingHint` is `NONE`, so `ReorderThread` performs no reordering on Ampere. Thus SER cannot be measured on this hardware. A raygen Megakernel variant (branch `experiment/ser-raygen`, Slang `HitObject` and `ReorderThread`) triggered a driver 616.92 TDR (`ERROR_DEVICE_LOST`) whenever NEE was enabled — persisting across ray-query/HitObject, optimization level, stack size, and scene changes — while the identical code works in compute. Revisit SER on a GPU whose reorder hint is not `NONE` (Ada or newer). In `slangc` 2026.21, `HitObject.GetRayTCurrent` is unavailable for SPIR-V, so the branch recomputes hit distance from the triangle plane.

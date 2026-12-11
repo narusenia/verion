@@ -1,145 +1,145 @@
-# INFRA 要件定義（基盤）
+# INFRA Requirements (Infrastructure)
 
-## REQ-INFRA-001: Cargo workspace とクレート構成
+## REQ-INFRA-001: Cargo Workspace and Crate Layout
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-INFRA-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-草案 §10 の構成を基に、`verion-` 接頭辞のクレートでモノレポにする。GPU API の抽象は最小限。
+Organize the repository as a Cargo workspace monorepo of `verion-`-prefixed crates following [architecture.md](../specifications/architecture.md), keeping GPU API abstractions minimal.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] クレート間の依存方向を `docs/specifications/architecture.md` に定義する
-- [ ] GPU 非依存のクレート（scene・material 等）は GPU API に依存しない
+- [ ] Define crate dependency directions in `docs/specifications/architecture.md`
+- [ ] GPU-independent crates (`scene`, `material`, etc.) have no GPU API dependencies
 
-### 依存要件
+### Dependencies
 
-なし
+None
 
 ## REQ-INFRA-002: CI
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-INFRA-002 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-ビルド・lint・GPU 非依存テストを CI で回す。GPU を使うテストとベンチの実行環境（自前 runner 等）は M1 中に決める。
+Run builds, lints, and GPU-independent tests in CI. Decide the execution environment for GPU tests and benchmarks (e.g., self-hosted runners) during M1.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] macOS と Windows でビルドが通る
+- [ ] Builds pass on macOS and Windows
 
-### 依存要件
+### Dependencies
 
-なし
+None
 
-## REQ-INFRA-003: ライセンス方針と依存検査
+## REQ-INFRA-003: Licensing Policy and Dependency Auditing
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-INFRA-003 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-Verion 自体のライセンスは M4 前後まで保留（オープンコア寄り。ADR-0004）。それまで、依存は商用再配布が可能なものに限る。`cargo-deny` で検査する。NVIDIA SDK・Slang・デノイザー・USD・DCC SDK の再配布条件は導入時に個別確認する。
+Verion's own license is deferred until around M4 (leaning open-core; ADR-0004). Until then, restrict dependencies to licenses allowing commercial redistribution and verify them with `cargo-deny`. Review redistribution terms individually when introducing NVIDIA SDKs, Slang, denoisers, USD, or DCC SDKs.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] `deny.toml` で許可ライセンスを定義し CI で検査する
-- [ ] 依存追加時に再配布条件を確認した記録を残す
+- [ ] Define allowed licenses in `deny.toml` and enforce them in CI
+- [ ] Record redistribution term reviews whenever adding a new dependency
 
-### 依存要件
+### Dependencies
 
-なし
+None
 
-## REQ-INFRA-004: ドキュメント構成と状態管理
+## REQ-INFRA-004: Documentation Layout and Status Tracking
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-INFRA-004 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-`docs/requirements/`・`specifications/`・`implementation/`・`adr/`・`handoff/` に分ける。状態はマイルストーンの `README.md` の表だけで管理し、ファイル移動で表さない。
+Organize documentation under `docs/requirements/`, `docs/specifications/`, `docs/implementation/`, and `docs/adr/`. Track task status solely in each milestone's `README.md` table rather than by moving files.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] `AGENTS.md` に構成を書く
+- [ ] Document the structure in `AGENTS.md`
 
-### 依存要件
+### Dependencies
 
-なし
+None
 
-## REQ-INFRA-005: エージェント向け規約と言語の使い分け
+## REQ-INFRA-005: Agent Conventions and Language Policy
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-INFRA-005 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-要件・計画・ADR は日本語。コード・コメント・コミットメッセージ・README は英語。`AGENTS.md` が正本で、`CLAUDE.md` は `@AGENTS.md` のみ。
+Requirements, plans, and ADRs follow the project documentation language policy; code, comments, commit messages, and README are in English. `AGENTS.md` is the canonical guide, and `CLAUDE.md` contains only `@AGENTS.md`.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 作業完了時に docs への影響を確認するルールを `AGENTS.md` に書く
+- [ ] Document in `AGENTS.md` the rule to check for documentation impact when finishing a piece of work
 
-### 依存要件
+### Dependencies
 
 - REQ-INFRA-004
 
-## REQ-INFRA-007: 開発ツールチェーン
+## REQ-INFRA-007: Development Toolchain
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-INFRA-007 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-ツールとタスクを mise で管理する（seimei と同じ運用）。`mise run check` が検証の正本で、CI と lefthook の pre-commit も同じタスクを呼ぶ。
+Manage tools and tasks with mise (following the same setup as seimei). `mise run check` is the canonical verification command, invoked identically by CI and the lefthook pre-commit hook.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] `mise.toml` に Rust・lefthook・jq・cargo-deny を固定している
-- [ ] `fmt` / `clippy` / `deny` / `test` / `check` / `hooks:install` のタスクがある
-- [ ] `deps`（クレート依存規則）・`bench`・`qa` は対応コードの追加時にタスク化する
+- [ ] Pin Rust, lefthook, jq, and cargo-deny in `mise.toml`
+- [ ] Provide `fmt`, `clippy`, `deny`, `test`, `check`, and `hooks:install` tasks
+- [ ] Add `deps` (crate dependency rules), `bench`, and `qa` tasks when their corresponding code lands
 
-### 依存要件
+### Dependencies
 
 - REQ-INFRA-001
 
-## REQ-INFRA-006: 対応プラットフォーム
+## REQ-INFRA-006: Supported Platforms
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-INFRA-006 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-macOS（Apple Silicon M3 以降）と Windows（RTX）を主対象とする。M1/M2 チップと Linux は初期は対象外。
+Primary targets are macOS (Apple Silicon M3 or later) and Windows (RTX). M1/M2 chips and Linux are initially out of scope.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 非対応環境は機能検出で明示エラーにする
+- [ ] Unsupported environments fail with an explicit error via capability detection
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-003

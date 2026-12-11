@@ -1,106 +1,106 @@
-# DCC 要件定義（連携）
+# DCC Requirements (Integrations)
 
-対象: `plugins/blender` / `plugins/cinema4d` / `plugins/maya` 等。アダプタは薄く保ち、Scene IR を直接生成する。
+Target: `plugins/blender` / `plugins/cinema4d` / `plugins/maya`, etc. Keep adapters thin and have them construct Scene IR directly.
 
 ## REQ-DCC-001: Blender RenderEngine
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-DCC-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-`bpy.types.RenderEngine` として登録し、Final 出力とビューポートレンダを行う。Python と Rust は PyO3 で接続する。M6。IES・ライトリンク・Cryptomatte・Shadow Catcher / アルファ合成もこの段階で扱う。
+Register as a `bpy.types.RenderEngine` supporting both final renders and viewport rendering. Bridge Python and Rust via PyO3. M6. IES profiles, light linking, Cryptomatte, and Shadow Catcher / alpha compositing are also addressed at this stage.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 実シーンを編集・プレビュー・Final 出力できる
-- [ ] Stylization ノードを Blender 上で編集できる
+- [ ] Real scenes can be edited, previewed, and final-rendered
+- [ ] Stylization nodes can be edited inside Blender
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-001
 - REQ-STY-001
 
 ## REQ-DCC-002: Blender IPR
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-DCC-002 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-`view_update` を差分更新エンジンへ接続する。
+Connect `view_update` to the incremental update engine.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 編集後に実用的なプレビューが得られるまでの時間を計測する（First Clean Preview）
+- [ ] Measure time from edit to usable preview (First Clean Preview)
 
-### 依存要件
+### Dependencies
 
 - REQ-DCC-001
 - REQ-ACC-003
 
-## REQ-DCC-003: 材質変換
+## REQ-DCC-003: Material Conversion
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-DCC-003 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-Blender のノードを Material IR に変換する。プロシージャルは当面ベイクで対応する。
+Convert Blender shader nodes into Material IR. Handle procedural textures via baking for now.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 非対応ノードは警告して代替値にする
+- [ ] Unsupported nodes emit a warning and fall back to default values
 
-### 依存要件
+### Dependencies
 
 - REQ-DCC-001
 
 ## REQ-DCC-004: Cinema 4D
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-DCC-004 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-C++ SDK の薄層から C ABI 経由で Rust コアを呼ぶ。M9。
+Invoke the Rust core across a C ABI from a thin C++ SDK layer. M9.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] Blender と同じシーンで見た目が一致する
+- [ ] Identical scenes match the visual output produced from Blender
 
-### 依存要件
+### Dependencies
 
 - REQ-DCC-001
 
-## REQ-DCC-005: Maya などの DCC
+## REQ-DCC-005: Maya and Other DCCs
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-DCC-005 |
-| 優先度 | Could |
-| ステータス | Draft |
+| Priority | Could |
+| Status | Draft |
 
-### 説明
+### Description
 
-個別 SDK 対応と USD / Hydra delegate 対応のどちらが現実的かを評価してから着手する。M9。
+Evaluate whether per-DCC SDK plugins or a USD / Hydra render delegate is more practical before starting implementation. M9.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 方式の選定結果を ADR に記録する
+- [ ] Record the chosen integration strategy in an ADR
 
-### 依存要件
+### Dependencies
 
 - REQ-IO-005

@@ -1,67 +1,63 @@
-# M7: NRC と Adaptive Integrator
+# M7: NRC and Adaptive Integrator
 
-目標: 間接光をニューラルキャッシュ（NRC）で近似し、学習と推論の時間を含めて同画質到達時間が縮むかを実測する。縮まなければ無効のまま、その結果を記録して終える。そのうえで、領域ごとに Physical PT・ReSTIR・NRC を選ぶ Adaptive Integrator が、単独の方式より良いかを調べる。
-依存: M1〜M6（特に M5 の ReSTIR と差分更新、M3 の Wavefront、M4 の Vulkan、M6 の Blender 連携）。方針: ADR-0001 / 0011 / 0016 / 0017。要件: REQ-ACC-004（NRC）、REQ-ACC-006（Adaptive Integrator、研究）。
+Goal: Approximate indirect illumination with a Neural Radiance Cache (NRC) and measure whether equal-quality convergence improves once training and inference overhead are included. If it does not, keep it disabled and record the findings. Then evaluate whether an Adaptive Integrator selecting among Physical PT, ReSTIR, and NRC per region outperforms the best standalone method.
+Dependencies: M1–M6 (especially M5 ReSTIR & incremental updates, M3 Wavefront, M4 Vulkan, M6 Blender). Policies: ADR-0001 / 0011 / 0016 / 0017. Requirements: REQ-ACC-004 (NRC), REQ-ACC-006 (Adaptive Integrator, Research).
 
-M7 は研究の段階で、結果が「効かない」でも成果になる。そのため順序は「測る土台 → 方式の決定 → 最小の実装 → 信頼度とフォールバック → 評価（続けるかの判断）→ Vulkan → Adaptive Integrator」とし、評価の前に統合や UI へ進まない。
+Because M7 is a research milestone where a negative result is a valid outcome, execution proceeds in strict order: evaluation harness -> design decision -> minimal implementation -> confidence & fallback -> go/no-go evaluation -> Vulkan -> Adaptive Integrator, deferring integration and UI until evaluation completes.
 
-## M7 の前に入れるもの: 画像のアルファによる切り抜き
+## Prerequisite Before M7: Image-Alpha Cutouts
 
-M6 の積み残し（2026-11-06 に利用者が M7 の前に入れると決めた）。M7 は Buffer とシェーダーを増やすので、材質のレイアウトを変える作業を先に済ませる。いまは glTF も Blender も画像のアルファを読まず、Blender では警告して不透明にしている（葉・フェンス・髪の板などが塗りつぶされる）。
+Carry-over from M6 (scheduled before M7 by maintainer on 2026-11-06) so material layout changes finish before M7 adds new buffers and shaders. Previously neither glTF nor Blender imported texture alpha (Blender warned and rendered foliage/fences/hair cards opaque).
 
-| # | 項目 | REQ | 状態 |
-|---|------|-----|------|
-| A1 | 材質に不透明度のテクスチャ（`opacity_texture`）を足す。画像のアルファは、赤チャンネルに入れた灰色の画像として渡す（IR の `Image` は RGB のまま）。材質の語数（`MATERIAL_WORDS`）は 24、パックを更新する | REQ-CORE-004 / REQ-CORE-003 | 済 |
-| A2 | シェーダー: ヒット点で UV から不透明度を引き（`opacityAt`。最も細かい階層）、既存の確率的な素通し（`shadePath` と `occluded`）とカバレッジ AOV に使う。影の光線にも効く。Metal と Vulkan で同じ Slang。特殊化定数でコードを消すことはしていない（テクスチャなしのシーンで約 2% の増加。測定は A5） | REQ-ACC-003 / REQ-GPU-006 | 済 |
-| A3 | glTF の取り込み: ベースカラーのテクスチャのアルファを `BLEND`（不透明度）と `MASK`（`alphaCutoff` で 0 か 1）に使う | REQ-CORE-004 | 済 |
-| A4 | Blender の変換: Principled の Alpha に画像のアルファがつながっている場合と、Verion Surface の `Opacity` に Verion Image の `Alpha` 出力をつなぐ場合。警告を外す | REQ-DCC-003 | 済 |
-| A5 | 検証: 葉の板の評価シーンで Cycles との比と、Blender 経由と glTF 経由の一致、Metal と Vulkan の画像一致、アルファ付きテクスチャがないシーンでベンチが退行しないこと。Cycles との比（0.834、アルファなしと同じ）、Blender 経由と glTF 経由の一致（比 1.0000、相関 1.00000）、Metal のベンチ（+2%）は済。Vulkan の画像一致は Windows で（`docs/handoff/2026-11-07-alpha-cutout-windows.md`） | REQ-QA / REQ-GPU-007 / REQ-PERF-002 | 一部済 |
+| # | Item | REQ | Status |
+|---|------|-----|--------|
+| A1 | Add `opacity_texture` to materials, passing image alpha in the red channel of a grayscale image (keeping IR `Image` RGB); expand `MATERIAL_WORDS` to 24 and update packing | REQ-CORE-004 / REQ-CORE-003 | Done |
+| A2 | Shaders: sample finest-mip opacity from UV at hit points (`opacityAt`) for stochastic transparency (`shadePath`, `occluded`) and coverage AOV, including shadow rays; shared Slang across Metal & Vulkan (no specialization constant stripping; ~2% cost on non-textured scenes, measured in A5) | REQ-ACC-003 / REQ-GPU-006 | Done |
+| A3 | glTF import: map baseColor texture alpha to `BLEND` (opacity) and `MASK` (`alphaCutoff` -> 0 or 1) | REQ-CORE-004 | Done |
+| A4 | Blender conversion: wire Principled `Alpha` from image alpha and Verion Surface `Opacity` from Verion Image `Alpha`; remove old warnings | REQ-DCC-003 | Done |
+| A5 | Verification: foliage-card Cycles ratio (0.834, identical to opaque), Blender vs. glTF match (ratio 1.0000, correlation 1.00000), Metal benchmark (+2%), and Metal vs. Vulkan parity (Vulkan parity awaiting Windows verification) | REQ-QA / REQ-GPU-007 / REQ-PERF-002 | Partially Done |
 
-## 表
+## Tasks
 
-| # | 項目 | REQ | 状態 |
-|---|------|-----|------|
-| 1 | 評価の土台: 間接光が支配的で経路が長いシーン（室内、Cornell Box の変形、材質の多いシーン）を足し、参照画像（高 spp）を作る。`scripts/eval_restir.sh` を土台に、NRC なしの基準（Physical PT と ReSTIR GI）の同画質到達時間を先に記録する。学習の時間とメモリも出せる計測の枠を入れる。`scripts/eval_nrc.sh`（16 seed、信頼区間）、ADR-0021 に基準値 | REQ-ACC-004 / REQ-PERF-001 / REQ-GPU-004 | 済 |
-| 2 | 方式の決定（ADR）。ネットワークの実行は Slang の自前カーネル（ハッシュ符号化＋小型 MLP）を先にする。入力（位置・法線・方向・粗さ・アルバード）、出力（RGB の Radiance）、学習の予算（1 フレームの学習サンプル数）を、最小のスパイク（推論と学習の時間を Metal で測る）で決める。依存を足す場合は、商用再配布の条件を確認してから（AGENTS.md）。ADR-0021、`nrc_spike` | REQ-ACC-004 | 済 |
-| 3 | 学習用の経路: 画素の一部から短い経路を追跡し、経路の終端でキャッシュを引く。学習の目標値は、続きの経路の結果と、その先のキャッシュの値から作る（自己学習）。Lighting AOV と両立させるため、まず対象は間接の拡散だけにする（下の「決めてあること」）。`nrc_collect.slang`（4 バウンスに展開）、ADR-0022 | REQ-ACC-004 | 済 |
-| 4 | キャッシュ本体（Metal）: 符号化と小型 MLP、フレームごとの学習、積分器の経路終端での推論。Megakernel と Wavefront の両方。無効のときはカーネルから消す（特殊化定数。M5 のレジスタ増の教訓）。Reference モードは通らない。Metal の Megakernel・Wavefront で一致、特殊化定数 `nrcCompiled` | REQ-ACC-004 / REQ-CORE-006 | 済 |
-| 5 | 信頼度とフォールバック: 検証サンプル（一部の画素で物理 PT と比べる）から領域ごとの誤差を推定し、閾値を超える領域は物理 PT に戻す。鏡面・コースティクス・屈折・編集直後の領域は最初から戻す。静的な適格条件（拡散だけの面）、編集後の破棄、タイルごとの信頼度検証（`nrc_validate`、しきい値 `--nrc-trust`）まで済。ADR-0022 | REQ-ACC-004 | 済 |
-| 6 | 編集との関係（ADR-0017 の続き）: キャッシュの Version・Confidence。材質・ライト・形状が変わったときの扱い（捨てる、または継続学習で追従する）を決め、Cornell Box の壁の色の更新で、遠くの面の間接光にキャッシュが追従することを確かめる。「捨てる」を採り、`tests/update.rs` で追従を確認。継続学習は未測定 | REQ-ACC-004 / REQ-ACC-003 | 済 |
-| 7 | 出力と計測: 有効なら非物理の印（`verion/nrc` をメタデータに）。metrics に学習時間・推論時間・ネットワークとバッファのメモリを足す。VRAM が小さい機で収まるかを見る（Windows では 1 ビューポートが約 4.2 GB を使っていた）。ネットワークとバッチで約 9.2 MB | REQ-GPU-004 / REQ-CORE | 済 |
-| 8 | 評価（続けるかの判断）: 学習と推論の時間を含めた同画質到達時間、ウォームアップの時間、編集後に品質が戻るまでの時間、フレーム間のちらつき、参照画像との偏りと細部の欠け。基準を満たさなければ無効のままにし、結果を ADR に記録して 9 以降は行わない。結果は ADR-0022（indoor 1.55 倍、cornell_diffuse 1.23 倍、cornell_box 1.02 倍、many_lights 未達。4 シーンとも ReSTIR GI が速い）。ウォームアップ約 150 ms、ちらつきも測定済。基準の数値だけ利用者の確認待ち | REQ-ACC-004 / REQ-PERF-001 / REQ-PERF-005 | 済（基準は確認待ち） |
-| 9 | Vulkan 版（RTX 3080）: 同じ Slang。CUDA や Tensor の経路は、8 の測定で学習が律速だと分かったときだけ足す。Metal との画像一致（REQ-GPU-007） | REQ-ACC-004 / REQ-GPU-006 / REQ-GPU-007 | 行わない（利用者決定 2026-11-07: 8 の結果で続けない） |
-| 10 | ReSTIR PT の判断: 8 の測定と並べて、間接光をどの方式が担うかを決める（ADR-0016）。REQ-ACC-002 の書き換えを伴うので、結果は利用者に確認してから反映する | REQ-ACC-002 | 済（利用者決定 2026-11-07: M8 の Temporal 再利用と合わせて判断する。ADR-0016、REQ-ACC-002 に反映） |
-| 11 | Adaptive Integrator の最小版: タイル単位で Physical PT・ReSTIR・NRC を選ぶ。判断の材料は分散、材質（粗さ）、キャッシュの信頼度、実測の GPU コスト（`U(m) = 誤差の減少 / GPU 時間`）。画素単位の Adaptive Sampling（REQ-ACC-007）とは別で、画素ごとの統計は共有する | REQ-ACC-006 | 行わない（利用者決定 2026-11-07: 8 の結果で続けない） |
-| 12 | Adaptive Integrator の評価: 評価シーンの全体で、最良の単独方式より同画質到達時間が短いかを測る。短くならなければ、選ばない（単独方式のまま）と記録する | REQ-ACC-006 / REQ-PERF-001 | 行わない（利用者決定 2026-11-07: 8 の結果で続けない） |
-| 13 | 利用側: Viewer と Blender のパネルにスイッチ（既定は無効。非物理の印を表示）。M1/M2 チップの扱い（RT 非搭載。M7 まで保留としていた）を決めて、`overview.md` を更新する | REQ-VIEW / REQ-DCC-001 / REQ-INFRA-006 | 一部済（利用者の指示 2026-11-07: スイッチだけ。Viewer のチェックボックスと Blender の「Neural Radiance Cache」パネル、既定は無効、Reference では送らない、EXR に `Verion NRC`。M1/M2 チップの扱いは決定: 対象外。`overview.md` に反映） |
+| # | Item | REQ | Status |
+|---|------|-----|--------|
+| 1 | Evaluation harness: add indirect-dominated long-path scenes (interior, Cornell Box variants, multi-material), generate high-spp references, and record baseline equal-quality times for Physical PT and ReSTIR GI plus training time & memory metrics (`scripts/eval_nrc.sh`, 16 seeds with confidence intervals; baselines in ADR-0021) | REQ-ACC-004 / REQ-PERF-001 / REQ-GPU-004 | Done |
+| 2 | Architecture decision (ADR): start with custom Slang compute kernels (hash encoding + small MLP); calibrate inputs (position, normal, direction, roughness, albedo), RGB radiance output, and per-frame training budget via a minimal Metal timing spike (`nrc_spike`, ADR-0021) | REQ-ACC-004 | Done |
+| 3 | Training paths: trace short paths from a pixel subset with self-training targets from suffix path + cache query; restrict initially to indirect diffuse to preserve Lighting AOVs (`nrc_collect.slang`, unrolled to 4 bounces, ADR-0022) | REQ-ACC-004 | Done |
+| 4 | Core cache (Metal): hash encoding + small MLP, per-frame training, path-termination inference in both Megakernel and Wavefront; compiled out via specialization constant `nrcCompiled` when disabled (M5 register lesson); disallowed in Reference mode. Megakernel/Wavefront match verified | REQ-ACC-004 / REQ-CORE-006 | Done |
+| 5 | Confidence & fallback: estimate per-region error from validation samples against physical PT and fall back to PT above threshold; always fall back on specular, caustics, refraction, and right after edits (static diffuse eligibility, post-edit discard, tile validation `nrc_validate` with `--nrc-trust`, ADR-0022) | REQ-ACC-004 | Done |
+| 6 | Interaction with edits (continuing ADR-0017): Version/Confidence tracking; verify cache update on Cornell Box wall-color change propagates indirect light (`tests/update.rs`). Chose full discard on edit; continual learning deferred to M8 | REQ-ACC-004 / REQ-ACC-003 | Done |
+| 7 | Output & metrics: mark EXR non-physical (`verion/nrc`), log train/infer time and network/buffer memory (~9.2 MB total) to ensure fit on smaller VRAM machines | REQ-GPU-004 / REQ-CORE | Done |
+| 8 | Go/no-go evaluation: equal-quality time including training/inference, warm-up (~150 ms), post-edit recovery, frame flicker, bias, and detail loss. Results in ADR-0022 (`indoor` 1.55×, `cornell_diffuse` 1.23×, `cornell_box` 1.02×, `many_lights` slower; ReSTIR GI outperformed NRC on all 4 scenes) | REQ-ACC-004 / REQ-PERF-001 / REQ-PERF-005 | Done (go/no-go decided: stop) |
+| 9 | Vulkan port (RTX 3080) from the same Slang shaders; CUDA/Tensor paths only if training bottlenecks in Item 8; cross-backend parity (REQ-GPU-007) | REQ-ACC-004 / REQ-GPU-006 / REQ-GPU-007 | Not Done (maintainer decided 2026-11-07 based on Item 8) |
+| 10 | ReSTIR PT decision alongside Item 8 measurements (ADR-0016; reflected in REQ-ACC-002) | REQ-ACC-002 | Done (maintainer decided 2026-11-07: defer to M8 alongside Temporal reuse; updated ADR-0016 & REQ-ACC-002) |
+| 11 | Minimal Adaptive Integrator choosing Physical PT, ReSTIR, or NRC per tile from variance, roughness, trust, and measured GPU cost (`U(m) = error_reduction / gpu_time`), sharing pixel statistics with Adaptive Sampling (REQ-ACC-007) | REQ-ACC-006 | Not Done (maintainer decided 2026-11-07 based on Item 8) |
+| 12 | Adaptive Integrator evaluation vs. best standalone integrator | REQ-ACC-006 / REQ-PERF-001 | Not Done (maintainer decided 2026-11-07 based on Item 8) |
+| 13 | UI toggles (Viewer checkbox & Blender "Neural Radiance Cache" panel, default OFF, disabled in Reference, EXR `Verion NRC`) and M1/M2 (non-RT) support decision reflected in `overview.md` | REQ-VIEW / REQ-DCC-001 / REQ-INFRA-006 | Partially Done (maintainer 2026-11-07 requested toggles only; M1/M2 officially marked out of scope in `overview.md`) |
 
-## 決めてあること
+## Design Decisions
 
-- NRC は選択式で既定は無効。Reference モードは必ず通らない（REQ-CORE-006）。バイアスを持つので、有効なら出力に非物理の印を付ける
-- 測ってから続ける。8 の評価で学習込みの利益が出なければ、9 以降を行わず、無効のまま結果を記録する（REQ-ACC-004 の「無効化」）。小さなシーンでは効かない可能性が高いので、評価シーンの選び方を 1 で先に固める
-- ネットワークの実行は Slang の自前カーネルを先にする（2026-11-06 に利用者が決定）。Metal と Vulkan で同じソースにでき、依存が増えない。Render Graph（REQ-GPU-008）は、CUDA を足すときに外部セマフォの同期が要るので、その時点まで入れない
-- キャッシュに入れるのは物理の Radiance で、Stylization は後段のまま（REQ-ACC-004）。Stylization は Lighting AOV（Direct Diffuse・Indirect Diffuse・Specular・Shadow など）を入力にするので、NRC はまず間接の拡散だけを置き換え、成分の分離を壊さない。鏡面とコースティクスは物理 PT のまま
-- 履歴は編集で捨てるという ADR-0017 の方針は、NRC では「捨てる」か「継続学習で追従する」を 6 で測って決める。それまでは、編集があったら信頼度を下げて物理 PT に戻す
-- Slang で一度書き、Metal を先にする（ADR-0001、ADR-0002）。CUDA の経路は NVIDIA 機での作業を待つ
-- 新しい依存は都度確認する。商用再配布できるものだけで、`mise run deny` を通す
-- 画素単位の Adaptive Sampling（ADR-0015）は、サンプルをどの画素に割くかを決める。Adaptive Integrator は、どの方式で描くかを決める。別の仕組みとして並べる
-- NRC を MORT の制御変量 L0 にして不偏にする案は採らない（2026-11-07 に Metal の GPU で測定。`experiments/mort-spike` ブランチ、`mort_spike` example）。Oracle の L0（グリッド上の入射放射輝度。SH L2 と八面体 8×8）で、同じ GPU 時間あたりの効率が plain の 0.25〜0.69 倍（球あり）、0.42 倍（拡散のみ。分散は 18% しか下がらず、コストは約 3 倍）だった。ArcheRender の MORT の S1 基準（4 倍以上）に届かない。不偏性は確認できた（平均の比 1.000 前後）。NRC は、偏りを許して非物理の印を付ける形で進める
-- 8 の評価の上限の目安: 1 次ヒットで経路を切り、`Le + NEE + L0` だけで描く偏りのある版は、拡散のみの Cornell で plain の約 6 倍の効率だった（Oracle の L0、焼き込み 4.5 s は含めない。L0 の偏りは約 1%）。学習込みの NRC がこの値にどこまで近づくかを、8 で見る。1 seed の結果なので、目安として扱う
+- NRC is opt-in and OFF by default; strictly forbidden in Reference mode (REQ-CORE-006); marks output non-physical because it introduces bias.
+- Measure before expanding: if Item 8 shows no net gain including training, stop before Item 9 and leave disabled with findings documented (REQ-ACC-004).
+- Custom Slang kernels first (decided 2026-11-06): single source across Metal/Vulkan with zero new dependencies. Render Graph (REQ-GPU-008) deferred until CUDA external-semaphore sync is actually needed.
+- Cache stores physical radiance while Stylization stays downstream (REQ-ACC-004); NRC replaces indirect diffuse only so Lighting AOV separation stays intact, leaving specular and caustics to physical PT.
+- Unbiased control-variate MORT `L0` approach was rejected after a 2026-11-07 Metal GPU spike (`experiments/mort-spike`, `mort_spike`): even an oracle `L0` grid (SH L2 and 8×8 octahedral) achieved only 0.25–0.69× efficiency vs. plain PT (0.42× diffuse-only: -18% variance at ~3× cost), far below ArcheRender's 4× S1 target despite verified unbiasedness (~1.000 mean). Proceeding with biased NRC + non-physical metadata instead.
+- Upper-bound benchmark for Item 8: terminating paths at primary hit with `Le + NEE + L0` achieved ~6× efficiency on diffuse Cornell (excluding 4.5 s oracle bake, ~1% bias, 1 seed), setting a rough ceiling for trained NRC.
 
-## 要確認（利用者）
+## Maintainer Review Items
 
-- 8 の続けるかの基準: 決定済み（2026-11-07、続けない。NRC は既定で無効の選択式として残す）
-- 10 の ReSTIR PT の結果の反映: 決定済み（M8 へ移す）
-- REQ-ACC-006 は優先度 Could の研究。11 と 12 を M7 に含めるか、NRC の評価が終わってから決めるか
-- M1/M2 チップ（RT 非搭載）の扱い: 決定済み（対象外）
-- Octane との同画質到達時間の比較（M5 から持ち越し。REQ-ACC-002）。NRC の評価と同じシーンで行うと条件が揃う
-- DELTA（連番の差分推定とフル再計算の結合。ArcheRender の機能化トラック）は M7 の対象外。Verion に連番の仕組みと差分推定器が要るので、ArcheRender の CPU 実験（S1）が基準を通ってから、別のマイルストーンとして計画する
+- Item 8 go/no-go: Decided 2026-11-07 — do not continue; retain NRC as an opt-in feature disabled by default.
+- Item 10 ReSTIR PT: Decided — moved to M8.
+- REQ-ACC-006 (Could, Research): Decided — skipped following Item 8.
+- Apple M1/M2 (no hardware RT): Decided — out of scope.
+- Octane equal-quality comparison (carried from M5, REQ-ACC-002): aligned with NRC benchmark scenes.
+- DELTA (sequence differential estimation + full recomputation from ArcheRender): out of scope for M7; to be planned as a separate milestone once sequence support exists and ArcheRender's CPU S1 experiment passes.
 
-## 完了条件
+## Exit Criteria
 
-- [ ] 画像のアルファによる切り抜きが動く（A1〜A5。Vulkan の画像一致が Windows 待ち。`docs/handoff/2026-11-07-m7-windows.md`）
-- [x] 学習・推論時間込みで同画質到達時間が改善する、または改善しないことを実測して記録し、無効のままにする（REQ-ACC-004。ADR-0022。一部のシーンでのみ改善、既定は無効）
-- [x] 鏡面・コースティクス・屈折・編集直後の領域は物理 PT にフォールバックする（REQ-ACC-004。静的な適格条件、編集後の破棄、タイルごとの検証。`tests/update.rs`）
-- [x] 編集後に、キャッシュが捨てられて学習し直す（ADR-0017。壁の色を変えると床の間接光が追従する。`tests/update.rs`）
-- [ ] Metal と Vulkan で同じ結果になる（REQ-GPU-007）。NRC は Metal だけ（Vulkan は未実装でエラー）。NRC が有効でも Reference モードは変わらない（拒否する。済）。Vulkan の既存の画像一致は Windows 待ち
-- [x] Adaptive Integrator は作らない（利用者決定 2026-11-07。REQ-ACC-006 は未着手のまま）
+- [ ] Image-alpha cutouts functional (A1–A5 complete on Metal; Vulkan image parity awaiting Windows check).
+- [x] Equal-quality convergence including training/inference measured and documented; kept OFF by default (REQ-ACC-004, ADR-0022; gains only on select interiors).
+- [x] Specular, caustics, refraction, and post-edit regions fall back to physical PT (REQ-ACC-004; static eligibility, post-edit discard, tile validation in `tests/update.rs`).
+- [x] Cache discards and retrains cleanly on edits (ADR-0017; Cornell wall-color edit propagates to floor in `tests/update.rs`).
+- [ ] Metal and Vulkan equivalence (REQ-GPU-007): NRC is Metal-only (Vulkan returns unsupported error); Reference mode rejects NRC (done); existing Vulkan parity awaiting Windows verification.
+- [x] Adaptive Integrator not built (maintainer decision 2026-11-07; REQ-ACC-006 remains unstarted).

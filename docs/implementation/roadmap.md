@@ -1,19 +1,19 @@
-# ロードマップ
+# Roadmap
 
-進み具合は各マイルストーンの `M{n}-*/README.md` の表で管理する。順序の理由は ADR-0011。表現力を速度より先に作り、Metal を Vulkan より先に作る。
+Progress for each milestone is tracked solely in the status table of its `M{n}-*/README.md`. Milestone ordering follows ADR-0011: expressive capability is built before raw performance, and Metal before Vulkan.
 
-| Phase | 内容 | 完了条件 |
-|-------|------|---------|
-| M1 | Metal RT、glTF 入力、PBR パストレーシング、カラーマネジメント、EXR、GPU 計測、Mitsuba 3 照合 | Cornell Box・金属・ガラス・HDRI が参照画像と一致 |
-| M2（v0.1） | HybridSurface・ToonRamp・ShadowPalette・StylizedSpecular・RimLight、写実材質の拡充、Lighting AOV、PostProcess の枠と最小の輪郭線、デノイズ、最小 Viewer | 写実から Toon までを連続調整でき、AOV を分離出力 |
-| M3 | Wavefront、Queue Compaction、画素単位の Adaptive Sampling | Megakernel との速度比較、一様サンプリングとの等時間比較 |
-| M4 | Vulkan Backend（RTX 3080）、SER、Octane 比較の基準値 | Metal と Vulkan の画像一致 |
-| M5 | ReSTIR、差分更新、IPR 編集 | 同画質到達時間の短縮を実測 |
-| M6 | Blender 連携（IPR、UDIM、IES、Cryptomatte など） | 実シーンの編集・プレビュー・最終出力 |
-| M7 | NRC、Adaptive Integrator | 学習込みで高速化を実証 |
-| M8 | Temporal 再利用、Motion Blur、輪郭・顔影・髪ハイライト、ブルーム・色収差 | 動画で安定 |
-| M9 | Cinema 4D、Maya など | 複数 DCC で品質・性能を比較 |
-| M10 | 体積、SSS、髪・カーブ、ディスプレイスメント、Out-of-core、マルチ GPU | 機能の穴を埋める |
-| Research | Integrated Stylization、Style-aware Neural Rendering、スペクトルレンダリング（分光 Dispersion） | 画質・安定性・性能を測り段階採用 |
+| Phase | Scope | Exit Criteria |
+|-------|-------|---------------|
+| M1 | Metal RT, glTF input, PBR path tracing, color management, EXR output, GPU timing, Mitsuba 3 cross-check | Cornell Box, metals, glass, and HDRI match reference images |
+| M2 (v0.1) | HybridSurface, ToonRamp, ShadowPalette, StylizedSpecular, RimLight, expanded physical materials, Lighting AOVs, PostProcess framework with minimal outlines, denoising, minimal Viewer | Continuous blending from photoreal to toon with separated AOV output |
+| M3 | Wavefront path tracing, Queue Compaction, per-pixel Adaptive Sampling | Performance comparison vs. Megakernel; equal-time comparison vs. uniform sampling |
+| M4 | Vulkan Backend (RTX 3080), SER evaluation, Octane comparison baseline | Metal and Vulkan image equivalence |
+| M5 | ReSTIR, incremental updates, IPR editing | Measured speedup in equal-quality convergence time |
+| M6 | Blender integration (IPR, UDIM, IES, Cryptomatte, etc.) | Editing, previewing, and final rendering of real production scenes |
+| M7 | NRC, Adaptive Integrator | Demonstrated net speedup including training/inference overhead |
+| M8 | Temporal reuse, Motion Blur, outlines, face shadow, hair highlight, bloom, chromatic aberration | Temporally stable animation rendering |
+| M9 | Cinema 4D, Maya, etc. | Quality and performance comparison across multiple DCCs |
+| M10 | Volumes, SSS, hair/curves, displacement, out-of-core, multi-GPU | Close remaining production feature gaps |
+| Research | Integrated Stylization, Style-aware Neural Rendering, spectral rendering (Dispersion) | Gradual adoption gated by measured quality, stability, and performance |
 
-対になるリアルタイム・ハイブリッドレンダラー **Aerion** の計画は [aerion/roadmap.md](aerion/roadmap.md) を参照。
+For the companion real-time hybrid renderer **Aerion**, see [aerion/roadmap.md](aerion/roadmap.md).

@@ -1,10 +1,10 @@
-# ADR-NNNN: タイトル
+# ADR-NNNN: Title
 
-- 状態: 提案 / 採用 / 廃止
-- 日付: YYYY-MM-DD
+- Status: Proposed / Accepted / Deprecated
+- Date: YYYY-MM-DD
 
-## 背景
+## Context
 
-## 決定
+## Decision
 
-## 結果
+## Consequences

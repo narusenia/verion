@@ -1,36 +1,36 @@
-# ADR-0015: 画素単位の Adaptive Sampling を M3 に入れ、既定は無効にする
+# ADR-0015: Add Per-Pixel Adaptive Sampling in M3, Disabled by Default
 
-- 状態: 採用
-- 日付: 2026-11-06
+- Status: Accepted
+- Date: 2026-11-06
 
-## 背景
+## Context
 
-M3 で Wavefront のキューができ、「次のサンプルをどの画素に割くか」をキューで選べるようになった。草案 `docs/drafts/adaptive_sampling_scheduler_plan.md` の Pixel / Tile レベルにあたる。M7 の REQ-ACC-006（領域ごとに PT / ReSTIR / NRC を選ぶ）とは別物で、どこにも計画されていなかった。M4 の Vulkan 比較の前に入れておけば、両 Backend で同じ仕組みを比べられる。
+With Wavefront queues implemented in M3, the scheduler can choose which pixels receive the next sample. This corresponds to the Pixel / Tile level in the early adaptive sampling scheduler draft. It is distinct from M7's REQ-ACC-006 (selecting PT / ReSTIR / NRC per region) and was previously unscheduled. Adding it before M4's Vulkan comparison lets us evaluate the same mechanism on both backends.
 
-## 決定
+## Decision
 
-- REQ-ACC-007 として M3 に入れる（ADR-0011 のロードマップに追記）
-- 停止の判定: 画素ごとにサンプル数・輝度の和・輝度の二乗和を持つ。最小サンプル数（既定 16）に達し、平均の標準誤差が `閾値 × max(平均, 0.05)` 以下になったら止める。判定は `pt_core.slang` の `pixelActive` 1 か所に置き、CPU 側の `Adaptive::active` が同じ式でアクティブ画素数を数える
-- 両方の積分器で動かす。Wavefront は `wf_select` がアクティブ画素だけを深さ 0 のキューに入れる。Megakernel は収束した画素のスレッドがすぐ戻る。画像は両者でビット一致する
-- Megakernel は 1 スレッドが自分の画素のサンプルを最大 8 個続けて処理する（`SAMPLES_PER_DISPATCH`）。画素の和に触れるのはそのスレッドだけなので、1 サンプル 1 Dispatch と同じ画像になる。Dispatch の起動と、Dispatch ごとに最も遅いパスを待つ時間が 1/8 になり、一様サンプリングでも 7〜37% 速くなった（M3 README の表）
-- 自分の推定値で止めるため推定が僅かに偏る。出力は非物理（`verion/physical = false`）とし、`verion/adaptiveThreshold` と画素ごとの `SampleCount` を EXR に書く
-- 既定は無効。`render-cli --adaptive <閾値>`（`--spp` が上限）と Viewer の Render 欄で有効にする
+- Add per-pixel adaptive sampling to M3 as REQ-ACC-007 (recorded in ADR-0011's roadmap).
+- Stopping criterion: track per-pixel sample count, sum of luminance, and sum of squared luminance. Once the minimum sample count (default 16) is reached, stop when the standard error of the mean is at or below `threshold * max(mean, 0.05)`. Place the predicate in one location (`pixelActive` in `pt_core.slang`), mirrored by `Adaptive::active` on the CPU to count active pixels.
+- Support both integrators: in Wavefront, `wf_select` enqueues only active pixels at depth 0; in Megakernel, threads for converged pixels return immediately. Output images are bit-identical between the two.
+- In Megakernel, each thread processes up to 8 consecutive samples for its pixel (`SAMPLES_PER_DISPATCH`). Because only that thread touches the pixel's running sum, output is identical to 1 sample per dispatch. Dispatch launch overhead and tail-latency waiting per dispatch drop by 8x, improving even uniform sampling by 7–37% (see M3 README table).
+- Because stopping depends on a pixel's own estimate, a slight bias is introduced. Mark output as non-physical (`verion/physical = false`) and write `verion/adaptiveThreshold` and per-pixel `SampleCount` into EXR metadata/channels.
+- Keep it disabled by default; enable via `render-cli --adaptive <threshold>` (with `--spp` as the cap) or the Viewer's Render panel.
 
-## 比較
+## Comparison
 
-Apple M5、512×384、閾値 0.02、上限 2048 spp、参照 8192 spp。Adaptive と同じ GPU 時間の一様サンプリング（Megakernel）と比べた（`scripts/eval_adaptive.sh`）:
+Apple M5, 512x384, threshold 0.02, cap 2048 spp, 8192 spp reference. Compared against uniform Megakernel sampling given the same GPU time (`scripts/eval_adaptive.sh`):
 
-| シーン | Adaptive の平均 spp | 同時間の一様 spp | Adaptive mae/mean・PSNR | 一様 mae/mean・PSNR |
+| Scene | Adaptive mean spp | Equal-time uniform spp | Adaptive mae/mean · PSNR | Uniform mae/mean · PSNR |
 |---|---|---|---|---|
-| cornell_box | 1180 | 1871 | 0.0205・57.6 dB | 0.0166・58.6 dB |
-| showcase | 582 | 1235 | 0.0222・68.2 dB | 0.0214・66.0 dB |
-| glass_compare | 542 | 1288 | 0.0357・58.4 dB | 0.0383・56.2 dB |
+| cornell_box | 1180 | 1871 | 0.0205 · 57.6 dB | 0.0166 · 58.6 dB |
+| showcase | 582 | 1235 | 0.0222 · 68.2 dB | 0.0214 · 66.0 dB |
+| glass_compare | 542 | 1288 | 0.0357 · 58.4 dB | 0.0383 · 56.2 dB |
 
-- 空や平らな面で早く止まる画素が多いシーン（showcase、glass_compare）は PSNR が 2.2 dB 上がる。難しさが画面全体で揃っている cornell_box は下がる
-- 1 サンプルあたりの費用は一様の約 1.6〜2 倍。収束していない画素が SIMD 内に散らばり、止まった画素の分の計算が空くため。Wavefront のキューで詰めても、状態の読み書きの費用で相殺され、Megakernel より速くはならなかった（cornell_box で 5.76 s 対 5.27 s）
+- On scenes where many pixels converge early on sky or flat surfaces (`showcase`, `glass_compare`), PSNR improves by 2.2 dB. On `cornell_box`, where difficulty is uniform across the frame, PSNR drops.
+- Cost per sample is roughly 1.6x–2x that of uniform sampling, because unconverged pixels scatter across SIMD lanes and leave converged lanes idle. Compacting via Wavefront queues did not beat Megakernel because state read/write overhead offset the compaction gain (`cornell_box`: 5.76 s vs. 5.27 s).
 
-## 結果
+## Consequences
 
-- 既定を無効にするのは、シーンによっては同時間で悪くなるため。プレビューや、空・背景の多い画で使う
-- 判定の改良（タイル単位の判定、分散の重みの見直し、時間で区切った配分）は草案に沿って M5 の同画質到達時間（REQ-PERF-005）と合わせて評価する
-- M4 の Vulkan でも同じ `pixelActive` を使い、SER と組み合わせたときの費用を測る
+- Remains off by default because it can regress equal-time quality on uniformly hard scenes; use it for previews or frames with large sky/background areas.
+- Stopping refinements (tile-level criteria, revised variance weighting, time-sliced allocation) will be evaluated alongside M5's time-to-equal-quality target (REQ-PERF-005), following the early adaptive sampling scheduler draft.
+- M4 Vulkan will reuse `pixelActive` and measure its cost alongside SER.

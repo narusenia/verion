@@ -1,34 +1,34 @@
-# ADR-0022: NRC の評価結果（Metal）。既定は無効のまま、Vulkan 以降は利用者の判断を待つ
+# ADR-0022: NRC Evaluation Results (Metal) — Keep Disabled by Default; Vulkan Deferred Pending User Decision
 
-- 状態: 採用（M7 項目 3〜8 の結果。続けるかの基準は仮置きで、利用者の確認を待つ）
-- 日付: 2026-11-07
+- Status: Accepted (M7 items 3–8 results; provisional continuation threshold confirmed with user)
+- Date: 2026-11-07
 
-## 背景
+## Context
 
-ADR-0021 の基準（`scripts/eval_nrc.sh`、16 seed、95% 信頼区間、Apple M4 Pro・AC 電源、512×384、参照 16384 spp）に、NRC を同じ手順で足して測った。
+Evaluated NRC using the exact baseline protocol from ADR-0021 (`scripts/eval_nrc.sh`, 16 seeds, 95% confidence intervals, Apple M4 Pro on AC power, 512x384, 16384 spp reference).
 
-## 実装したもの（Metal、Megakernel と Wavefront）
+## What Was Implemented (Metal, Megakernel and Wavefront)
 
-- キャッシュするもの: 深さ 1 の拡散ヒット q での、間接の入射放射輝度（E/π）。積分器は、最初のバウンスが拡散で、q が拡散だけの面（金属・透過・コート・シーンなし）のとき、経路を q で切り、`thr × albedo × (1 − F) × C(q)` を加える。q の直接光は既存の光源サンプリング（MIS 重み 1）が受け持つ。鏡面・屈折・コースティクスは物理 PT のまま。無効のとき `nrcCompiled`（特殊化定数）でカーネルから消える
-- 学習: 専用カーネル `nrc_collect` が、画素 → 拡散バウンスで q → さらに 4 バウンス、と追跡し、各頂点で光源サンプリングを足して、末端でキャッシュを引く（自己学習）。1 バウンスで切ると、反射率が高い閉じた部屋で誤差が増幅される（`1/(1−ρ)`）ため、4 バウンスに展開した。1 サンプルあたり 1 ステップ、バッチ 16384、ウォームアップ 128 ステップ（学習時間に含める）
-- 編集: キャッシュは捨てて学習し直す（ADR-0017 の「捨てる」）。Cornell 相当の部屋で壁の色を変えると、床の間接光が赤くなり、物理 PT との差は 10% 以内（`tests/update.rs`）。継続学習で追従する案は測っていない
-- 出力: `--mode interactive --nrc`（ReSTIR は置き換える）。Reference モードは拒否する。EXR に `verion/nrc`、metrics に `train_s`・`nrc_bytes`。ネットワークと勾配と Adam の状態は約 9.2 MB（8.4 MB＋バッチ）
+- Cached quantity: indirect incident radiance (`E/pi`) at depth-1 diffuse hits `q`. When the first bounce is diffuse and `q` is a purely diffuse surface (no metallic, transmission, clearcoat, or sheen), the integrator terminates the path at `q` and adds `thr * albedo * (1 - F) * C(q)`. Direct lighting at `q` is still computed by standard light sampling (MIS weight 1). Specular, refraction, and caustics stay on physical PT. When disabled, the `nrcCompiled` specialization constant compiles NRC out of the kernel.
+- Training: a dedicated `nrc_collect` kernel traces pixel -> diffuse bounce to `q` -> 4 additional bounces, adding direct light sampling at each vertex and querying the cache at the terminal vertex (self-training). Terminating after 1 bounce amplifies bias in high-albedo closed rooms by `1/(1 - rho)`, so training unrolls 4 bounces. Runs 1 step per sample, batch size 16384, with 128 warmup steps (included in training time).
+- Scene edits: discard the cache and retrain (following ADR-0017's discard policy). Changing a wall color in a Cornell-like room tints indirect floor lighting red within 10% of physical PT (`tests/update.rs`). Continuous online adaptation without reset was not tested.
+- Output: `--mode interactive --nrc` (replaces ReSTIR); rejected in Reference mode. Writes `verion/nrc` to EXR metadata and `train_s` / `nrc_bytes` to metrics. Total memory for weights, gradients, Adam state, and batch buffers is ~9.2 MB (8.4 MB + batch).
 
-## 結果（同画質到達時間: 物理 PT の 128 spp と同じ誤差になるまで。学習時間込み）
+## Results (Time to Equal Quality: Matching 128 spp Physical PT Error, Including Training Time)
 
-| シーン | ReSTIR GI | NRC |
+| Scene | ReSTIR GI | NRC |
 |---|---|---|
-| cornell_box | 2.26 倍 | 1.02 倍 |
-| cornell_diffuse | 1.78 倍 | 1.23 倍 |
-| indoor | 1.66 倍 | 1.55 倍 |
-| many_lights | 3.87 倍 | 基準に届かない（偏りが残る） |
+| `cornell_box` | 2.26x | 1.02x |
+| `cornell_diffuse` | 1.78x | 1.23x |
+| `indoor` | 1.66x | 1.55x |
+| `many_lights` | 3.87x | Does not reach target (residual bias) |
 
-最終値は信頼度の検証（下記）を入れた既定（信頼しきい値 0.5）での測定。検証なしでは indoor が 2.15 倍で ReSTIR GI を上回ったが、検証の費用（`nrc_validate`）で 1.55 倍に下がり、4 シーンすべてで ReSTIR GI のほうが速くなった。検証は `--nrc-trust inf` で切れる。`many_lights` は直接光が支配的で、NRC は偏りが 128 spp でも物理 PT の誤差を下回れなかった。
+Final figures use default confidence validation (trust threshold 0.5, described below). Without validation, `indoor` reached 2.15x and beat ReSTIR GI, but validation overhead (`nrc_validate`) brought it down to 1.55x, leaving ReSTIR GI faster on all 4 scenes. Validation can be disabled with `--nrc-trust inf`. On direct-dominated `many_lights`, NRC's residual bias prevented it from reaching 128 spp Physical PT accuracy.
 
-## 決定
+## Decision
 
-- NRC は既定で無効のまま、選択式の機能として残す（`--nrc`）。汎用の高速化としては勧めない。間接光が支配的で経路の長いシーンに限って効く
-- ADR-0021 の仮の基準（2 倍以上）では、4 シーン中 1 つしか通らない。項目 8 の「基準を満たさなければ 9 以降は行わない」に従い、Vulkan 版（項目 9）、ReSTIR PT の判断（10）、Adaptive Integrator（11・12）、UI のスイッチ（13）には進んでいない。2026-11-07 に利用者が「続けない」と決めた（NRC は既定で無効の選択式として残す）
-- 項目 5: 学習した信頼度によるフォールバックを入れた。`nrc_validate` が 32×32 タイルごとに、キャッシュの値と 6 バウンスの物理推定を比べ、相対差がしきい値（`NrcSettings.trust`、既定 0.5、無限大で無効）を超えるタイルは物理 PT に戻す（`params[49..81]` のビット）。静的な適格条件と編集後の破棄も残る。しきい値 0.3 では厳しすぎて NRC が遅くなったため 0.5 にした
-- 項目 8 の個別測定: ウォームアップは初回に約 150 ms（128 ステップ）、以降の学習は 4 spp のフレームあたり約 5 ms。ちらつきは、画素単位は NRC のほうが小さいが、画像全体の明るさのゆらぎは大きい（1.6% 対 0.8%）。編集後の追従は `tests/update.rs`（10% 以内）
-- Vulkan では `set_nrc(Some)` がエラーを返す（未実装を明示）
+- Keep NRC disabled by default and retain it as an opt-in feature (`--nrc`). Do not recommend it as a general accelerator; it only helps on indirect-dominated, long-path scenes.
+- Under ADR-0021's provisional threshold (>= 2x), only 1 of 4 scenes passed (and only without validation). Following item 8's gate ("do not proceed to items 9+ if the threshold is not met"), we did not proceed to Vulkan (item 9), ReSTIR PT decision (10), Adaptive Integrator (11–12), or UI toggles (13). On 2026-11-07, the user confirmed not to continue further (keeping NRC as an opt-in disabled-by-default feature).
+- Item 5: Added learned confidence fallback. `nrc_validate` compares the cache against a 6-bounce physical estimate per `32x32` tile; tiles whose relative error exceeds `NrcSettings.trust` (default `0.5`, infinity disables) fall back to physical PT via a bitmask in `params[49..81]`. Static surface eligibility checks and post-edit cache discard remain active. A threshold of `0.3` was too strict and slowed NRC down, so `0.5` was chosen.
+- Item 8 detailed measurements: initial warmup takes ~150 ms (128 steps); subsequent training takes ~5 ms per 4 spp frame. Per-pixel flicker is lower with NRC, but global frame-to-frame brightness fluctuation is higher (1.6% vs. 0.8%). Post-edit convergence stays within 10% (`tests/update.rs`).
+- On Vulkan, `set_nrc(Some)` returns an explicit unimplemented error.

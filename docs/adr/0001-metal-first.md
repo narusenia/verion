@@ -1,19 +1,19 @@
-# ADR-0001: Metal を先行バックエンドにする
+# ADR-0001: Make Metal the Primary Backend
 
-- 状態: 採用
-- 日付: 2026-11-04
+- Status: Accepted
+- Date: 2026-11-04
 
-## 背景
+## Context
 
-草案は Vulkan RT を共通基盤として先行させる。開発機は M4 Pro MacBook Pro、M5 MacBook Pro、RTX 3080 Windows。macOS の MoltenVK は Vulkan RT に対応しない。
+The early architecture draft prioritized Vulkan RT as the common foundation. Our development machines are an M4 Pro MacBook Pro, an M5 MacBook Pro, and a Windows machine with an RTX 3080. MoltenVK on macOS does not support Vulkan RT.
 
-## 決定
+## Decision
 
-- 最初のバックエンドは Metal RT（M3 以降のハードウェア RT）
-- Vulkan は M4 で追加する。2 つ目を早く作ることで GPU 抽象の誤りを早期に見つける
-- Octane 比較は Windows の RTX 3080 が主なので、Vulkan 完成後に行う
+- The first backend is Metal RT (hardware RT on M3 and later).
+- Vulkan will be added in M4. Implementing a second backend early exposes flaws in the GPU abstraction early.
+- Octane comparisons are primarily run on Windows with the RTX 3080, so they will be conducted after the Vulkan backend is complete.
 
-## 結果
+## Consequences
 
-- 草案の M1（Vulkan）と M7（Metal）が逆転する
-- NRC の CUDA 経路は NVIDIA 機での作業を待つ（M7）
+- M1 (Vulkan) and M7 (Metal) from the early draft are swapped.
+- The CUDA path for NRC awaits work on the NVIDIA machine (M7).

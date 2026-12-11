@@ -1,25 +1,25 @@
-# ADR-0011: ロードマップの再編
+# ADR-0011: Roadmap Reorganization
 
-- 状態: 採用
-- 日付: 2026-11-04
+- Status: Accepted
+- Date: 2026-11-04
 
-## 背景
+## Context
 
-ADR-0001 / 0005 / 0009 の決定で、草案 §11 の順序が変わる。
+Decisions in ADR-0001, ADR-0005, and ADR-0009 change the milestone order from section 11 of the early draft.
 
-## 決定
+## Decision
 
-草案からの差分:
+Differences from the early draft:
 
-- Stylization（草案 M2.5）を M2 に前倒しし、Wavefront は M3 へ
-- 画素単位の Adaptive Sampling（草案 `adaptive_sampling_scheduler_plan.md` の Pixel レベル）を M3 に追加（2026-11-06、ADR-0015）
-- Vulkan を M4 に新設（草案は M1 / M2 に混在）
-- ReSTIR（M5）の後に NRC（M7）。Metal / CUDA の両方を見て判断する
-- Blender は M6。Cinema 4D と Maya 等は M9（USD / Hydra の評価を含む）
-- 草案に無かった機能（カラーマネジメント、ライト種別、Cryptomatte、Shadow Catcher、UDIM、体積、SSS、髪・カーブ、Out-of-core、マルチ GPU）を M1 / M6 / M10 に割り当てる
+- Move Stylization (early draft M2.5) forward to M2, and move Wavefront to M3.
+- Add per-pixel Adaptive Sampling (the Pixel-level scheduler from the early adaptive sampling scheduler draft) to M3 (2026-11-06, ADR-0015).
+- Create a dedicated M4 milestone for Vulkan (previously mixed across M1 and M2 in the early draft).
+- Place NRC (M7) after ReSTIR (M5) and evaluate it across both Metal and CUDA.
+- Place Blender integration in M6; place Cinema 4D, Maya, etc. (including USD / Hydra evaluation) in M9.
+- Assign features absent from the early draft (color management, light types, Cryptomatte, Shadow Catcher, UDIM, volumes, SSS, hair/curves, out-of-core, multi-GPU) across M1, M6, and M10.
 
-全体は `docs/implementation/roadmap.md`。
+The full plan is in `docs/implementation/roadmap.md`.
 
-## 結果
+## Consequences
 
-- 分散・ネットワークレンダリングは対象外
+- Distributed / network rendering is out of scope.

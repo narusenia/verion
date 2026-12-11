@@ -1,69 +1,69 @@
-# VIEW 要件定義（CLI・Viewer）
+# VIEW Requirements (CLI & Viewer)
 
-対象: `apps/render-cli` / `apps/render-viewer`
+Target: `apps/render-cli` / `apps/render-viewer`
 
 ## REQ-VIEW-001: render-cli
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-VIEW-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-`render-cli scene.gltf -o out.exr` の形でヘッドレスに描画する。サンプル数・モード・Stylization パラメータを引数で渡せる。QA とベンチの入口でもある。
+Headless rendering CLI invoked as `render-cli scene.gltf -o out.exr`, accepting sample count, mode, and Stylization parameters via arguments. Also serves as the entry point for QA and benchmarks.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] CI のテストとベンチから呼べる（未: CI に Metal GPU が無く、呼び出しは未接続。ベンチ基盤は M1 項目 13）
-- [x] 計測 JSON を出力できる（`--metrics`: 経過時間・`gpu_s`・mode）
+- [ ] Invocable from CI tests and benchmarks (pending: CI currently lacks a Metal GPU, so invocation is not yet wired; benchmark harness is M1 item 13)
+- [x] Exports profiling JSON (`--metrics`: elapsed time, `gpu_s`, mode)
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-002
 - REQ-IO-003
 
-## REQ-VIEW-002: 最小 Viewer
+## REQ-VIEW-002: Minimal Viewer
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-VIEW-002 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-累積（プログレッシブ）表示する（画像は egui テクスチャで出す）。AOV を切り替えられ、Stylization パラメータのスライダで変更→再累積できる。GUI 技術は winit + egui（ADR-0012）。材質（PBR 基本値と Stylization 層）とライトのパラメータも画面で編集でき、編集は再累積で反映する。操作は WASD/QE の移動とマウスの軌道・見回し・パン・ズーム。
+Displays progressive accumulation (rendered into an egui texture), supports AOV switching, and allows adjusting Stylization parameters via sliders with re-accumulation. Built with winit + egui (ADR-0012). Material parameters (PBR base values and Stylization layers) and light parameters are also editable in the UI, triggering re-accumulation. Navigation supports WASD/QE movement plus mouse orbit, look-around, pan, and zoom.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 写実から Toon への連続調整を見ながら行える（材質ごとの `hybridSurface` スライダ。Stylization は後処理なので再累積なしで反映）
-- [x] AOV を切り替えて表示できる
-- [ ] シーン変更への追従は含まない（REQ-VIEW-003）
+- [x] Enables interactive continuous adjustment from photorealistic to Toon (per-material `hybridSurface` slider; because Stylization is a post-stage, updates apply without re-accumulation)
+- [x] Supports switching between AOV views
+- [ ] Does not include tracking external scene edits (covered by REQ-VIEW-003)
 
-### 依存要件
+### Dependencies
 
 - REQ-VIEW-001
 - REQ-STY-007
 
-## REQ-VIEW-003: IPR 編集
+## REQ-VIEW-003: IPR Editing
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-VIEW-003 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-シーン変更を検知して部分更新する。M5 の差分更新エンジンに接続する。
+Detect scene edits and apply partial updates by connecting to the M5 incremental update engine.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] Camera・Material・Light・Transform の変更に追従する（Viewer は `update` を呼ぶ。計測は M5 計画書）
+- [x] Tracks Camera, Material, Light, and Transform edits (Viewer invokes `update`; measurements tracked in the M5 plan)
 
-### 依存要件
+### Dependencies
 
 - REQ-ACC-003
 - REQ-VIEW-002

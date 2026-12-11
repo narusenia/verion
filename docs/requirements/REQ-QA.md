@@ -1,96 +1,96 @@
-# QA 要件定義（検証）
+# QA Requirements (Verification)
 
-## REQ-QA-001: 参照レンダラー照合
+## REQ-QA-001: Reference Renderer Cross-Check
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-QA-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-Mitsuba 3 を第一、pbrt-v4 を補助の参照とする（ADR-0007）。小さな再現シーン（Cornell Box、球 + HDRI、GGX 金属 / ガラス）で FLIP / PSNR を機械判定し、CI に載せる。自前の CPU 参照実装は作らない。不足したら後で足す。
+Use Mitsuba 3 as the primary reference renderer and pbrt-v4 as a secondary reference (ADR-0007). Run automated FLIP / PSNR checks in CI on small reproducible scenes (Cornell Box, sphere + HDRI, GGX metal / glass). Do not build a custom CPU reference implementation; revisit later only if needed.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 閾値は初回実測で決め、記録する
-- [ ] glTF 材質から参照レンダラーの BSDF への対応表がある
+- [ ] Establish and record thresholds from initial measurements
+- [ ] Maintain a mapping table from glTF materials to reference-renderer BSDFs
 
-### 依存要件
+### Dependencies
 
 - REQ-VIEW-001
 
-## REQ-QA-002: 解析解テスト
+## REQ-QA-002: Analytic Tests
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-QA-002 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-白炉テスト（エネルギー保存）など、外部依存なしで BSDF の誤りを検出する。
+Detect BSDF bugs without external dependencies using analytic checks such as white-furnace tests (energy conservation).
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] BSDF ごとに白炉テストがある（拡散・金属・誘電体・粗いガラス。多重散乱補正なしの損失は許容誤差扱い）
+- [x] White-furnace test exists for each BSDF (diffuse, metal, dielectric, rough glass; loss without multiple-scattering compensation treated as within tolerance)
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-003
 
-## REQ-QA-003: Stylization 評価
+## REQ-QA-003: Stylization Evaluation
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-QA-003 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-物理基準がないため別評価を持つ。Art Direction 一致（影色・Shadow Band・ハイライト形状・線幅）、時間的安定性、キャラと背景・Backend・DCC 間の一貫性、追加 GPU 時間と VRAM、Toon 境界のエイリアシングとデノイズによる消失。
+Because stylization has no physical ground truth, evaluate it separately: Art Direction fidelity (shadow color, shadow bands, highlight shape, line width), temporal stability, consistency across character/background, backends, and DCCs, added GPU time and VRAM, and Toon boundary aliasing vs. denoiser smearing.
 
-### 判定方法（初版、M2）
+### Evaluation Methods (Initial Version, M2)
 
-| 項目 | 判定方法 | テストシーン | 状態 |
-|---|---|---|---|
-| Art Direction 一致（影色・Shadow Band・ハイライト形状・線幅） | `verion-stylization` の解析テスト（既知の入力で帯の色・境界、ハイライトの形、ShadowPalette、輪郭の幅を値で照合） | テスト内の合成入力、目視は `toon_compare`・`highlight_compare` | 初版済 |
-| デノイズによる Toon 境界の消失 | `style_eval`: 1024 spp の参照で、同じ物体の内側で輝度が急に変わる画素（相対勾配 0.25 超）を帯の境界とし、`min(勾配_試験 / 勾配_参照, 1)` の平均を保持率とする。0.8 以上で合格 | `toon_compare`（sunny・softbox）、`lights_compare` | 初版済（`scripts/eval_stylization.sh`） |
-| 平坦部のノイズ | `style_eval` の flat（境界以外の物体画素の平均絶対誤差 ÷ 平均） | 同上 | 初版済（報告のみ） |
-| 追加 GPU 時間と VRAM | `render-cli --metrics` の `gpu_s`・`stylize_s`・`denoise_s`。Lighting AOV は 1 画素約 260 バイト | 同上 | 初版済（報告のみ） |
-| Toon 境界のエイリアシング | 未定。一次ヒットの AOV は画素中心 1 本なので、境界のジャギーを M8 の時間的安定性と合わせて測る | — | M8 |
-| 時間的安定性 | 未定（動画の評価） | — | M8 |
-| Backend 間・DCC 間の一貫性 | Metal と Vulkan の同一シーン比較（REQ-GPU-007）、DCC 間は M6・M9 | — | M4・M6 |
+| Metric | Evaluation Method | Test Scenes | Status |
+|--------|-------------------|-------------|--------|
+| Art Direction fidelity (shadow color, shadow bands, highlight shape, line width) | Analytic tests in `verion-stylization` (verify band colors/boundaries, highlight shapes, ShadowPalette, and outline width numerically against known inputs) | Synthetic test inputs; visual inspection via `toon_compare` and `highlight_compare` | Initial done |
+| Toon boundary preservation under denoising | `style_eval`: on a 1024 spp reference, identify band boundary pixels inside the same object where luminance changes sharply (relative gradient > 0.25), and compute retention as the mean of `min(grad_test / grad_ref, 1)`. Passes at >= 0.8 | `toon_compare` (`sunny`, `softbox`), `lights_compare` | Initial done (`scripts/eval_stylization.sh`) |
+| Flat-region noise | `style_eval` `flat` metric (mean absolute error divided by mean over non-boundary object pixels) | Same as above | Initial done (report only) |
+| Added GPU time and VRAM | `render-cli --metrics` (`gpu_s`, `stylize_s`, `denoise_s`). Lighting AOVs require ~260 bytes/pixel | Same as above | Initial done (report only) |
+| Toon boundary aliasing | TBD. Because primary-hit AOVs sample a single ray at pixel center, evaluate boundary jaggies alongside temporal stability in M8 | — | M8 |
+| Temporal stability | TBD (video evaluation) | — | M8 |
+| Cross-backend and cross-DCC consistency | Metal vs. Vulkan same-scene comparison (REQ-GPU-007); cross-DCC in M6 and M9 | — | M4, M6 |
 
-初回の実測（16 spp vs 1024 spp、512×384、M5）: 帯の境界の保持率はデノイズなし 0.93、入力側 0.95〜0.97、出力側 0.92〜0.94。平坦部の誤差は入力側で 1/3〜1/6。入力側は Lighting AOV の成分ごとに掛けるので約 1 秒、出力側は約 0.1 秒。既定は入力側。
+Initial measurements (16 spp vs. 1024 spp, 512×384, M5): band boundary retention is 0.93 without denoising, 0.95–0.97 with input-side denoising, and 0.92–0.94 with output-side denoising. Input-side denoising reduces flat-region error by 3x–6x. Because input-side denoising runs per Lighting AOV component, it takes ~1 s vs. ~0.1 s for output-side denoising; input-side is the default.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 各項目に判定方法とテストシーンがある（M2 の範囲は済。時間的安定性・エイリアシングは M8、Backend 間は M4、DCC 間は M6）
+- [ ] Every evaluation item has a defined method and test scene (M2 scope done; temporal stability and aliasing in M8, cross-backend in M4, cross-DCC in M6)
 
-### 依存要件
+### Dependencies
 
 - REQ-STY-007
 
-## REQ-QA-004: テストシーン管理
+## REQ-QA-004: Test Scene Management
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-QA-004 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-テストシーンと参照画像を管理する。大きな資産はリポジトリ外に置き、取得手順を記録する。
+Manage test scenes and reference images. Host large assets outside the repository and document retrieval instructions.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 各シーンの出典とライセンスを記録する
+- [ ] Record the provenance and license of each scene
 
-### 依存要件
+### Dependencies
 
-なし
+None

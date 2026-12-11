@@ -1,170 +1,170 @@
-# GPU 要件定義（バックエンド・Shader・スケジューラ）
+# GPU Requirements (Backends, Shaders, Scheduler)
 
-対象クレート: `verion-gpu` / `verion-gpu-metal` / `verion-gpu-vulkan` / `verion-scheduler`、`shaders/`
+Target crates: `verion-gpu` / `verion-gpu-metal` / `verion-gpu-vulkan` / `verion-scheduler`, `shaders/`
 
-## REQ-GPU-001: Metal RT バックエンド
+## REQ-GPU-001: Metal RT Backend
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-Apple Silicon M3 以降のハードウェア RT を使う最初のバックエンド（ADR-0001）。Rust から `objc2-metal` で扱う。
+The first backend, using hardware ray tracing on Apple Silicon M3 or later (ADR-0001). Interfaced from Rust via `objc2-metal`.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] M4 Pro と M5 の MacBook Pro で BLAS / TLAS の構築とレイトレースが動く
-- [ ] 非対応チップは機能検出で明示エラーにする
+- [ ] BLAS / TLAS construction and ray tracing work on M4 Pro and M5 MacBook Pros
+- [ ] Unsupported chips return an explicit error via capability detection
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-002
 
-## REQ-GPU-002: Slang による Shader 一本化
+## REQ-GPU-002: Unified Shaders via Slang
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-002 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-共通の BSDF・Integrator・Stylization を Slang で書き、MSL と SPIR-V にコンパイルする（ADR-0002）。M1 の最初に「Slang → MSL で Metal RT が動く」スパイクを行い、不可なら MSL ネイティブへ切り替える。
+Write shared BSDF, Integrator, and Stylization shaders once in Slang and compile them to MSL and SPIR-V (ADR-0002). Run a spike at the start of M1 verifying that Slang → MSL works with Metal RT; fall back to native MSL if infeasible.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] スパイクの結論（採用 / 撤退）を ADR に記録する
-- [ ] Backend 固有の差分は隔離されている
+- [ ] Record the spike outcome (adopt / fall back) in an ADR
+- [ ] Backend-specific differences are isolated
 
-### 依存要件
+### Dependencies
 
-なし
+None
 
-## REQ-GPU-003: 最小の Backend 抽象と Capabilities
+## REQ-GPU-003: Minimal Backend Abstraction and Capabilities
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-003 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-GPU API の抽象は最小限にする。`RayTracingBackend` と `NeuralBackend` を独立した Capabilities で選ぶ。共通化するのはデータモデル・アルゴリズムの契約・テストで、バッファと同期は Backend 別。
+Keep GPU API abstractions minimal. Select `RayTracingBackend` and `NeuralBackend` independently via Capabilities. Share data models, algorithm contracts, and tests while keeping buffers and synchronization backend-specific.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 機能検出による Fallback がある
-- [ ] 2 つ目の Backend（REQ-GPU-006）を追加するときに抽象を壊さない
+- [ ] Fallback paths exist based on capability detection
+- [ ] Adding the second backend (REQ-GPU-006) does not break the abstraction
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-001
 
-## REQ-GPU-004: GPU 計測
+## REQ-GPU-004: GPU Profiling
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-004 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-GPU タイムスタンプで trace / shade / 合計を測る。拡張項目（reservoir・neural・denoise・VRAM）は各機能の追加時に足す。
+Measure trace, shade, and total GPU time using GPU timestamps. Add extended metrics (reservoir, neural, denoise, VRAM) as each feature is introduced.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 計測値を JSON で出力できる（`render-cli --metrics`: 合計 `gpu_s`、Wavefront の `--stage-timing` で `extend_s`（trace）・`shade_s`、デノイズの `denoise_s`、VRAM の `gpu_peak_bytes` ほか。Megakernel は合計のみ（ADR-0014））
+- [x] Export measurements as JSON (`render-cli --metrics`: total `gpu_s`, Wavefront `--stage-timing` for `extend_s` (trace) and `shade_s`, denoising `denoise_s`, VRAM `gpu_peak_bytes`, etc.; Megakernel reports total only per ADR-0014)
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-001
 
-## REQ-GPU-005: Wavefront と Compaction
+## REQ-GPU-005: Wavefront and Compaction
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-005 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-Path State を SoA で持ち、間接 Dispatch と Queue Counter で CPU 待機を避ける。Megakernel との定量比較で採否を決める。
+Store Path State in SoA layout and avoid CPU waits via indirect dispatches and queue counters. Decide adoption based on quantitative comparison against the Megakernel.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 同一シーンで Megakernel と同一画質（REQ-QA-001 の閾値内。実際はビット一致）
-- [x] シーン規模別の速度比較を記録する（`docs/implementation/M3-wavefront/README.md`。採否は ADR-0014: Metal の既定は Megakernel）
+- [x] Produces identical image quality to the Megakernel on the same scene (within REQ-QA-001 tolerances; actually bit-identical)
+- [x] Record speed comparisons across scene scales (`docs/implementation/M3-wavefront/README.md`; decision recorded in ADR-0014: Megakernel remains default on Metal)
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-002
 - REQ-PERF-001
 
-## REQ-GPU-006: Vulkan RT バックエンド
+## REQ-GPU-006: Vulkan RT Backend
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-006 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-RTX 3080（Windows）で動く 2 つ目のバックエンド。SER は拡張を検出して有効にする。
+Second backend targeting RTX 3080 (Windows). Enable SER dynamically when the extension is detected.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 同一シーンで Metal と Vulkan が描画できる
-- [ ] 非対応拡張は Fallback で動く
+- [ ] Both Metal and Vulkan render the same scene
+- [ ] Missing extensions fall back gracefully
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-003
 
-## REQ-GPU-007: Backend 間の画像一致
+## REQ-GPU-007: Cross-Backend Image Parity
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-007 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-同じシーン・同じ設定で Metal と Vulkan の見た目が一致する。
+Metal and Vulkan produce matching visuals given the same scene and settings.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 画素差分が閾値内。閾値は `exr_diff` のチャンネル平均 0.1%、4×4 ブロック平均 0.5%（初回実測は M4 の Metal と RTX 3080 の Vulkan、4096 spp、5 枚の最悪値がチャンネル平均 0.05%・ブロック 0.34%。ビット一致は求めない）
-- [x] Stylization AOV も一致する（Stylized の出力 `toon_stylized`・`showcase_stylized` で比べ、同じ閾値内）
+- [x] Pixel differences are within threshold: `exr_diff` channel mean <= 0.1% and 4×4 block mean <= 0.5% (initial measurement comparing M4 Metal and RTX 3080 Vulkan at 4096 spp across 5 images gave worst-case 0.05% channel mean and 0.34% block mean; bit-exact parity is not required)
+- [x] Stylization AOVs also match (compared on stylized outputs `toon_stylized` and `showcase_stylized` within the same thresholds)
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-006
 
 ## REQ-GPU-008: Render Graph
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-GPU-008 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-Pass 依存、Hazard、Transient メモリの寿命、非同期 Queue を管理する。NVIDIA の外部セマフォ同期は NRC（REQ-ACC-004）で統合する。
+Manage pass dependencies, hazards, transient memory lifetimes, and asynchronous queues. Integrate NVIDIA external semaphore synchronization with NRC (REQ-ACC-004).
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] Transient バッファを Pass 間で再利用できる
+- [ ] Transient buffers can be reused across passes
 
-### 依存要件
+### Dependencies
 
 - REQ-GPU-003

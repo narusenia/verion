@@ -1,40 +1,40 @@
-# ADR-0021: NRC のネットワークの形と、続けるかを測る基準
+# ADR-0021: NRC Network Architecture and Continuation Baseline
 
-- 状態: 採用（M7 の項目 1・2。NRC 本体の実装と評価はこれから）
-- 日付: 2026-11-07
+- Status: Accepted (M7 items 1 and 2; core NRC implementation and evaluation follow)
+- Date: 2026-11-07
 
-## 背景
+## Context
 
-M7 は、間接光をニューラルキャッシュ（NRC）で近似し、学習と推論の時間を含めた同画質到達時間が縮むかを測る（REQ-ACC-004）。縮まなければ無効のまま記録して終える。先に決めるのは、(1) 何と比べるか、(2) ネットワークの入力・出力・実行方法・学習の予算。
+M7 evaluates whether approximating indirect illumination with a Neural Radiance Cache (NRC) reduces time to equal quality including training and inference overhead (REQ-ACC-004). If it does not, NRC will remain disabled and the findings will be recorded. First we must establish: (1) the comparison baseline, and (2) network inputs, outputs, execution method, and training budget.
 
-## 決定
+## Decision
 
-### 基準（項目 1）
+### Baseline (Item 1)
 
-間接光が支配的で経路の長いシーンを 2 つ足した（`scripts/gen_indirect_scene.py`）。`indoor` は仕切りの扉越しの光だけで照らされる 2 部屋、`cornell_diffuse` は球を白い箱にした拡散だけの Cornell Box。既存の `cornell_box` と `many_lights` を加えた 4 シーンで、`scripts/eval_nrc.sh` が 16 seed（`render-cli --seed`）と 95% 信頼区間で測る。参照画像は 16384 spp、別の乱数列（seed 1000）。512×384、Metal（Apple M4 Pro、AC 電源）。
+Added two indirect-dominated, long-path scenes (`scripts/gen_indirect_scene.py`): `indoor` (two rooms lit solely through a doorway in a partition) and `cornell_diffuse` (purely diffuse Cornell Box with white boxes replacing the spheres). Across these two plus existing `cornell_box` and `many_lights`, `scripts/eval_nrc.sh` measures 16 seeds (`render-cli --seed`) with 95% confidence intervals against a 16384 spp reference rendered with an independent RNG sequence (`seed 1000`), at 512x384 on Metal (Apple M4 Pro, AC power).
 
-「物理 PT の 128 spp と同じ誤差（mae/mean）に届くまでの GPU 時間」（学習があれば `train_s` を足す）:
+GPU time to reach the same `mae/mean` error as 128 spp Physical PT (including `train_s` when training is used):
 
-| シーン | Physical PT | ReSTIR GI（interactive+gi） | ReSTIR GI の倍率 |
+| Scene | Physical PT | ReSTIR GI (`interactive+gi`) | ReSTIR GI Speedup |
 |---|---|---|---|
-| cornell_box | 0.633 s | 0.280 s | 2.26 倍 |
-| cornell_diffuse | 0.451 s | 0.254 s | 1.78 倍 |
-| indoor | 0.724 s | 0.437 s | 1.66 倍 |
-| many_lights | 0.713 s | 0.184 s | 3.87 倍 |
+| `cornell_box` | 0.633 s | 0.280 s | 2.26x |
+| `cornell_diffuse` | 0.451 s | 0.254 s | 1.78x |
+| `indoor` | 0.724 s | 0.437 s | 1.66x |
+| `many_lights` | 0.713 s | 0.184 s | 3.87x |
 
-信頼区間は各時間の ±1〜3% 程度で、倍率の判断には十分に狭い。NRC はこの表の右の列を上回って初めて意味がある。ReSTIR GI は 1.7〜3.9 倍なので、NRC の「続ける」基準の候補は ReSTIR GI の最小値より上、つまり 2 倍以上（仮置き。REQ-PERF-003 と同じく、NRC の測定を見て見直す。利用者の確認事項）。
+Confidence intervals are roughly ±1–3% per timing, narrow enough to evaluate speedup ratios. NRC only justifies itself if it beats the rightmost column. Because ReSTIR GI achieves 1.7x–3.9x, the provisional continuation threshold for NRC is set above ReSTIR GI's minimum — at least 2x (provisional, like REQ-PERF-003, to be reviewed with the user once NRC measurements arrive).
 
-### ネットワーク（項目 2）
+### Network (Item 2)
 
-- 入力: 位置（シーンの外接立方体に正規化）と法線。出力: 間接の入射放射輝度を cos で平均した値（E/π、RGB、view 非依存）。アルベドは出力に掛けて使う（拡散面だけが対象なので、方向と粗さは入力に入れない）
-- 符号化: マルチ解像度ハッシュグリッド（8 レベル、解像度 16×1.5^l、レベルあたり 2^15 エントリ、特徴 2 つ）。MLP は 19→32→32→3（ReLU、出力は softplus）
-- 実行: Slang の自前カーネル（`shaders/include/nrc_net.slang`）。依存は増えない。fp32。勾配はウェーブ内の合計と float アトミック加算で集める。Metal と Vulkan で同じソース（SPIR-V へのコンパイルは確認済み。Vulkan の実行は `VK_EXT_shader_atomic_float` が要る。Windows で確認する）
-- 損失: 相対 L2（分母は予測の二乗＋0.01、定数扱い）。最適化: Adam、学習率はテーブル 1e-2、MLP 1e-2（掃引で最良。0.0012 の相対誤差）
-- 学習の予算: 1 フレーム 16384 サンプル（512×384 の約 8%）
+- Inputs: position (normalized to the scene's bounding cube) and surface normal. Output: cosine-averaged indirect incident radiance (`E/pi`, RGB, view-independent). Surface albedo is multiplied onto the output at query time (since only diffuse surfaces are queried, view direction and roughness are omitted from inputs).
+- Encoding: multi-resolution hash grid (8 levels, resolution `16 * 1.5^l`, `2^15` entries per level, 2 features per entry). MLP: `19 -> 32 -> 32 -> 3` (ReLU hidden activations, softplus output).
+- Execution: custom Slang kernels (`shaders/include/nrc_net.slang`) with zero added dependencies, in `fp32`. Gradients are accumulated via wave reductions and float atomics. Same source for Metal and Vulkan (SPIR-V compilation verified; Vulkan execution requires `VK_EXT_shader_atomic_float`, to be verified on Windows).
+- Loss: relative L2 (denominator `pred^2 + 0.01`, treated as constant). Optimizer: Adam with learning rates `1e-2` for both the hash table and MLP (best in sweep, achieving `0.0012` relative error).
+- Training budget: 16384 samples per frame (~8% of 512x384 pixels).
 
-測定（`examples/nrc_spike`、M4 Pro、合成の滑らかな目標で 300 ステップ）: 学習 1 ステップ（順逆伝播 + Adam）0.68 ms、512×384 全画素の推論 0.61〜0.68 ms、ネットワークと勾配と Adam の状態で 8.4 MB。時間はキャッシュの利益を潰さない大きさで、律速は学習の質（目標値の作り方）にある。CUDA や Tensor は、学習が律速と測定で分かるまで足さない。
+Measurements (`examples/nrc_spike`, M4 Pro, 300 steps on a smooth synthetic target): 0.68 ms per training step (forward + backward + Adam), 0.61–0.68 ms for full-frame 512x384 inference, and 8.4 MB total for weights, gradients, and Adam state. Runtime overhead is small enough not to negate cache savings; the bottleneck is training quality (target construction). CUDA or tensor-core backends will not be added unless measurements show training throughput is the bottleneck.
 
-## 結果
+## Consequences
 
-- 続けるかの判断は項目 8 で、上の表と同じ手順で NRC を測る。学習時間は `train_s` として metrics に入れる
-- `--seed` を `RayTracingBackend::set_seed` として足した（Metal と Vulkan。パラメータブロックは 44 語）。Vulkan の SPIR-V は再生成済みで、Windows での確認が要る
+- Continuation will be decided in item 8 by benchmarking NRC with the identical protocol above, recording training time in metrics as `train_s`.
+- Added `--seed` via `RayTracingBackend::set_seed` on both Metal and Vulkan (parameter block expanded to 44 words). Vulkan SPIR-V has been regenerated and needs verification on Windows.

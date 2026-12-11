@@ -1,41 +1,41 @@
-# Aerion ロードマップ（DCC 向け Real-Time Hybrid / Dynamic GI エンジン）
+# Aerion Roadmap (Real-Time Hybrid / Dynamic GI Engine for DCC)
 
-Verion（高品質 GPU パストレーサー）と対になるリアルタイム・ハイブリッドレンダラー **Aerion** の確定マイルストーン計画（2026-12-11 `/grill-me` にて設計合意済み）。初期構想は [docs/drafts/aerion_architecture.md](../../drafts/aerion_architecture.md) を参照。
+The confirmed milestone plan for **Aerion**, the real-time hybrid renderer paired with Verion (high-quality GPU path tracer), agreed upon during the 2026-12-11 `/grill-me` design review (originally outlined in the early Aerion architecture draft).
 
-## 位置づけと確定アーキテクチャ方針
+## Positioning & Confirmed Architecture
 
-- **主用途・最終像**: Verion の対となる **DCC 向けリアルタイム・ルックデブ / ビューポート・IPR エンジン**。最終的には **DCC に寄った Unreal Engine Lumen 的なリアルタイム動的 GI＋Stylized PBR エンジン**（大量動的インスタンス、キャラ変形・ライト移動への即時追従、1080p 60 FPS）を目指す。ゲーム用 ECS・物理エンジン・スクリプト層は作らず、描画とシーン同期の品質・速度に集中する。
-- **リポジトリ構成**: 初期（A0〜A3）は同一 Cargo workspace に `crates/aerion-*` として同居させ、`verion-scene`・`verion-render-io`・`shaders/stylize.slang`・`shaders/postprocess.slang` を直接共有する。将来独立できるよう疎結合な境界（GPU-driven な `RenderScene`）を保つ。
-- **GPU Backend・シェーダー**: Verion と同じく **Slang 単一シェーダー（ADR-0002）＋ Native Metal（`objc2-metal`）先行 → Native Vulkan（`ash`）後続（ADR-0001）**。**Hardware RT 搭載 GPU（Apple M3 以降 / Vulkan RT・RTX クラス）を標準前提**とする。
-- **一次可視性**: **Visibility Buffer**（Depth + `uint64_t (instanceId, primId)` のみラスタライズ → Compute Resolve）。Verion と完全に同じ頂点・インスタンス・材質・`TexHeap` バッファから Normal / Albedo / UV / FaceSDF / Tangent / Motion Vector を展開でき、将来の GPU-driven Indirect Draw / Meshlet 化にも直結する。
-- **直接光・影**: **Hardware RayQuery Shadows**（＋多光源 Clustered Light / 将来 ReSTIR DI）。シャドウマップのアクネやカスケード継ぎ目を排し、Toon 影境界を Verion Reference と一致させる。
-- **動的 GI（Lumen 的コア）**: **Screen-Space Hi-Z Trace ＋ Hardware RayQuery ＋ 空間ハッシュグリッド型 World-Space Radiance Cache**。UV 未展開メッシュや変形キャラ・DCC の即時編集に強く、1 ray/px で多バウンス GI を 60 FPS で回す。
-- **Stylized PBR × Temporal / Upscaling**: **内部解像度で照明成分（Diffuse / GI / Shadow）を Temporal 安定化・デノイズ → 出力解像度で Verion 共通 `shaders/stylize.slang`（Toon / FaceShadow / HairHighlight）と輪郭線・ポスト処理を実行**する分離パイプライン（Verion の Input Stage 設計と統一し、Toon 境界・輪郭線のにじみを防ぐ）。
+- **Primary role & vision**: Verion's companion **real-time look-dev / viewport IPR engine for DCCs**—ultimately a **DCC-focused Unreal Engine Lumen-class dynamic GI + Stylized PBR engine** (large dynamic instance counts, instant response to character deformation and moving lights, 1080p 60 FPS). No game ECS, physics engine, or scripting layer; strictly focused on rendering and scene-sync quality and speed.
+- **Repository layout**: Co-located in the same Cargo workspace under `crates/aerion-*` during early phases (A0–A3) to share `verion-scene`, `verion-render-io`, `shaders/stylize.slang`, and `shaders/postprocess.slang` directly, while preserving loosely coupled boundaries (a GPU-driven `RenderScene`) for potential future separation.
+- **GPU backend & shaders**: Shares Verion's **single-source Slang (ADR-0002) + Native Metal (`objc2-metal`) first -> Native Vulkan (`ash`) second (ADR-0001)** strategy. **Assumes Hardware RT GPUs (Apple M3+ / Vulkan RT / RTX class)** as the baseline target.
+- **Primary visibility**: **Visibility Buffer** (rasterizing only Depth + `uint64_t (instanceId, primId)` followed by Compute Resolve). Unpacks Normal, Albedo, UV, FaceSDF, Tangent, and Motion Vector directly from the exact same vertex, instance, material, and `TexHeap` buffers as Verion, naturally bridging into GPU-driven Indirect Draw and Meshlets.
+- **Direct lighting & shadows**: **Hardware RayQuery Shadows** (plus Clustered Lighting / future ReSTIR DI). Eliminates shadow-map acne and cascade seams so toon shadow boundaries match Verion Reference.
+- **Dynamic GI (Lumen-style core)**: **Screen-Space Hi-Z Trace + Hardware RayQuery + World-Space Spatial Hash Grid Radiance Cache**. Requires no precomputed UVs, handles deforming characters and live DCC edits immediately, and runs multi-bounce GI at 1 ray/px within 60 FPS.
+- **Stylized PBR × Temporal / Upscaling**: **Split-resolution pipeline**—stabilize and denoise lighting components (Diffuse / GI / Shadow) temporally at internal resolution, then run Verion's shared `shaders/stylize.slang` (Toon / FaceShadow / HairHighlight), outlines, and post-processing at native output resolution (matching Verion's Input Stage design to keep toon edges and outlines razor sharp).
 
-## Verion から直接再利用する資産
+## Assets Directly Reused from Verion
 
-| 資産 | Verion の既存クレート / シェーダー | Aerion での役割 |
+| Asset | Existing Verion Crate / Shader | Role in Aerion |
 |---|---|---|
-| Scene / Material / Animation IR | `verion-scene`, `verion-render-io` | Mesh・Instance・Transform・Morph・Camera・Light・Stylization レイヤー・`Changes` 差分更新 |
-| RT 加速構造・テクスチャ | `verion-gpu-metal::{accel, texture}`, `verion-gpu-vulkan::{accel, texture}` | Hardware RayQuery 用 BLAS/TLAS、`TexHeap`（`Texture2D`＋ミップマップ） |
-| GPU Stylization & PostProcess | `shaders/stylize.slang`, `shaders/postprocess.slang`, `verion-gpu::stylize` | ToonRamp・ShadowPalette・FaceShadow・HairHighlight・滑らか輪郭線・ブルーム・色収差・トーンマップ |
-| DCC 入口・動画評価土台 | `verion-py`, `verion-capi`, `plugins/blender`, `scripts/eval_video.sh` | Viewer / Blender 切替、Verion Reference とのルック差分・時間安定性評価 |
+| Scene / Material / Animation IR | `verion-scene`, `verion-render-io` | Mesh, Instance, Transform, Morph, Camera, Light, Stylization layers, `Changes` incremental sync |
+| RT Acceleration Structures & Textures | `verion-gpu-metal::{accel, texture}`, `verion-gpu-vulkan::{accel, texture}` | BLAS/TLAS for Hardware RayQuery, `TexHeap` (`Texture2D` + mipmaps) |
+| GPU Stylization & PostProcess | `shaders/stylize.slang`, `shaders/postprocess.slang`, `verion-gpu::stylize` | ToonRamp, ShadowPalette, FaceShadow, HairHighlight, smooth outlines, bloom, chromatic aberration, tone mapping |
+| DCC Frontends & Video Eval Harness | `verion-py`, `verion-capi`, `plugins/blender`, `scripts/eval_video.sh` | Viewer / Blender engine switching, look parity vs. Verion Reference, temporal stability measurement |
 
-## マイルストーン一覧（`A0`〜`A6`）
+## Milestones (`A0`–`A6`)
 
-| Phase | 内容 | 完了条件（実測基準） | 状態 |
+| Phase | Scope | Exit Criteria (Measured) | Status |
 |---|---|---|---|
-| **A0**（土台・Render Graph） | `crates/aerion-core` / `crates/aerion-metal` の境界設計、Pass DAG ベースの Frame Graph と GPU タイムスタンプ計測、`verion-scene` / `Changes` からの GPU-driven `RenderScene` 同期 | 空シーン＋Cornell Box を 1080p 120 FPS 以上で回し、Pass 別 GPU 時間を計測できる | 完了 |
-| **A1**（MVP 1: V-Buffer + RT Direct Lighting） | Metal Rasterizer による Visibility Buffer（Depth + Instance/Prim ID）、Compute Resolve（属性・Motion Vector・微分ミップ展開）、Hardware RayQuery による直接光・影＋Clustered Light | `video.gltf`・Cornell Box の直接光＋鮮明な影を 1080p 60 FPS（< 16.67 ms）で安定描画 | 完了 |
-| **A2**（MVP 2: Verion 共通 Stylized PBR 統合） | V-Buffer Compute Resolve から `LightingAovs` を出力し、Verion の `shaders/stylize.slang` / `postprocess.slang` を直接接続。`verion-viewer` に `Verion PT / Aerion` 切替を追加 | 同一 glTF で Verion Stylized と主要ルック（Toon・顔影・髪ハイライト・輪郭線）が一致し、1080p 60 FPS を維持 | 完了 |
-| **A3**（分離 Temporal 安定化 + Upscaling） | Halton ジッター、照明成分（Diffuse/GI/Shadow）への Motion Vector 時空間安定化（SVGF 系）→ 出力解像度 Stylization＋輪郭線。MetalFX Spatial/Temporal Upscaler の A/B 実測 | 動くカメラ・変形キャラで 1080p 出力の `video_eval` ちらつきが基準以下、Toon 境界・輪郭線が滲まない | 完了 |
-| **A4**（Lumen 的 Hybrid Dynamic GI & Reflections） | Screen-Space Hi-Z Trace（近傍 GI・SSR）＋ Hardware RayQuery（画面外・鏡面・遮蔽裏・ガラス多段屈折補完）＋ 空間ハッシュグリッド型 World-Space Radiance Cache ＋ 短距離マルチバウンス GTAO / Specular Occlusion | 室内シーン・動的ライト・変形キャラで間接光・反射が 1080p 60 FPS（重シーン 30 FPS）で Verion Reference へ近づき、A/B 計測を ADR に記録 | 完了 |
-| **A5**（Vulkan Backend + GPU-driven 拡張） | 前半: GPU-driven Indirect Draw / Frustum・Hi-Z Occlusion Culling・Frame Budget 連動 `AdaptiveQualityScheduler`。後半: 同一 Slang シェーダーによる `crates/aerion-vulkan`（RTX 3080） | 大量インスタンス時の目標フレーム時間達成（1,000 インスタンス 1080p 7.98 ms / 125 FPS）。RTX 3080 で A1〜A4 が動作し Metal と一致 | 前半完了（後半 RTX 3080 待ち） |
-| **A6**（DCC 統合・Verion 往復ワークフロー） | Blender ビューポート / IPR 統合（編集中は Aerion → 静止・最終出力は Verion PT へ自動切替）、C API 統一、薄レンズ Bokeh DoF・シネマティックポストプロセス・FXAA 3.11・マルチレイヤー透過合成・SSS・Beer-Lambert 水吸収・3D 頂点ディスプレイスメント | Blender 4.5 / 5.2 実機と本番スプラッシュシーン（`splash32.blend`）で EEVEE / Cycles と並ぶ品質・往復動作を確認 | 完了 |
-| **Research** | Meshlet / Mesh Shader パイプライン、多光源向け ReSTIR DI、フル不均一ボリュームのハイブリッド統合 | 実測で 1080p 60 FPS 予算内の純増がある機能のみ採用 | 未着手 |
+| **A0** (Foundation & Render Graph) | `crates/aerion-core` / `crates/aerion-metal` boundaries, Pass DAG Frame Graph with GPU timestamp profiling, GPU-driven `RenderScene` sync from `verion-scene` / `Changes` | Empty scene + Cornell Box run at >= 120 FPS @ 1080p with per-pass GPU timings | Done |
+| **A1** (MVP 1: V-Buffer + RT Direct Lighting) | Metal Rasterizer Visibility Buffer (Depth + Instance/Prim ID), Compute Resolve (attributes, Motion Vectors, analytic mip derivatives), Hardware RayQuery direct lighting/shadows + Clustered Lights | `video.gltf` and Cornell Box render direct lighting + crisp shadows stably at 1080p 60 FPS (< 16.67 ms) | Done |
+| **A2** (MVP 2: Shared Verion Stylized PBR) | Output `LightingAovs` from V-Buffer Compute Resolve and connect directly to Verion's `shaders/stylize.slang` / `postprocess.slang`; add `Verion PT / Aerion` toggle in `verion-viewer` | Primary look (Toon, FaceShadow, HairHighlight, Outlines) matches Verion Stylized on the same glTF while sustaining 1080p 60 FPS | Done |
+| **A3** (Split Temporal Stabilization + Upscaling) | Halton jitter, Motion-Vector spatiotemporal stabilization (SVGF) on lighting components (Diffuse/GI/Shadow) -> native-resolution Stylization + outlines; A/B evaluation vs. MetalFX Spatial/Temporal Upscaler | Moving camera and deforming characters meet `video_eval` flicker criteria at 1080p output with zero bleeding of toon edges or outlines | Done |
+| **A4** (Lumen-Style Hybrid Dynamic GI & Reflections) | Screen-Space Hi-Z Trace (near GI / SSR) + Hardware RayQuery (off-screen, glossy, behind-occluder, multi-bounce glass refraction) + World-Space Spatial Hash Grid Radiance Cache + short-range multi-bounce GTAO / Specular Occlusion | Indirect illumination and reflections on interiors, moving lights, and deforming characters approach Verion Reference at 1080p 60 FPS (30 FPS on heavy scenes); A/B metrics recorded in ADR | Done |
+| **A5** (Vulkan Backend + GPU-Driven Scaling) | Part 1: GPU-driven Indirect Draw, Frustum & Hi-Z Occlusion Culling, frame-budget `AdaptiveQualityScheduler`. Part 2: `crates/aerion-vulkan` (RTX 3080) from the same Slang shaders | Meets frame budget at high instance counts (1,000 instances @ 1080p in 7.98 ms / 125 FPS); A1–A4 run on RTX 3080 matching Metal | Part 1 Done (Part 2 awaiting RTX 3080) |
+| **A6** (DCC Integration & Verion Round-Trip) | Blender viewport / IPR integration (Aerion during edits -> automatic handoff to Verion PT when idle / F12 final), unified C API, thin-lens Bokeh DoF, cinematic post-process, FXAA 3.11, multi-layer transparency, SSS, Beer-Lambert water absorption, 3D vertex displacement | Verified look parity with EEVEE / Cycles and round-trip workflow on Blender 4.5 / 5.2 with production splash scene (`splash32.blend`) | Done |
+| **Research** | Meshlet / Mesh Shader pipeline, many-light ReSTIR DI, hybrid heterogeneous volumes | Adopt only features showing measured net gains within the 1080p 60 FPS budget | Not Started |
 
-## 実行順序（2026-12-11 確定）
+## Execution Order (Confirmed 2026-12-11)
 
-1. Verion 技術解説文書（`docs/guide/rendering-techniques.md`）の作成
-2. Verion M8 の Mac 側残タスク完了（Viewer Temporal・Blender 連番・M8 最終評価 ADR・`REQ-ACC-002` / `004` 更新）
-3. **Aerion `A0`〜`A2`（MVP）** へ着手（詳細: [A0-A2-mvp/README.md](A0-A2-mvp/README.md)）
+1. Author the Verion rendering techniques guide (`docs/guide/rendering-techniques.md`).
+2. Complete remaining macOS tasks for Verion M8 (Viewer Temporal, Blender sequences, final M8 evaluation ADR, update `REQ-ACC-002` / `004`).
+3. Execute **Aerion `A0`–`A2` (MVP)** (details: [A0-A2-mvp/README.md](A0-A2-mvp/README.md)).

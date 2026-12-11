@@ -1,20 +1,20 @@
-# ADR-0004: 個人研究として始め、ライセンスは保留する
+# ADR-0004: Start as a Personal Research Project and Defer Licensing
 
-- 状態: 採用
-- 日付: 2026-11-04
+- Status: Accepted
+- Date: 2026-11-04
 
-## 背景
+## Context
 
-草案は Octane 比較を掲げるが、誰が使うかとライセンスが未定だった。
+The early architecture draft proposed benchmarking against Octane, but both the target audience and license were undecided.
 
-## 決定
+## Decision
 
-- 個人の研究・開発プロジェクトとして始める。製品としての外部配布（オープンコア寄り）も視野に入れる。会社業務とは無関係
-- Verion 自体のライセンスは M4 前後まで保留する。NVIDIA SDK 等の再配布条件が分かってから決める
-- それまで、依存は商用再配布が可能なものに限り、`cargo-deny` で検査する
-- ソースへのライセンスヘッダは付けない
+- Start as a personal research and development project, keeping external distribution as a product (leaning toward open-core) in view. Unrelated to employer work.
+- Defer choosing a license for Verion itself until around M4, once redistribution terms for dependencies such as the NVIDIA SDK are clear.
+- Until then, restrict dependencies to licenses permitting commercial redistribution and verify them with `cargo-deny`.
+- Do not add license headers to source files.
 
-## 結果
+## Consequences
 
-- オープンコアの境界（どこまで公開するか）は未決。未決事項として `overview.md` に記録する
-- 判断の期限は「最初の外部配布の前」とする（2026-11-06。ADR-0018）。NVIDIA SDK は使っていないので、M4 前後を待つ理由はなくなった
+- The open-core boundary (which parts are open vs. proprietary) remains undecided and is tracked as an open question in `overview.md`.
+- The decision deadline is moved to "before the first external release" (2026-11-06, ADR-0018). Because no NVIDIA SDK is used, there is no longer a reason to wait until around M4.

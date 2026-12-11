@@ -1,38 +1,38 @@
-# ADR-0017: シーンの差分更新は変更の種類で決め、履歴は編集で捨てる
+# ADR-0017: Drive Incremental Scene Updates by Change Type and Discard History on Edits
 
-- 状態: 採用
-- 日付: 2026-11-06
+- Status: Accepted
+- Date: 2026-11-06
 
-## 背景
+## Context
 
-M5 の IPR（REQ-VIEW-003）と差分更新エンジン（REQ-ACC-003）。M2 までの Viewer は、材質やライトを 1 つ編集するたびに Backend を作り直していた（BLAS・TLAS・全テーブル・シェーダーのコンパイル）。
+This covers M5 IPR (REQ-VIEW-003) and the incremental scene update engine (REQ-ACC-003). Through M2, the Viewer rebuilt the entire backend (BLAS, TLAS, all tables, and shader compilation) whenever a single material or light was edited.
 
-## 決定
+## Decision
 
-- **変更の記録は Scene が持つ**。`Scene::take_changes` が、前回の呼び出し以降の変更を `Changes`（形状の追加、変形したメッシュ、Transform か材質が変わった Instance、物理が変わった材質、ライト、カメラ）で返す。消費者は 1 つ。revision カウンタは、比べるだけの利用者のために残す
-- 材質は `base`（物理）が変わったときだけ記録する。Stylization レイヤーは GPU のデータではない（後段のパス）ので、再蓄積も要らない
-- メッシュの変形は、三角形（インデックス）と頂点数が同じで頂点データだけが変わったものを指す。それ以外のメッシュの変更は形状の変更として全体を作り直す
-- **更新範囲の表は `verion-gpu::pack::UpdatePlan` に 1 か所だけ置く**（テスト付き）。Backend はこの計画に従う:
+- **`Scene` tracks changes**: `Scene::take_changes` returns `Changes` since the last call (added geometry, deformed meshes, instances with changed transforms or materials, materials with changed physical parameters, lights, and camera). There is a single consumer. Revision counters are retained for callers that only need comparisons.
+- Track material changes only when `base` (physical parameters) changes. Stylization layers do not live on the GPU (they run in a downstream pass) and do not require re-accumulation.
+- Mesh deformation means triangle indices and vertex counts are unchanged and only vertex data changed. Any other mesh edit is treated as a geometry change triggering a full rebuild.
+- **Single source of truth for update scope**: Keep the update mapping table in one place (`verion-gpu::pack::UpdatePlan`, covered by unit tests). Backends follow this plan:
 
-| 変更 | 再利用 | 更新 |
+| Change | Reused | Updated |
 |---|---|---|
-| Camera | すべて | ビュー |
-| Material | BLAS・TLAS・頂点表 | 材質表、Emitter、Instance 表（画像が変わったときだけテクスチャ表） |
-| Light | BLAS・TLAS・各表 | ライト表、空、環境マップ（画像と倍率が変わったときだけ） |
-| Instance の Transform | すべての BLAS | Instance 表、TLAS、Emitter |
-| Mesh Deformation | 他のすべての BLAS | 頂点表（その範囲だけ書き換え）、その BLAS、TLAS、Emitter |
-| 形状の追加 | パイプライン | それ以外すべて |
-| Resolution | Scene と AS | Accumulation（Scene の更新ではない） |
+| Camera | Everything | View |
+| Material | BLAS, TLAS, vertex table | Material table, emitters, instance table (texture table only if images changed) |
+| Light | BLAS, TLAS, geometry/material tables | Light table, sky, environment map (only if image or scale changed) |
+| Instance Transform | All BLAS | Instance table, TLAS, emitters |
+| Mesh Deformation | All other BLAS | Vertex table (in-place range overwrite), affected BLAS, TLAS, emitters |
+| Geometry Addition | Pipelines | Everything else |
+| Resolution | Scene and AS | Accumulation (not a scene update) |
 
-- 変形した BLAS は refit せず作り直す。品質の低下と分岐を避けるため
-- **履歴は編集で捨てる**。更新のあとは新しい蓄積を始める。ReSTIR の Reservoir は蓄積と同じ寿命なので、同時に空になる。間接光は遠くまで伝わるので、局所のキャッシュだけを無効にしても正確にならない。永続するキャッシュ（NRC）は M7 で、Version・Confidence・検証サンプルと合わせて扱う
-- **検証**は「更新後の画像が、編集後のシーンから作り直した Renderer の画像とビット一致する」こと（`tests/update.rs`）。壁の色を変えたとき、編集していない面の画像（遠距離の間接光）が変わることも確かめる。BLAS と TLAS を作り直した数は `UpdateReport` で数える
+- Rebuild deformed BLAS rather than refitting, avoiding BVH quality degradation and extra branching.
+- **Discard history on edits**: Start a fresh accumulation after an update. ReSTIR reservoirs share the accumulation lifetime and reset simultaneously. Because indirect illumination propagates across the scene, invalidating only local caches is inaccurate. Persistent caches (NRC) will be handled in M7 with versions, confidence, and validation samples.
+- **Verification**: Assert that an incrementally updated render is bit-identical to a renderer freshly built from the edited scene (`tests/update.rs`). Also verify that changing a wall's color updates indirect lighting on untouched surfaces. Track BLAS and TLAS rebuild counts via `UpdateReport`.
 
-## 測定
+## Measurements
 
-Apple M4 Pro（`update_bench`）。500 万三角形の scale シーンで全体の再構築は 0.94 s。更新は材質・ライトでほぼ 0（最初の実装は 4K テクスチャのミップを毎回作り直して 0.48 s かかった）、Transform は 0.3 ms、1 メッシュの変形は 0.19 s（BLAS の再構築）。
+Apple M4 Pro (`update_bench`). On the 5M-triangle scale scene, a full rebuild takes 0.94 s. Incremental updates take ~0 s for material and light edits (the initial implementation rebuilt 4K texture mipmaps every time and took 0.48 s), 0.3 ms for instance transforms, and 0.19 s for deforming a single mesh (BLAS rebuild).
 
-## 結果
+## Consequences
 
-- Viewer は `rebuild` をやめて `update` を呼ぶ。Instances 欄で位置を動かせる
-- Vulkan の `update` は Windows 機で、同じ `UpdatePlan` に従って実装する
+- The Viewer calls `update` instead of `rebuild`, and the Instances panel supports interactive repositioning.
+- Vulkan's `update` path will be implemented on Windows following the same `UpdatePlan`.

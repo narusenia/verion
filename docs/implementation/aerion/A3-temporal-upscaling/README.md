@@ -1,33 +1,33 @@
-# Aerion A3: 分離 Temporal 安定化（SVGF）＋ 内部解像度アップスケーリング
+# Aerion A3: Split Temporal Stabilization (SVGF) + Internal-Resolution Upscaling
 
-目標: 照明成分（`directDiffuse` / `indirectDiffuse` / `specular` / `LightingAovs`）のみを **内部解像度で Motion Vector 再投影＋分散クランプ＋Edge-Avoiding À-Trous で安定化** し、**出力ネイティブ解像度へ Joint-Bilateral アップサンプルしてから Verion 共通 `stylize.slang`・`postprocess.slang` を実行**する分離パイプラインを実装・実測する。
+Goal: Implement and benchmark a split-resolution pipeline that stabilizes only lighting components (`directDiffuse`, `indirectDiffuse`, `specular`, `LightingAovs`) at **internal resolution via Motion-Vector reprojection + variance clamping + Edge-Avoiding À-Trous filtering**, then **Joint-Bilateral upsamples to native output resolution before running Verion's shared `stylize.slang` and `postprocess.slang`**.
 
-前提: Aerion A0〜A2 完了（`aerion-core`, `aerion-metal`, `shaders/aerion/{vbuffer,resolve_direct}.slang`）。外部クレート追加は行わず、Metal / Vulkan 共通の Slang シェーダーで完結させる（ADR-0002・ADR-0028）。
+Prerequisites: Aerion A0–A2 complete (`aerion-core`, `aerion-metal`, `shaders/aerion/{vbuffer,resolve_direct}.slang`). Implemented purely in cross-backend Slang shaders with zero new external crates (ADR-0002, ADR-0028).
 
-## パイプライン（A3）
+## Pipeline (A3)
 
 ```mermaid
 flowchart LR
-    V[Raster V-Buffer @ Native] --> G[G-Buffer Resolve @ Native]
-    V --> R[Direct RT Resolve @ Internal]
-    R --> T[SVGF Temporal Reprojection + Log-Radiance Clamp @ Internal]
-    T --> A[Edge-Avoiding A-Trous Filter @ Internal]
-    A --> U[Joint-Bilateral Lighting Upsample -> Native]
+    V["Raster V-Buffer @ Native"] --> G["G-Buffer Resolve @ Native"]
+    V --> R["Direct RT Resolve @ Internal"]
+    R --> T["SVGF Temporal Reprojection + Log-Radiance Clamp @ Internal"]
+    T --> A["Edge-Avoiding A-Trous Filter @ Internal"]
+    A --> U["Joint-Bilateral Lighting Upsample -> Native"]
     G --> U
-    U --> ST[Verion stylize.slang + postprocess.slang @ Native]
+    U --> ST["Verion stylize.slang + postprocess.slang @ Native"]
 ```
 
-## 表
+## Tasks
 
-| # | Phase | 項目 | 状態 |
+| # | Phase | Item | Status |
 |---|---|---|---|
-| 1 | A3 | Halton(2, 3) サブピクセルジッターと非ジッター Motion Vector の整合（`aerion-core` / `vbuffer.slang` / `resolve_direct.slang`） | 完了 |
-| 2 | A3 | SVGF 時空間安定化パス（`svgf_temporal.slang`：法線・深度・ID 遮蔽棄却＋log-radiance 3×3 クランプ＋輝度モーメント蓄積、`svgf_atrous.slang`：分散ガイド Edge-Avoiding À-Trous） | 完了 |
-| 3 | A3 | 分離解像度パイプライン（ネイティブ G-Buffer Resolve＋`upsample_lighting.slang` Joint-Bilateral アップサンプル→ネイティブ `stylize.slang` / `postprocess.slang`） | 完了 |
-| 4 | A3 | `verion-viewer` への Aerion Temporal / Render Scale UI 接続と、1080p 実測（Native vs 0.67× アップスケール、Temporal OFF vs ON、Toon 境界・輪郭線維持）および ADR-0028 記録 | 完了 |
+| 1 | A3 | Halton(2, 3) sub-pixel jitter reconciled with unjittered Motion Vectors (`aerion-core`, `vbuffer.slang`, `resolve_direct.slang`) | Done |
+| 2 | A3 | SVGF spatiotemporal stabilization passes (`svgf_temporal.slang`: normal/depth/ID disocclusion rejection + 3×3 log-radiance clamp + luminance moments; `svgf_atrous.slang`: variance-guided Edge-Avoiding À-Trous) | Done |
+| 3 | A3 | Split-resolution pipeline (native G-Buffer Resolve + `upsample_lighting.slang` Joint-Bilateral upsample -> native `stylize.slang` / `postprocess.slang`) | Done |
+| 4 | A3 | Wire Aerion Temporal / Render Scale UI into `verion-viewer`, benchmark at 1080p (Native vs. 0.67× upscale, Temporal OFF vs. ON, toon/outline preservation), and record ADR-0028 | Done |
 
-## 完了条件
+## Exit Criteria
 
-- [x] 動くカメラおよび静的エリアライト（Cornell Box）で SVGF Temporal + À-Trous によりフレーム間ノイズ・ちらつきが大幅に低減され（39.6× 低減）、ゴーストが出ない（移動 MAE 0.0128）
-- [x] `render_scale = 0.67`（720p 照明 → 1080p ネイティブ Stylize/Outline）で 1080p 60 FPS 以上（15.86 ms / 63 FPS）を達成し、Toon 境界・輪郭線がネイティブ解像度で鮮明に維持される（MAE 0.0009・ID 100% 一致）
-- [x] A/B 計測結果と MetalFX 比較の設計判断を ADR-0028 に記録し、`mise run check` が通る
+- [x] SVGF Temporal + À-Trous dramatically reduces inter-frame noise and flicker on moving cameras and area lights (Cornell Box: 39.6× reduction) without ghosting (motion MAE 0.0128).
+- [x] `render_scale = 0.67` (720p lighting -> 1080p native Stylize/Outline) sustains >= 60 FPS @ 1080p (15.86 ms / 63 FPS) while keeping toon edges and outlines crisp at native resolution (MAE 0.0009, 100% ID parity).
+- [x] A/B benchmarks and MetalFX comparison rationale recorded in ADR-0028; `mise run check` passes.

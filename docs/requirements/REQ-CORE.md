@@ -1,158 +1,158 @@
-# CORE 要件定義（Scene IR・Integrator・色）
+# CORE Requirements (Scene IR, Integrator, Color)
 
-対象クレート: `verion-scene` / `verion-geometry` / `verion-material` / `verion-integrator` / `verion-render-core`
+Target crates: `verion-scene` / `verion-geometry` / `verion-material` / `verion-integrator` / `verion-render-core`
 
-## REQ-CORE-001: Scene IR と変更 revision
+## REQ-CORE-001: Scene IR and Change Revisions
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-CORE-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-Geometry・Instance・Material・Light・Camera を持つ、入力形式に依存しない内部表現。geometry / material / lighting / camera の revision カウンタを最初から持つ（camera は BLAS・材質・ライトに影響しない変更の判別用）。マテリアルの Stylization レイヤーが変わったときは、material revision に加えて stylization revision も増やす（REQ-STY-008。出力メタデータとキャッシュが物理結果と区別するため）。後の差分更新（REQ-ACC-003）と IPR の土台になる。
+An input-format-independent internal representation containing Geometry, Instance, Material, Light, and Camera. Maintain `geometry`, `material`, `lighting`, and `camera` revision counters from the start (`camera` distinguishes edits that do not affect BLASes, materials, or lights). When a material's Stylization Layers change, increment the `stylization` revision in addition to the `material` revision (REQ-STY-008, so output metadata and caches distinguish stylized results from physical ones). Forms the foundation for incremental updates (REQ-ACC-003) and IPR.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] glTF 型を IR の公開 API に出さない
-- [x] 各要素の変更で対応する revision が増える
-- [x] Material IR は `Base BSDF` / `Stylization Layers` / `Output Channels` を分けて持つ
+- [x] Do not expose glTF types in the public IR API
+- [x] Modifying each element increments its corresponding revision counter
+- [x] Material IR keeps `Base BSDF`, `Stylization Layers`, and `Output Channels` separate
 
-### 依存要件
+### Dependencies
 
-なし
+None
 
-## REQ-CORE-002: パストレーシング Integrator
+## REQ-CORE-002: Path Tracing Integrator
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-CORE-002 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-NEE と MIS を使うパストレーサー。Russian Roulette、薄レンズ DoF、累積（プログレッシブ）を持つ。初期は FP32。
+Path tracer using NEE and MIS, with Russian Roulette, thin-lens DoF, and progressive accumulation. Initially FP32.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] Cornell Box で参照画像と一致する（REQ-QA-001。平均輝度の偏差 0.19%）
-- [x] 累積サンプル数に対して分散が単調に減る（`variance_decreases_with_samples`）
-- [x] Megakernel 形式で動く（Wavefront は REQ-GPU-005）
+- [x] Matches the reference image on Cornell Box (REQ-QA-001; mean luminance deviation 0.19%)
+- [x] Variance decreases monotonically with accumulated sample count (`variance_decreases_with_samples`)
+- [x] Runs as a Megakernel (Wavefront is covered by REQ-GPU-005)
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-001
 - REQ-CORE-003
 - REQ-GPU-001
 
-## REQ-CORE-003: 基本 BSDF
+## REQ-CORE-003: Core BSDFs
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-CORE-003 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-Diffuse、GGX Conductor、Dielectric（透過）。glTF の metallic-roughness と transmission を表現できる。写実側の品質のため、多重散乱の補償、clearcoat・sheen、Dispersion（RGB 近似）を追加する。これらは Reference モードにも含める。スペクトルレンダリングは対象外（Research）。
+Diffuse, GGX Conductor, and Dielectric (transmission), capable of representing glTF metallic-roughness and transmission. For photorealistic fidelity, add multiple-scattering compensation, clearcoat, sheen, and Dispersion (RGB approximation); all of these are included in Reference mode. Spectral rendering is out of scope (Research).
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 白炉テストでエネルギー保存が許容誤差内（REQ-QA-002。多重散乱補正なしの損失を除く）
-- [x] 金属・ガラスの基礎シーンが参照画像と一致する（Cornell Box の金属・ガラスを Mitsuba 3 で照合）
-- [x] GGX 金属に多重散乱の補償を入れ、粗い金属の白炉テストが 1 に戻る（方式は鏡面ローブへの係数 `1 + F0 (1/E − 1)`。E は単一散乱 GGX の方向アルベドの表。既定で有効、`--no-multiscatter` で単一散乱に戻せる。Mitsuba 3 の照合は無効で行う。不透明な誘電体の鏡面は未対応で、粗さ 1 でも損失は 2.8%）
-- [x] 粗い透過（すりガラス）に多重散乱の補償を入れ、ガラス球の白炉テストが 1 に戻る（反射＋透過の合計アルベド E(cosθ, 粗さ, IOR, 外→内 / 内→外) の表（`scripts/gen_dielectric_albedo.py`）で、サンプリング重みと反射の評価を 1/E 倍する。反射と透過の比は保つ。粗さ 1 で 0.36 → 1.00、粗さ 0.3〜1.0 で 0.986 以上。既定で有効、`--no-multiscatter` で戻せる。E の下限は 0.1）
-- [x] clearcoat と sheen を glTF 拡張から読み、追加ローブとして評価できる（`gltf` クレート 1.4 は未対応のため自前でパースする。clearcoat・sheen は済: `KHR_materials_clearcoat` は IOR 1.5 の GGX 層、`KHR_materials_sheen` は Charlie 分布の層（基底を方向アルベドで減衰。表は `scripts/gen_sheen_albedo.py`）。層の順は基底 → sheen → coat。clearcoat は Mitsuba 3 の `roughplastic`（拡散 0）と照合済みで、平均差 0.06%・ブロック差 0.22%（`crosscheck` の `coat`。sheen は対応 BSDF がなく解析テストと参照画像で代替）。層間の屈折・吸収は省略。テクスチャは未対応）
-- [x] Dispersion を IOR のチャンネル別の値で近似できる（`KHR_materials_dispersion`。IOR は R `ior−h`・G `ior`・B `ior+h`、`h = (ior−1)·0.025·dispersion`（仕様の実装メモの式）。パスが最初の分散ヒットで 1 チャンネルを選んで追従する。`KHR_materials_volume` は未対応）
-- [x] Subsurface Scattering（`subsurface`, `subsurface_radius`）および半透明媒質の Beer-Lambert 吸収（`volume_absorption`, `volume_density`）を `BaseBsdf` と GPU パック（`MATERIAL_WORDS = 32`）で表現でき、Verion PT・Aerion 双方で評価できる（雪・水面等の Blender 材質変換に対応）
+- [x] Energy conservation passes the white-furnace test within tolerance (REQ-QA-002, excluding loss without multiple-scattering compensation)
+- [x] Basic metal and glass scenes match reference images (Cornell Box metal and glass cross-checked against Mitsuba 3)
+- [x] Multiple-scattering compensation for GGX metals brings rough-metal white-furnace results back to 1 (implemented via specular lobe scaling `1 + F0 (1/E − 1)` where `E` is the single-scattering GGX directional albedo lookup table; enabled by default, revertible to single-scattering via `--no-multiscatter`; Mitsuba 3 cross-checks run with it disabled; opaque dielectric specular is not yet compensated, with at most 2.8% loss at roughness 1)
+- [x] Multiple-scattering compensation for rough transmission (frosted glass) brings glass-sphere white-furnace results back to 1 (uses a lookup table of total reflected + transmitted albedo `E(cosθ, roughness, IOR, exterior→interior / interior→exterior)` generated by `scripts/gen_dielectric_albedo.py` to scale sampling weights and reflection evaluation by `1/E` while preserving the reflection-to-transmission ratio; improves roughness 1 from 0.36 to 1.00 and achieves >= 0.986 across roughness 0.3–1.0; enabled by default, revertible via `--no-multiscatter`; `E` clamped below at 0.1)
+- [x] Parse clearcoat and sheen from glTF extensions and evaluate them as additional lobes (parsed manually because the `gltf` crate 1.4 lacks support; `KHR_materials_clearcoat` implements an IOR 1.5 GGX layer and `KHR_materials_sheen` implements a Charlie-distribution layer attenuating the base by directional albedo from `scripts/gen_sheen_albedo.py`; layering order is base → sheen → coat; clearcoat cross-checked against Mitsuba 3 `roughplastic` with zero diffuse, showing 0.06% mean difference and 0.22% block difference in `crosscheck` `coat`; sheen lacks a matching Mitsuba BSDF and is validated via analytic tests and reference renders; interlayer refraction/absorption and textures are not yet implemented)
+- [x] Approximate Dispersion via per-channel IOR values (`KHR_materials_dispersion`: R uses `ior−h`, G uses `ior`, B uses `ior+h` with `h = (ior−1)·0.025·dispersion` per the specification's implementation note; a path selects and follows a single channel on its first dispersive hit; `KHR_materials_volume` is not yet supported)
+- [x] Represent Subsurface Scattering (`subsurface`, `subsurface_radius`) and Beer-Lambert absorption for translucent media (`volume_absorption`, `volume_density`) in `BaseBsdf` and GPU packing (`MATERIAL_WORDS = 32`), evaluable in both Verion PT and Aerion (supports Blender material conversion for snow, water surfaces, etc.)
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-001
 
-## REQ-CORE-004: テクスチャ・HDRI・ライト
+## REQ-CORE-004: Textures, HDRI, and Lights
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-CORE-004 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-BaseColor / Normal / MetallicRoughness / Emissive テクスチャとミップ。HDRI、Emissive Mesh、Point / Spot / Sun / Sky / Area ライト。IES とライトリンクは REQ-DCC-001 の段階で追加する。
+BaseColor, Normal, MetallicRoughness, and Emissive textures with mipmaps. HDRI, Emissive Mesh, and Point / Spot / Sun / Sky / Area lights. IES profiles and light linking are added alongside REQ-DCC-001.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 各ライト種別に NEE と MIS が効く（delta ライトは NEE のみ。MIS は面光源・HDRI。IES とライトリンクは対象外）
-- [x] HDRI は重点サンプリングする（輝度 × sin θ の周辺・条件 CDF）
+- [x] NEE and MIS apply to each light type (NEE only for delta lights; MIS for area lights and HDRI; IES and light linking deferred)
+- [x] HDRI uses importance sampling (marginal and conditional CDFs weighted by luminance × sin θ)
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-002
 
-## REQ-CORE-005: カラーマネジメント
+## REQ-CORE-005: Color Management
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-CORE-005 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-作業色空間を持ち、OCIO / ACES に対応する。入力テクスチャの色空間と、出力 EXR・表示の変換を明示する。後付けにすると出力全体の手戻りになるため M1 で入れる。
+Maintain a working color space with OCIO / ACES support. Explicitly specify input texture color spaces as well as output EXR and display transforms. Introduce in M1 to avoid retrofitting the entire output pipeline later.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 作業色空間を設定で選べる（`render-cli --working-space rec709|acescg`、Scene では `set_working_space`）
-- [x] 表示と EXR 出力でそれぞれ色空間変換が指定できる（`OutputTransform`、`render-cli --output-space`。OCIO は未実装で、Rec.709 と ACEScg を自前の行列で持つ）
+- [x] Working color space is configurable (`render-cli --working-space rec709|acescg`, `Scene::set_working_space`)
+- [x] Color space transforms can be specified independently for display and EXR output (`OutputTransform`, `render-cli --output-space`; OCIO is not yet integrated—Rec.709 and ACEScg currently use built-in matrices)
 
-### 依存要件
+### Dependencies
 
 - REQ-IO-001
 
-## REQ-CORE-006: Reference モード
+## REQ-CORE-006: Reference Mode
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-CORE-006 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-NPR と AI 近似を無効にし、物理パストレーシングだけで描く。誤差評価の基準経路。
+Disable NPR and AI approximations and render solely via physical path tracing. Serves as the ground-truth baseline for error evaluation.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 有効時に Stylization Pass・NRC・ReSTIR を通らない（現状は該当機能が未実装で構造的に満たすのみ。検証テストは REQ-STY-001 で変種が入る時点で追加）
-- [x] 非物理処理の有無を出力メタデータに記録する（EXR の `physical`、mode 由来）
+- [ ] When enabled, bypasses Stylization Pass, NRC, and ReSTIR (currently satisfied structurally while those variants are absent; add verification tests when variants land under REQ-STY-001)
+- [x] Record whether non-physical processing was applied in output metadata (EXR `physical` attribute derived from mode)
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-002
 
-## REQ-CORE-007: レンダリングモード
+## REQ-CORE-007: Rendering Modes
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-CORE-007 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-Interactive / Production / Reference の 3 モード。構成は草案 §9 に従う。v0.1 では Reference と、Stylization を含む標準構成だけを持つ。
+Three modes: Interactive, Production, and Reference. v0.1 provides only Reference and the standard configuration with Stylization enabled.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] モード切替で各機能の有効・無効が定義どおりに変わる
+- [ ] Switching modes enables and disables each feature according to its mode definition
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-006

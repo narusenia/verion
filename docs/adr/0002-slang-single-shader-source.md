@@ -1,45 +1,45 @@
-# ADR-0002: Shader は Slang 一本化とし、M1 でスパイク検証する
+# ADR-0002: Standardize Shaders on Slang and Validate with an M1 Spike
 
-- 状態: 採用
-- 日付: 2026-11-04
+- Status: Accepted
+- Date: 2026-11-04
 
-## 背景
+## Context
 
-Metal 先行・Vulkan 後追いなので、BSDF・Integrator・Stylization を 2 回書くと Backend 間の見た目が崩れる（草案リスク 4）。
+Because Metal comes first and Vulkan follows later, writing BSDFs, integrators, and stylization twice would cause visual divergence between backends (risk 4 in the early draft).
 
-## 決定
+## Decision
 
-- Shader は Slang で書き、MSL と SPIR-V にコンパイルする
-- M1 の最初に「Slang → MSL で Metal RT が動く」スパイクを行う。不可なら MSL ネイティブへ切り替え、結論を ADR に記録する
-- Rust の Metal バインディングは `objc2-metal` を想定する
+- Write shaders in Slang and compile them to both MSL and SPIR-V.
+- At the start of M1, run a spike verifying that "Slang -> MSL runs on Metal RT." If this fails, switch to native MSL and record the conclusion in an ADR.
+- Target `objc2-metal` for Rust Metal bindings.
 
-## スパイク結果（2026-11-04、暫定採用）
+## Spike Results (2026-11-04, Provisionally Accepted)
 
-- 検証環境: slangc 2026.21（Apache-2.0 with LLVM Exceptions）、Metal Toolchain 27B47
-- 三角形 1 枚の交差判定が Metal RT で期待どおり動作した（`verion-spike-rt`）
-  - Slang の `RayQuery` / `TraceRayInline` が MSL の `metal::raytracing::intersection_query` に変換された
-  - `RaytracingAccelerationStructure` が `acceleration_structure<instancing>` に変換された
-  - `.air` / `.metallib` までオフラインで生成できた
-- 気づき: エントリ名が `main_0` に改名される。リソースは `[[buffer(n)]]` に宣言順で割り当たる
-- 結論: 暫定採用。MSL ネイティブへの撤退は現時点で不要
+- Test environment: `slangc` 2026.21 (Apache-2.0 with LLVM Exceptions), Metal Toolchain 27B47.
+- Single-triangle ray intersection worked as expected on Metal RT (`verion-spike-rt`):
+  - Slang `RayQuery` / `TraceRayInline` translated to MSL `metal::raytracing::intersection_query`.
+  - `RaytracingAccelerationStructure` translated to `acceleration_structure<instancing>`.
+  - Offline compilation succeeded through `.air` / `.metallib`.
+- Observations: The entry point name is renamed to `main_0`. Resources are assigned to `[[buffer(n)]]` in declaration order.
+- Conclusion: Provisionally accepted. Falling back to native MSL is unnecessary at this time.
 
-### 暫定とする理由（未検証）
+### Reasons for Provisional Status (Unverified)
 
-- 複数マテリアルや intersection function table を要するシェーダー構造
-- 複数バッファ・構造体を含む Slang パラメータのバインド
-- デバッグ性、SPIR-V 側、M4 Pro と M5 の両機での動作
+- Shader structures requiring multiple materials or intersection function tables.
+- Binding Slang parameters containing multiple buffers and structs.
+- Debuggability, the SPIR-V target, and execution on both M4 Pro and M5 hardware.
 
-上記を M1 の項目 3 以降で確認し、問題があればこの ADR を更新する。
+These items will be verified from M1 item 3 onward, and this ADR will be updated if issues arise.
 
-### 追記（2026-11-04）
+### Addendum (2026-11-04)
 
-- 検証済み: 複数バッファ・構造体のバインド、複数マテリアル（`shaders/pathtrace.slang` が 10 以上のバッファを使うパストレーサーを Mitsuba 3 照合まで通した）
-- 未検証のまま: intersection function table（未使用）、SPIR-V 側、M4 Pro での動作、デバッグ性
+- Verified: Binding multiple buffers and structs, and multiple materials (`shaders/pathtrace.slang` passed Mitsuba 3 validation for a path tracer using 10+ buffers).
+- Still unverified: Intersection function tables (unused), the SPIR-V target, execution on M4 Pro, and debuggability.
 
-### 追記（2026-11-06）
+### Addendum (2026-11-06)
 
-- SPIR-V 側: 全 7 シェーダーが SPIR-V 1.5（ray query）にコンパイルでき、slangc の検証を通った。バインド番号は Metal と同じ。実行の確認は M4 の Windows 機で行う
+- SPIR-V target: All 7 shaders compiled to SPIR-V 1.5 (ray query) and passed `slangc` validation. Binding indices match Metal. Runtime verification will be performed on the Windows machine in M4.
 
-## 結果
+## Consequences
 
-- Slang の制約に縛られる
+- Shader development is bound by Slang's constraints.

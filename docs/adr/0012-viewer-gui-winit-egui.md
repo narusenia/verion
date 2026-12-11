@@ -1,28 +1,28 @@
-# ADR-0012: 最小 Viewer の GUI は winit + egui にする
+# ADR-0012: Use winit + egui for the Minimal Viewer GUI
 
-- 状態: 採用
-- 日付: 2026-11-05
+- Status: Accepted
+- Date: 2026-11-05
 
-## 背景
+## Context
 
-REQ-VIEW-002 の最小 Viewer は、累積画像の表示、AOV の切り替え、Stylization パラメータのスライダを持つ。GUI 技術は M2 着手時に決めるとしていた。条件は次のとおり。
+The minimal Viewer in REQ-VIEW-002 displays the accumulated image, switches AOVs, and provides sliders for stylization parameters. GUI technology selection was deferred to the start of M2. The constraints are:
 
-- ホスト言語は Rust（ADR-0006）。Backend は Metal 先行で Vulkan が後続（ADR-0001）
-- 依存は商用再配布できるライセンスに限る（AGENTS.md）
-- v0.1 の Viewer は最小で、作り込まない
+- Host language is Rust (ADR-0006); backends are Metal first, Vulkan second (ADR-0001).
+- Dependencies must use licenses permitting commercial redistribution (`AGENTS.md`).
+- The v0.1 Viewer is minimal and should not be over-engineered.
 
-## 決定
+## Decision
 
-- ウィンドウとイベントは winit、UI（スライダ・AOV 切り替え）は egui を使う
-- 累積画像は、Renderer の出力（CPU 側の平均）を egui のテクスチャとして表示する。eframe（egui-wgpu、Metal 上で動作）を使う。当初案の「`CAMetalLayer` への直接表示」は、egui の Metal painter の自作が要るため採らなかった（2026-11-05 項目 10 で変更）
-- 候補にした GPUI、AppKit / SwiftUI 直接、Slint / iced は採らない
-  - GPUI: 安定版がなく git 依存になりやすく、API の変動が大きい
-  - AppKit / SwiftUI: Rust 単一言語（ADR-0006）から外れ、Vulkan 側に使い回せない
-  - Slint / iced: Metal レイヤーを埋め込む経路が弱い。Slint はライセンス条件が再配布要件と合うか未確認
+- Use `winit` for windowing and events, and `egui` for UI controls (sliders and AOV switching).
+- Display the accumulated image by uploading the renderer's output (CPU-side average) as an `egui` texture using `eframe` (`egui-wgpu`, running on Metal). The original plan of direct presentation to `CAMetalLayer` was dropped because it would require building a custom Metal painter for `egui` (changed on 2026-11-05 in item 10).
+- Rejected alternatives: GPUI, direct AppKit / SwiftUI, and Slint / iced:
+  - GPUI: No stable release, tends to require git dependencies, and has a rapidly changing API.
+  - AppKit / SwiftUI: Departs from a single Rust host language (ADR-0006) and cannot be reused for the Vulkan backend.
+  - Slint / iced: Weak support for embedding a Metal layer; Slint's licensing terms were unverified against our redistribution requirements.
 
-## 結果
+## Consequences
 
-- wgpu 系の依存が増え、ビルドは重くなる。GPU 上の累積バッファは毎フレーム CPU に読み戻すため、解像度を上げると重い。性能が要るときは直接表示に戻す
-- 依存の追加は項目 10 で行い、本 ADR では追加しない
-- `mise run deny` で確認済み。egui の同梱フォント（OFL-1.1・Ubuntu-font-1.0）だけ単独の例外にした（`deny.toml`）。出荷時はライセンス表記の同梱が要る
-- Viewer を閉じても `render-cli` の経路は変わらない。GUI は `verion-render-cli` とは別クレートにする
+- Adds `wgpu`-related dependencies and increases build times. Because the GPU accumulation buffer is read back to the CPU every frame, higher resolutions incur overhead; we will revisit direct presentation when performance demands it.
+- Dependencies will be added in item 10 rather than in this ADR.
+- Verified with `mise run deny`. Only `egui`'s bundled fonts (`OFL-1.1` and `Ubuntu-font-1.0`) were granted an individual exception in `deny.toml`; license notices must be bundled when shipping.
+- Closing or omitting the Viewer does not affect the `render-cli` path. The GUI lives in a separate crate from `verion-render-cli`.

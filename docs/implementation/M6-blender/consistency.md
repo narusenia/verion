@@ -1,49 +1,49 @@
-# DCC 間の一貫性と Cycles との比較（項目 14）
+# Cross-DCC Consistency and Cycles Comparison (Item 14)
 
-測定日 2026-11-06。Blender 5.2.3 LTS（4.5.15 LTS も同じ傾向）、Metal。`scripts/blender_test.sh` で再現できる。
+Measured 2026-11-06 on Blender 5.2.3 LTS (same trend on 4.5.15 LTS), Metal. Reproducible via `scripts/blender_test.sh`.
 
-## Blender 経由と glTF 経由（合否の基準）
+## Blender Path vs. glTF Path (Pass/Fail Gate)
 
-`plugins/blender/tests/test_consistency.py`。同じシーン（床・拡散球・金属球・Sun・Point）を、アドオンで描いた画像と、Blender の glTF エクスポータが書いた幾何・材質・カメラに KHR_lights_punctual（アドオンと同じ換算）を足して `render-cli` で描いた画像とで比べる。
+`plugins/blender/tests/test_consistency.py` renders an identical scene (floor, diffuse sphere, metal sphere, Sun, Point) directly through the Blender add-on and compares it against `render-cli` loading the geometry/materials/camera written by Blender's glTF exporter plus `KHR_lights_punctual` using the same light conversion.
 
-| 指標 | 結果 | 閾値 |
+| Metric | Result | Threshold |
 |---|---|---|
-| 平均の比 | 1.0000 | 0.97〜1.03 |
-| 4×4 ブロックの相関 | 1.00000 | 0.995 超 |
-| ブロックの最大差（最大値に対する割合） | 0.0001 | — |
+| Mean ratio | 1.0000 | 0.97–1.03 |
+| 4×4 block correlation | 1.00000 | > 0.995 |
+| Max block diff (fraction of max) | 0.0001 | — |
 
-同じ乱数列で描くため、変換が同じなら画素まで一致する。ずれたら、アドオンの変換かインポータのどちらかが変わっている。
+Because both paths use the same RNG stream, identical conversion produces pixel-exact images; any drift indicates a regression in either the add-on converter or the glTF importer.
 
-## Metal と Vulkan の画像一致（項目 16、REQ-GPU-007）
+## Metal vs. Vulkan Image Equivalence (Item 16, REQ-GPU-007)
 
-`test_consistency.py` のシーン（128×96、96 spp）を Mac（Metal、Blender 5.2.3 LTS）と Windows（RTX 3080、Vulkan。Blender 5.2.3 LTS と 4.5 LTS で 5 回実行）で描き、`verion.read_image` で読んで比べた。Blender 経由（`blender.exr`）と glTF 経由（`cli.exr`）の両方。
+The `test_consistency.py` scene (128×96, 96 spp) was rendered on macOS (Metal, Blender 5.2.3 LTS) and Windows (RTX 3080, Vulkan; 5 runs across Blender 5.2.3 LTS and 4.5 LTS) and compared via `verion.read_image` for both Blender (`blender.exr`) and glTF (`cli.exr`) paths.
 
-| 画像 | Vulkan / Metal の平均の比 | ブロック相関 | 最大の画素差 | 画素差の平均 |
+| Image | Vulkan / Metal Mean Ratio | Block Correlation | Max Pixel Diff | Mean Pixel Diff |
 |---|---|---|---|---|
-| Blender 経由 | 1.0000 | 1.00000 | 0.0007 | 約 1e-7 |
-| glTF 経由 | 1.0000 | 1.00000 | 0.0010 | 約 1e-7 |
+| Blender path | 1.0000 | 1.00000 | 0.0007 | ~1e-7 |
+| glTF path | 1.0000 | 1.00000 | 0.0010 | ~1e-7 |
 
-5 回の Windows 実行のすべてで同じ。目安（平均の比 0.99〜1.01、ブロック相関 0.999 以上）を大きく上回る。画素までは一致しない（約 4 分の 1 の画素がビット単位で同一）。浮動小数の丸めの差の範囲。
+Identical across all 5 Windows runs, comfortably exceeding targets (mean ratio 0.99–1.01, block correlation >= 0.999). Roughly one quarter of pixels are bit-identical, with the rest within floating-point rounding tolerances.
 
-## Cycles との比較（参考値）
+## Cycles Comparison (Reference Only)
 
-どれも「Verion ÷ Cycles」。Cycles に合わせることは目標ではなく、変換の誤りを見つけるための値（許容は各テストの閾値）。
+All ratios are `Verion / Cycles`. Matching Cycles exactly is not a goal; these numbers detect conversion mistakes (gated by per-test tolerances).
 
-| 項目 | 平均の比 | ブロック相関 | メモ |
+| Case | Mean Ratio | Block Correlation | Notes |
 |---|---|---|---|
-| ライト（Point・Spot・Sun・Area 3 形状） | 0.972〜0.974 | — | 床の拡散で測定。換算は `light-units.md` |
-| IES（下向きの絞り） | 0.965 | 0.9996 | 1 cd を 0.0707 倍（光の強さに対して）として合わせた |
-| ライトリンク（点光源） | 左 0.131 / 右 0.006（Cycles と同じ） | — | 受光側のコレクションにない球は暗い |
-| ライトリンク（面光源） | Verion 0.466 / 0.018、Cycles 0.455 / 0.021 | — | 〃 |
-| 拡散・粗い誘電体 | 0.858 | 0.9886 | |
-| 光沢のある誘電体 | 0.888 | 0.9892 | |
-| 粗い金属 | 0.899 | 0.9971 | |
-| 鏡 | 0.901 | 0.9677 | |
-| 発光 | 0.911 | 0.9828 | |
-| ガラス | 0.902 | 0.8391 | 中実の球の屈折の仕方が違い、水平線の見え方が変わる |
-| UV 付きテクスチャの立方体 | 0.839 | 0.9893 | |
-| 手続き型（Checker と Math）をベイク | 0.861 | 0.9841 | |
-| UDIM（2 タイル） | 色の比 0.96 前後 | — | |
-| 画像アルファの切り抜きの立方体 | 0.834 | 0.9913 | 同じ立方体でアルファなしの 0.839 と同じ。切り抜き特有のずれはない |
+| Lights (Point, Spot, Sun, 3 Area shapes) | 0.972–0.974 | — | Measured on diffuse white floor; conversions in `light-units.md` |
+| IES (downward narrow beam) | 0.965 | 0.9996 | Calibrated at 1 cd = 0.0707× light intensity |
+| Light linking (Point) | Left 0.131 / Right 0.006 (matches Cycles) | — | Unlinked sphere stays dark |
+| Light linking (Area) | Verion 0.466 / 0.018, Cycles 0.455 / 0.021 | — | Same |
+| Diffuse / rough dielectric | 0.858 | 0.9886 | |
+| Glossy dielectric | 0.888 | 0.9892 | |
+| Rough metal | 0.899 | 0.9971 | |
+| Mirror | 0.901 | 0.9677 | |
+| Emission | 0.911 | 0.9828 | |
+| Glass | 0.902 | 0.8391 | Solid sphere refraction differs, altering horizon appearance |
+| UV-textured cube | 0.839 | 0.9893 | |
+| Baked procedural (Checker & Math) | 0.861 | 0.9841 | |
+| UDIM (2 tiles) | Color ratio ~0.96 | — | |
+| Image-alpha cutout cube | 0.834 | 0.9913 | Matches opaque cube (0.839); no cutout-specific drift |
 
-材質の平均が Cycles より 10〜15% 暗い。以前の測定では、同じ入力の BSDF そのものの差が垂直入射で約 2.7%、かすめ角で約 9%（Cycles の Principled は誘電体の拡散と鏡面を Fresnel で重ね、多重散乱を足す）あり、画像の平均はそれより大きく出ている。内訳（BSDF 差と、床からの反射光の差など）は分けて測っていない。変換の誤りなら Blender 経由と glTF 経由の比較（上）でも出るはずで、そちらは一致している。Octane との比較は M6 の後（REQ-ACC-002）。
+Material averages sit 10–15% darker than Cycles. Earlier measurements showed pure BSDF differences of ~2.7% at normal incidence and ~9% at grazing angles (Cycles Principled layers dielectric diffuse and specular via Fresnel with multi-scattering), compounded in full scenes by floor bounce differences (exact breakdown not isolated). Conversion bugs would surface in the Blender vs. glTF gate above, which matches exactly. Octane comparisons follow M6 (REQ-ACC-002).

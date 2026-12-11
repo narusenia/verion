@@ -1,106 +1,106 @@
-# IO 要件定義（入力・出力）
+# IO Requirements (Input / Output)
 
-対象クレート: `verion-render-io`
+Target crate: `verion-render-io`
 
-## REQ-IO-001: glTF 2.0 入力
+## REQ-IO-001: glTF 2.0 Input
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-IO-001 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-v0.1 のシーン入力は glTF 2.0 と HDRI（ADR-0003）。glTF を読んで Scene IR を作る。Scene IR は glTF に縛られない。
+Scene input for v0.1 is glTF 2.0 and HDRI (ADR-0003). Parse glTF into Scene IR without coupling Scene IR to glTF.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] メッシュ・インスタンス・PBR 材質・テクスチャ・カメラ・ライト（`KHR_lights_punctual`）を読める
-- [x] 未対応の拡張は警告して無視する
+- [x] Load meshes, instances, PBR materials, textures, cameras, and lights (`KHR_lights_punctual`)
+- [x] Warn on and ignore unsupported extensions
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-001
 
-## REQ-IO-002: Stylization 用 glTF 拡張
+## REQ-IO-002: glTF Extension for Stylization
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-IO-002 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-材質の `extensions` に HybridSurface の設定を載せる JSON 拡張。スキーマは `docs/specifications/gltf-stylization-extension.md`。
+JSON extension carrying HybridSurface settings inside material `extensions`. Schema is specified in `docs/specifications/gltf-stylization-extension.md`.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] JSON Schema を公開する（`docs/specifications/schemas/`）
-- [ ] 拡張がないシーンは通常の PBR として描画する
+- [x] Publish the JSON Schema (`docs/specifications/schemas/`)
+- [ ] Scenes without the extension render as standard PBR
 
-### 依存要件
+### Dependencies
 
 - REQ-IO-001
 - REQ-STY-001
 
-## REQ-IO-003: EXR 多チャンネル出力
+## REQ-IO-003: Multi-Channel EXR Output
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-IO-003 |
-| 優先度 | Must |
-| ステータス | Draft |
+| Priority | Must |
+| Status | Draft |
 
-### 説明
+### Description
 
-Beauty と AOV を 1 つの多チャンネル EXR に出力する。物理 / 非物理の別とレンダ設定をメタデータに入れる。
+Write Beauty and AOVs into a single multi-channel EXR file. Embed physical/non-physical status and render settings in metadata.
 
-### 受入条件
+### Acceptance Criteria
 
-- [x] 外部の EXR ビューアで AOV を確認できる
+- [x] AOVs can be inspected in an external EXR viewer
 
-### 依存要件
+### Dependencies
 
 - REQ-CORE-005
 
-## REQ-IO-004: UDIM・タイル化・オンデマンド読込
+## REQ-IO-004: UDIM, Tiling, and On-Demand Loading
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-IO-004 |
-| 優先度 | Should |
-| ステータス | Draft |
+| Priority | Should |
+| Status | Draft |
 
-### 説明
+### Description
 
-Blender の実シーンで必要になる。M6。
+Required for production Blender scenes. M6.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] UDIM テクスチャを描画できる
+- [ ] Can render UDIM textures
 
-### 依存要件
+### Dependencies
 
 - REQ-DCC-001
 
-## REQ-IO-005: USD の評価
+## REQ-IO-005: USD Evaluation
 
-| 項目 | 内容 |
-|------|------|
+| Field | Value |
+|-------|-------|
 | ID | REQ-IO-005 |
-| 優先度 | Could |
-| ステータス | Draft |
+| Priority | Could |
+| Status | Draft |
 
-### 説明
+### Description
 
-M9 で、USD / MaterialX / Hydra delegate により複数 DCC を 1 本で拾えるかを評価する。Rust の対応状況とライセンスを確認する。
+In M9, evaluate whether USD / MaterialX / Hydra delegate can cover multiple DCCs through a single integration. Assess Rust ecosystem support and licensing.
 
-### 受入条件
+### Acceptance Criteria
 
-- [ ] 採否を ADR に記録する
+- [ ] Record the accept/reject decision in an ADR
 
-### 依存要件
+### Dependencies
 
 - REQ-DCC-004

@@ -7,65 +7,86 @@
 
 # Verion
 
-> 日本語版: [`README_ja.md`](README_ja.md)
+**Verion** is a GPU rendering suite written in Rust for DCC applications (Blender 4.5–5.2 LTS today; Cinema 4D and Maya planned via C-API). Its core philosophy is **Art-Directable Physical Rendering**: physically based light transport paired with continuous, per-material stylization inside a single engine.
 
-Verion is a GPU renderer written in Rust, meant to be used from DCC applications such as Blender, Cinema 4D and Maya. It computes light with physically based path tracing, and lets artists tune the result anywhere from photorealism to game-style and cel looks.
+The repository contains two engines that share one scene graph (`verion-scene`), one material & stylization model, and one Slang shader pipeline:
 
-The project is at the planning stage and has no code yet.
+- **Verion Path Tracer** (`verion-gpu-metal`, `verion-gpu-vulkan`) — Unbiased GPU path tracer (Megakernel and Wavefront) with NEE + MIS, ReSTIR DI/GI, adaptive sampling, Intel OIDN denoising, volumetric Random-Walk SSS, Beer-Lambert water absorption, physical thin-lens DoF, and Motion Blur.
+- **Aerion Real-Time Engine** (`aerion-core`, `aerion-metal`) — Lumen-inspired 60 FPS hybrid renderer on Metal featuring GPU-driven frustum/Hi-Z culling, Visibility Buffer + RayQuery direct lighting, Hybrid Multi-Bounce Dynamic GI (Spatial Hash Grid Radiance Cache), short-range multi-bounce GTAO, per-lobe SVGF + À-Trous denoising, decoupled joint-bilateral upsampling, and full parity with Verion's GPU Stylization and Post-Processing passes.
 
-## The looks we aim for
+---
 
-Instead of building photorealistic and anime-style images with separate mechanisms, Verion lets you move between them continuously inside one renderer. The physical information (light direction, occlusion, indirect light) stays, and only the parts that define the look are stylized.
+## Art-Directable Physical Rendering
 
-We target four kinds of looks.
+Rather than splitting photorealistic and anime/stylized workflows into separate renderers, Verion decomposes first-hit lighting into physical AOVs (`LightingAovs`: direct diffuse, indirect GI, specular, transmission, emission, shadow visibility, and 4 ranked per-light slots) and lets each material blend continuously between physical PBR and stylized NPR layers.
 
-- **Stylized PBR**: physically based materials with adjusted shadow colors and saturation
-- **Cinematic Toon**: cinematic lighting expressed with clearly banded shadows
-- **Painterly Realism**: realistic forms and light with painterly color placement
-- **Anime Cinematic**: faces, hair and outlines closer to hand-drawn animation
-
-To get there, we make the following controllable.
-
-| Look | What you can do | Planned |
+| Capability | Description | Engine Support |
 |---|---|---|
-| Shadow bands | Set the number of bands, edge softness and a color palette | v0.1 |
-| Shadow color | Color-correct direct and indirect shadows separately | v0.1 |
-| Highlights | Shape them as bands, ellipses or hand-drawn forms | v0.1 |
-| Rim light | Add an edge light based on normal, view and light direction | v0.1 |
-| Realism blend | Set how realistic diffuse, specular, indirect light and shadow are, per material | v0.1 |
-| Outlines | Draw lines on silhouettes, creases and material boundaries | Later |
-| Face shadow | Use a face-specific map so shadows hold up as the angle changes | Later |
-| Hair highlights | Make banded highlights that follow the flow of the hair | Later |
-| Style in reflections | Apply style to images seen in mirrors and refractions | Research |
+| **Principled PBR + Multiscattering** | Isotropic GGX VNDF, Kulla-Conty energy compensation, metallic, clearcoat, Charlie sheen, dispersion | Verion PT & Aerion |
+| **Volumetric SSS & Water** | Chiang (2016) Volumetric Random-Walk SSS, Aerion backlit SSS, Beer-Lambert homogeneous volume absorption | Verion PT & Aerion |
+| **Geometry & Textures** | Normal/RNM bump mapping, UDIM atlases, multi-layer alpha compositing, crack-free CPU geometric displacement | Verion PT & Aerion |
+| **Hybrid NPR Stylization** | `HybridSurface` blend, `ToonRamp`, `ShadowPalette`, `RimLight`, `MatCap`, `StylizedSpecular`, `FaceShadow`, `HairHighlight`, `OutlineStyle` | Verion PT & Aerion |
+| **Camera & Post-Processing** | Thin-lens optical Bokeh DoF (physical & adaptive 24/48/64-tap IGN), physical & 16-tap depth-aware Motion Blur, FXAA 3.11, HDR bloom, CA, color grade, vignette, grain, sharpen | Verion PT & Aerion |
+| **Acceleration & Denoising** | ReSTIR DI/GI, per-pixel adaptive sampling, Intel OIDN 2.x, Aerion per-lobe SVGF + À-Trous + Hybrid GI cache | Verion PT / Aerion |
+| **Reference Mode** | Strictly bypasses all stylization and AI approximations; non-physical outputs are tagged in OpenEXR metadata | Verion PT |
 
-## Technology
+---
 
-| Area | Technology | Why |
+## Architecture Overview
+
+| Layer | Technology | Notes |
 |---|---|---|
-| Language | Rust | Types protect GPU buffer lifetimes and synchronization |
-| GPU | Metal Ray Tracing (M3 and later), then Vulkan Ray Tracing (RTX) | Our development machines are Macs, so Metal comes first |
-| Shaders | Slang (compiled to MSL and SPIR-V) | BSDF and style code is written only once |
-| Rendering | Path tracing (NEE and MIS), as a megakernel or a wavefront with compacted path queues | The physical baseline; both forms run the same code and give the same image |
-| Adaptive sampling | Per-pixel: converged pixels stop and the rest get the samples (`--adaptive`) | Off by default; it biases slightly, so the output is marked non-physical |
-| Input | glTF 2.0 with a JSON extension for style | Existing test scenes work as they are |
-| Color | OCIO / ACES | It affects every output, so it goes in from the start |
-| Output | OpenEXR (beauty and AOVs in one file) | Components stay separate so style can be applied afterward |
-| Denoising | OIDN (loaded at run time; MetalFX later for video) | Denoising the lighting AOVs before the style pass keeps Toon edges |
-| Speed (later) | ReSTIR, Neural Radiance Cache, incremental updates | Shorten the time to reach the same quality |
-| Validation | Image comparison with Mitsuba 3, white furnace tests | Check physical correctness mechanically |
-| DCC (later) | Blender, Cinema 4D, Maya | Blender first |
-| Tooling | mise, cargo-deny, lefthook | One entry point, `mise run check` |
+| **Host Language** | Rust (Edition 2024, 14-crate workspace) | `unsafe_code = "deny"` workspace-wide; localized to GPU/FFI/OIDN crates |
+| **GPU Backends** | Metal Ray Tracing (Apple Silicon M3+) & Vulkan Ray Tracing (RTX) | Unified `RayTracingBackend` / `Accumulation` traits in `verion-gpu` |
+| **Shaders** | Slang (`shaders/*.slang`, `shaders/aerion/*.slang`) | Single source compiled to MSL and SPIR-V with checksum verification |
+| **Scene & I/O** | glTF 2.0 + `VERION_materials_stylization` JSON extension, HDRI, OpenEXR | Multi-layer linear EXR output with beauty, lighting, G-Buffer AOVs, and metadata |
+| **Tools & Bindings** | Blender Add-on (`verion-py`), Interactive Viewer (`egui`/`winit`), `render-cli`, C-API (`verion-capi`) | Full Blender 4.5 & 5.2 LTS extension packaging via `scripts/package_blender.sh` |
 
-Style is applied at the first surface the camera sees. There we compute the contribution of each light separately and write it out as per-component AOVs, and a final compositing pass applies the style to those AOVs. Reference mode turns off style and every AI approximation and renders with path tracing alone.
+---
+
+## Quick Start
+
+Tools and tasks are managed with [mise](https://mise.jdx.dev):
+
+```sh
+# Install toolchain (Rust, Slang, Python, maturin, cargo-deny, lefthook)
+mise install
+
+# Canonical verification: rustfmt + clippy + cargo-deny + workspace tests
+mise run check
+
+# Verify compiled Metal & Vulkan shaders match Slang sources
+mise run shaders:check
+
+# Launch the interactive viewer (supports both Verion PT and Aerion)
+cargo run --release -p verion-viewer -- scenes/cornell_box.gltf
+
+# Render a scene from the CLI to OpenEXR
+cargo run --release -p verion-render-cli -- scenes/cornell_box.gltf -o out.exr --samples 64
+
+# Build and smoke-test the Blender extension zip
+sh scripts/package_blender.sh
+```
+
+> **Optional OIDN Denoising**: Install Intel Open Image Denoise 2.x (`brew install open-image-denoise` on macOS, or set `VERION_OIDN_LIB`). Everything builds and runs without it; `--denoise` is enabled automatically when the library is present.
+
+---
 
 ## Documentation
 
-Start with [`docs/requirements/overview.md`](docs/requirements/overview.md). The plan is in [`docs/implementation/roadmap.md`](docs/implementation/roadmap.md), the reasons behind each decision are in [`docs/adr/`](docs/adr), and the first concept, including research hypotheses, is in [`docs/drafts/draft_arch.md`](docs/drafts/draft_arch.md). Where the draft and the requirements disagree, the requirements win.
+Start at the **[Documentation Index](docs/README.md)**, or jump directly to the **Reference Manual**:
 
-## Development
+- **[Architecture & Shader Pipeline](docs/reference/architecture.md)** — Workspace crates, dependency graph, backend contracts, Slang shader inventory, and build workflows
+- **[Materials, BSDF, SSS, Water & Displacement](docs/reference/materials.md)** — `BaseBsdf`, GGX multiscattering, Random-Walk SSS, water volumes, alpha, UDIM, and displacement
+- **[Stylization & Hybrid NPR](docs/reference/stylization.md)** — `LightingAovs`, `HybridSurface`, all 8 stylization layers, outlines, and glTF extension
+- **[Camera, Bokeh DoF, Motion Blur & Post-Processing](docs/reference/camera-and-postprocess.md)** — Thin-lens camera, optical Bokeh DoF, Motion Blur, FXAA, `PostGrade`, and OpenEXR output
+- **[Aerion Real-Time Engine](docs/reference/aerion.md)** — RenderGraph DAG, GPU culling, V-Buffer, Hybrid Dynamic GI, GTAO, SVGF, and decoupled upsampling
+- **[Tools, Blender Add-on, Viewer, CLI & APIs](docs/reference/tools-and-api.md)** — Blender extension, Viewer shortcuts, CLI flags, Python bindings, and C-API
 
-Tools and tasks are managed with [mise](https://mise.jdx.dev). Run `mise install` to set up the tools, then `mise run check` to run formatting, linting, the license check and the tests together. Denoising needs Intel Open Image Denoise 2.x (`brew install open-image-denoise`, or point `VERION_OIDN_LIB` at the library); without it everything builds and only `--denoise` is unavailable.
+Additional documentation: [Rendering Techniques Guide](docs/guide/rendering-techniques.md) · [Specifications](docs/specifications/architecture.md) · [Requirements](docs/requirements/overview.md) · [Verion Roadmap](docs/implementation/roadmap.md) · [Aerion Roadmap](docs/implementation/aerion/roadmap.md) · [ADRs](docs/adr/)
+
+---
 
 ## License
 
-Not decided yet. We also plan to distribute outside the project, and we are considering something close to an open-core model. We expect to decide around M4, once the redistribution terms of NVIDIA's SDKs are clear. Until then we use only dependencies whose licenses allow commercial redistribution. See [ADR-0004](docs/adr/0004-positioning-and-license-deferral.md) for details.
+Undecided. External distribution (potentially an open-core model) is under consideration once third-party GPU SDK redistribution terms are finalized. Until then, all workspace dependencies are verified via `cargo-deny` to permit commercial redistribution. See [ADR-0004](docs/adr/0004-positioning-and-license-deferral.md).

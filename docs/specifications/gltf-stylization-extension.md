@@ -1,209 +1,209 @@
-# glTF 拡張 `VERION_materials_stylization`
+# glTF Extension: `VERION_materials_stylization`
 
-材質に Stylization の設定を載せる glTF 拡張（REQ-IO-002）。取り込み先は Material IR の `Stylization Layers`（ADR-0003、ADR-0008）。機械可読な定義は [JSON Schema](schemas/VERION_materials_stylization.schema.json)。
+A glTF 2.0 extension that attaches Stylization settings to materials (REQ-IO-002). It imports into the `Stylization Layers` section of the Material IR (ADR-0003, ADR-0008). The machine-readable schema is defined in [JSON Schema](schemas/VERION_materials_stylization.schema.json).
 
-## 置き場所と宣言
+## Placement and Declaration
 
-- 材質の `extensions.VERION_materials_stylization` に置く
-- 使うファイルは `extensionsUsed` に宣言する。`extensionsRequired` には入れない（拡張を知らない処理系は、通常の PBR として描画できる）
-- 拡張がない材質は通常の PBR。Stylization 層は空になる
+- Placed under a material's `extensions.VERION_materials_stylization`.
+- Files using this extension MUST declare it in `extensionsUsed`. Do NOT add it to `extensionsRequired` (implementations unaware of the extension can fall back to standard PBR rendering).
+- Materials without this extension behave as standard PBR with an empty Stylization layer list.
 
-## プロパティ
+## Properties
 
-どちらも省略できる。
+All top-level properties are optional.
 
-### `hybridSurface`（REQ-STY-001）
+### `hybridSurface` (REQ-STY-001)
 
-成分ごとの写実 / スタイライズ度。0 が物理、1 が完全な Toon。省略した成分は 0。
+Per-component blend between physical and stylized shading. `0` is fully physical; `1` is fully stylized/toon. Omitted components default to `0`.
 
-| プロパティ | 型 | 範囲 | 既定 |
+| Property | Type | Range | Default |
 |---|---|---|---|
-| `diffuse` | number | 0〜1 | 0 |
-| `specular` | number | 0〜1 | 0 |
-| `gi` | number | 0〜1 | 0 |
-| `shadow` | number | 0〜1 | 0 |
-| `outline` | number | 0〜1 | 0 |
-| `reflection` | number | 0〜1 | 0 |
+| `diffuse` | number | 0–1 | 0 |
+| `specular` | number | 0–1 | 0 |
+| `gi` | number | 0–1 | 0 |
+| `shadow` | number | 0–1 | 0 |
+| `outline` | number | 0–1 | 0 |
+| `reflection` | number | 0–1 | 0 |
 
-`reflection` は間接鏡面（映り込み）をどれだけ消すか。0 は映り込みを残し、1 は消す。`specular` が直接光のハイライトだけを扱うのに対し、映り込みは `reflection` で別に決める。
+`reflection` controls how much indirect specular (mirror/environment reflections) is suppressed: `0` preserves full reflections, `1` suppresses them completely. While `specular` governs only direct-light highlights, reflections are controlled independently via `reflection`.
 
-`hybridSurface` ごと省略した場合は、全成分 0 として扱う。
+Omitting `hybridSurface` altogether is equivalent to setting all components to `0`.
 
-### `toonRamp`（REQ-STY-002）
+### `toonRamp` (REQ-STY-002)
 
-光の寄与を段階化する。バンド数は `thresholds` の長さ + 1。バンドは暗い側から明るい側へ並ぶ。
+Quantizes light contribution into discrete bands. The number of bands is `thresholds.length + 1`, ordered from darkest to brightest.
 
-| プロパティ | 型 | 内容 |
+| Property | Type | Description |
 |---|---|---|
-| `thresholds` | number の配列 | 各境界の値。各要素は 0〜1 で、厳密に増加する。空配列は 1 バンド |
-| `feather` | number（0〜1、既定 0） | 各境界のぼかし幅。0 は階段 |
-| `palette` | number[3] の配列 | バンドごとの線形 RGB 乗数。長さは `thresholds` の長さ + 1。各値は 0 以上の有限値 |
-| `lightWrap` | number（0〜1、既定 0） | 光が境界線を越えて回り込む量 |
+| `thresholds` | array of number | Band boundary values. Each element is in 0–1 and strictly increasing. An empty array defines a single band. |
+| `feather` | number (0–1, default 0) | Transition softness width at each boundary. `0` produces a hard step. |
+| `palette` | array of number[3] | Per-band linear RGB multiplier. Length MUST equal `thresholds.length + 1`. All components must be finite and >= 0. |
+| `lightWrap` | number (0–1, default 0) | Amount of light wrapping past the terminator boundary. |
 
-- `thresholds` と `palette` は必須
-- 閾値が見る値（応答）は、光ごとの cosθ × 可視性（0〜1）。光の強さは含まない。したがって光を強くしても段の位置は変わらず、影になった光は最も暗いバンドに入る。光ごとに段階化して足す
-- 点・平行・スポットは光ごとに、面光源（発光メッシュ）と環境光は 1 つにまとめて扱う。まとめた分の応答は、寄与で重み付けしたサンプル平均になり、面光源の柔らかい境界は平均化される。点・平行・スポットが 4 つ以上あると、3 つ目以降は同じ枠を共有する（`LIGHT_SLOTS`）
+- Both `thresholds` and `palette` are required.
+- The ramp response value evaluated against `thresholds` is per-light `cos(theta) * visibility` (in 0–1), independent of light intensity. Increasing light power does not shift band boundaries, and shadowed lights fall into the darkest band. Each light is quantized individually and summed.
+- Point, directional, and spot lights are handled per light; area lights (emissive meshes) and environment lighting are grouped into a single shared slot. The grouped response is a contribution-weighted sample average, softening area-light boundaries. When 4 or more point/directional/spot lights exist, the 3rd and weaker lights share a slot (`LIGHT_SLOTS`).
 
-### `shadowPalette`（REQ-STY-003）
+### `shadowPalette` (REQ-STY-003)
 
-影になった部分の色補正。直接影と間接影を別々に指定する。省略した側と、省略した項目は補正なし。
+Color grading applied to shadowed regions. Direct and indirect shadows are configured independently. Omitted blocks or fields apply no adjustment.
 
-| プロパティ | 型 | 内容 |
+| Property | Type | Description |
 |---|---|---|
-| `direct` | object | 直接拡散の影の補正 |
-| `indirect` | object | 間接拡散（影を埋める回り込み光）の補正 |
+| `direct` | object | Color grading for direct diffuse shadows |
+| `indirect` | object | Color grading for indirect diffuse (fill/bounce light in shadows) |
 
-`direct` と `indirect` は同じ形で、各項目は省略できる。
+`direct` and `indirect` share the same schema; every field is optional:
 
-| プロパティ | 型 | 範囲 | 既定 |
+| Property | Type | Range | Default |
 |---|---|---|---|
-| `hueShift` | number | −180〜180（度） | 0 |
-| `saturation` | number | 0 以上（彩度の倍率） | 1 |
-| `value` | number | 0 以上（明度の倍率） | 1 |
+| `hueShift` | number | -180 to 180 (degrees) | 0 |
+| `saturation` | number | >= 0 (saturation multiplier) | 1 |
+| `value` | number | >= 0 (value/brightness multiplier) | 1 |
 
-### `rimLight`（REQ-STY-005）
+### `rimLight` (REQ-STY-005)
 
-輪郭付近に出る縁取りの光。非物理で、色と強さは光の強さに依存しない。
+Edge highlight appearing near silhouette grazing angles. Non-physical; color and intensity do not depend on light power.
 
-| プロパティ | 型 | 範囲 | 既定 | 内容 |
+| Property | Type | Range | Default | Description |
 |---|---|---|---|---|
-| `color` | number[3] | 各値 0 以上の有限値 | [1, 1, 1] | リムの色（線形 Rec.709） |
-| `width` | number | 0〜1 | 0.3 | リム帯の幅 |
-| `feather` | number | 0〜1 | 0.05 | 帯の縁のぼかし幅 |
-| `followLight` | number | 0〜1 | 1 | 0 は全周に出る、1 は光に面した側だけに出る |
-| `strength` | number | 0 以上の有限値 | 1 | 加算の強さ。0 で無効 |
+| `color` | number[3] | finite, >= 0 per channel | [1, 1, 1] | Rim color (linear Rec.709) |
+| `width` | number | 0–1 | 0.3 | Width of the rim band |
+| `feather` | number | 0–1 | 0.05 | Softness width at the band edge |
+| `followLight` | number | 0–1 | 1 | `0` wraps the entire silhouette; `1` restricts rim to the lit side |
+| `strength` | number | finite, >= 0 | 1 | Additive intensity; `0` disables the layer |
 
-- すべて省略できる。`rimLight` を書くと、既定値でリムが有効になる
-- `hybridSurface` には依存しない（`strength` が強さを決める）
+- All properties are optional; including an empty `rimLight` object enables the rim with defaults.
+- Independent of `hybridSurface` (`strength` directly controls intensity).
 
-### `stylizedSpecular`（REQ-STY-004）
+### `stylizedSpecular` (REQ-STY-004)
 
-鏡面ハイライトを、光ごとの形（丸・楕円・画像）に置き換える。非物理。
+Replaces physical specular highlights with per-light stylized shapes (band, ellipse, or textured brush). Non-physical.
 
-| プロパティ | 型 | 範囲 | 既定 | 内容 |
+| Property | Type | Range | Default | Description |
 |---|---|---|---|---|
-| `shape` | string | `"band"`・`"ellipse"`・`"texture"` | `"band"` | 形状の種類。ほかの値は取り込みエラー |
-| `stretch` | number | 0.1〜10 | 2 | `"ellipse"` の伸ばす倍率（長軸 ÷ 短軸） |
-| `angle` | number | −180〜180（度） | 0 | `"ellipse"` の長軸と `"texture"` の画像の向き。画面の右から反時計回り |
-| `texture` | textureInfo | `index` 必須（`texCoord` は無視） | なし | `"texture"` の形の画像（手描き風）。sRGB で、作業色空間へ変換する |
-| `size` | number | 0〜1 | 0.05 | ハイライトの大きさ。`1 − N·H` が `size` 以下の範囲 |
-| `feather` | number | 0〜1 | 0.02 | 縁のぼかし幅 |
-| `color` | number[3] | 各値 0 以上の有限値 | [1, 1, 1] | ハイライトの色（線形 Rec.709） |
-| `strength` | number | 0 以上の有限値 | 1 | ハイライトの強さ。光の強さには依存しない |
-| `ramp` | object | `toonRamp` と同じ形 | なし | ハイライトを複数の段にする（芯と暈など）。省略すると 1 本の帯 |
+| `shape` | string | `"band"`, `"ellipse"`, `"texture"` | `"band"` | Shape mode. Any other value is an import error. |
+| `stretch` | number | 0.1–10 | 2 | Aspect ratio (major / minor axis) for `"ellipse"` |
+| `angle` | number | -180 to 180 (degrees) | 0 | Orientation of `"ellipse"` major axis or `"texture"` image, counter-clockwise from screen right |
+| `texture` | textureInfo | `index` required (`texCoord` ignored) | none | Hand-painted highlight shape image for `"texture"` mode (sRGB, converted to working color space) |
+| `size` | number | 0–1 | 0.05 | Highlight radius; covers `1 - N·H <= size` |
+| `feather` | number | 0–1 | 0.02 | Softness width at the edge |
+| `color` | number[3] | finite, >= 0 per channel | [1, 1, 1] | Highlight color (linear Rec.709) |
+| `strength` | number | finite, >= 0 | 1 | Highlight intensity (independent of light power) |
+| `ramp` | object | same schema as `toonRamp` | none | Multi-band highlight (e.g., core + halo); omitting produces a single band |
 
-- すべて省略できる。`hybridSurface.specular` が 0 より大きいときだけ効く
-- 形の測り方: `"band"` は `1 − N·H`。`"ellipse"` と `"texture"` は、H を面に投影した位置 (x, y) を、面上で画面の右と上にそろえた座標で測る（中心付近で `0.5·(x² + y²) ≈ 1 − N·H`）。`"ellipse"` は `angle` だけ回した座標で `0.5·((x/stretch)² + y²)` を `1 − N·H` の代わりに使う（`size`・`feather`・`ramp` はそのまま効く）
-- `"texture"` は、画像の幅が丸い帯（`size`）の直径に合うように中心へ置き、`angle` だけ回す。画像の色がそのままハイライトになり（画像の外は 0）、`feather` と `ramp` は効かない。画像が使えないと警告を出し、層を無視する
-- `ramp` があるとき、帯の代わりに段で決める。応答は `clamp(1 − (1 − N·H) / size, 0, 1)`（ハイライトの中心が 1、`size` の縁が 0）で、`thresholds` はこの値に対する境界。`palette` はハイライトの色の乗数で、`palette[0]` がハイライトの外側の値（通常は [0, 0, 0]）。`feather` と `lightWrap` も `toonRamp` と同じ意味で効く。`size` は応答の範囲を決める
+- All properties are optional. Takes effect only when `hybridSurface.specular > 0`.
+- Shape evaluation: `"band"` evaluates `1 - N·H`. `"ellipse"` and `"texture"` project the half-vector `H` onto the surface tangent frame aligned with screen right and screen up to obtain `(x, y)` (near the center, `0.5 * (x² + y²) ≈ 1 - N·H`). `"ellipse"` rotates `(x, y)` by `angle` and uses `0.5 * ((x / stretch)² + y²)` in place of `1 - N·H` (`size`, `feather`, and `ramp` work identically).
+- `"texture"` centers the image so its width matches the diameter of the circular band (`size`), rotated by `angle`. The image color directly supplies the highlight (0 outside image bounds); `feather` and `ramp` do not apply. If the image is unavailable, a warning is emitted and the layer is ignored.
+- When `ramp` is present, it replaces the single band. Its response is `clamp(1 - (1 - N·H) / size, 0, 1)` (1 at the highlight center, 0 at the `size` boundary), with `thresholds` evaluated against this value. `palette` multiplies the highlight color, where `palette[0]` is the exterior value (typically `[0, 0, 0]`). `feather` and `lightWrap` behave as in `toonRamp`, while `size` defines the response extent.
 
-### `outlineStyle`（REQ-STY-009、M8 項目 10）
+### `outlineStyle` (REQ-STY-009, M8 Item 10)
 
-物体の輪郭と折れ目に線を引く。非物理で、隣の画素を見る後段（PostProcess）で作る。
+Draws contour and crease lines around objects. Non-physical; computed in screen space during PostProcess using neighbor pixels.
 
-| プロパティ | 型 | 範囲 | 既定 | 内容 |
+| Property | Type | Range | Default | Description |
 |---|---|---|---|---|
-| `color` | number[3] | 各値 0 以上の有限値 | [0, 0, 0] | 線の色（線形 Rec.709） |
-| `width` | number | 1〜8（画素） | 2 | 線の太さ。物体の内側へ伸びる |
-| `depthThreshold` | number | 0〜1 | 0.05 | 隣との深度差の割合。超えると輪郭 |
-| `creaseAngle` | number | 0〜180（度） | 45 | 隣との法線の角度差。超えると折れ目 |
-| `smoothness` | number | 0〜1 | 0.5 | 閾値・半径の連続ランプ幅と 4x4 coverage サブ画素補間（0 で二値、時間的ちらつきを抑制） |
-| `distanceFade` | number | 0 以上 | 0 | 線幅の距離減衰を始める基準距離（0 で無効、遠方で `distanceFade / depth` に減衰し 1 px 未満は不透明度でフェード） |
-| `widthMask` | textureInfo | `index` 必須（リニア） | なし | UV ごとに線幅を掛けるグレースケールマスク（赤チャンネル 0〜1） |
+| `color` | number[3] | finite, >= 0 per channel | [0, 0, 0] | Line color (linear Rec.709) |
+| `width` | number | 1–8 (pixels) | 2 | Stroke thickness, extending inward from object boundaries |
+| `depthThreshold` | number | 0–1 | 0.05 | Relative depth difference threshold for silhouette detection |
+| `creaseAngle` | number | 0–180 (degrees) | 45 | Normal angle difference threshold for interior creases |
+| `smoothness` | number | 0–1 | 0.5 | Continuous ramp width for thresholds/radius plus 4×4 coverage sub-pixel interpolation (`0` is binary; suppresses temporal flicker) |
+| `distanceFade` | number | >= 0 | 0 | Reference distance at which line width begins to attenuate (`0` disables; beyond this distance width scales as `distanceFade / depth`, fading opacity below 1 px) |
+| `widthMask` | textureInfo | `index` required (linear) | none | UV-mapped grayscale multiplier for line width (red channel 0–1) |
 
-- すべて省略できる。線の不透明度は `hybridSurface.outline`（0 で線なし、1 で完全）。`outlineStyle` を書いても `outline` が 0 なら線は出ない
+- All properties are optional. Line opacity is controlled by `hybridSurface.outline` (`0` = no outline, `1` = full opacity). Defining `outlineStyle` has no effect while `hybridSurface.outline == 0`.
 
-### `faceShadow`（REQ-STY-009、M8 項目 11）
+### `faceShadow` (REQ-STY-009, M8 Item 11)
 
-顔用の SDF（Signed Distance Field）影コントローラ。ライトの方位角と SDF 値を比較して直接拡散を置き換え、カメラ・ライト・頭部の移動で顔の影が破綻しないようにする。非物理。
+Signed Distance Field (SDF) facial shadow controller. Compares light azimuth against an SDF value to replace direct diffuse shading, preventing facial shadow artifacts as the camera, lights, or head move. Non-physical.
 
-| プロパティ | 型 | 範囲 | 既定 | 内容 |
+| Property | Type | Range | Default | Description |
 |---|---|---|---|---|
-| `sdfTexture` | textureInfo | `index` 必須（リニア） | なし | 2D グレースケール SDF 画像（`+right` 側ライト基準、赤チャンネル 0〜1）。省略時はメッシュの頂点属性 `_VERION_FACE_SDF`（Blender では `verion_face_sdf`）を使う |
-| `forward` | number[3] | 有限・非ゼロ | [0, 0, 1] | オブジェクト空間での顔の正面軸（インスタンス変換でワールド空間へ追従） |
-| `right` | number[3] | 有限・`forward` と非平行 | [1, 0, 0] | オブジェクト空間での顔の右軸 |
-| `shadowColor` | number[3] | 各値 0 以上の有限値 | [0.5, 0.45, 0.5] | 影部分の乗数色（線形 Rec.709） |
-| `feather` | number | 0〜1 | 0.05 | SDF 境界のぼかし幅 |
-| `offset` | number | −1〜1 | 0 | 閾値のオフセット（正で影が広がる） |
-| `strength` | number | 0〜1 | 1 | 適用強さ（`hybridSurface.diffuse` と乗算） |
-| `flip` | boolean | true / false | false | 左右判定の反転 |
+| `sdfTexture` | textureInfo | `index` required (linear) | none | 2D grayscale SDF map (authored for `+right` lighting; red channel 0–1). When omitted, falls back to mesh vertex attribute `_VERION_FACE_SDF` (`verion_face_sdf` in Blender). |
+| `forward` | number[3] | finite, non-zero | [0, 0, 1] | Face forward axis in object space (transformed to world space via instance transform) |
+| `right` | number[3] | finite, non-parallel to `forward` | [1, 0, 0] | Face right axis in object space |
+| `shadowColor` | number[3] | finite, >= 0 per channel | [0.5, 0.45, 0.5] | Shadow multiplier color (linear Rec.709) |
+| `feather` | number | 0–1 | 0.05 | Softness width at the SDF threshold |
+| `offset` | number | -1 to 1 | 0 | Threshold offset (positive expands the shadow) |
+| `strength` | number | 0–1 | 1 | Blend strength (multiplied by `hybridSurface.diffuse`) |
+| `flip` | boolean | true / false | false | Inverts left/right azimuth evaluation |
 
-### `hairHighlight`（REQ-STY-009、M8 項目 11）
+### `hairHighlight` (REQ-STY-009, M8 Item 11)
 
-UV の `+V` 方向から導いた毛流れ接線を使う Kajiya-Kay 型の異方性髪ハイライト（天使の輪）。直接鏡面を `hybridSurface.specular` の割合で置き換える。非物理。
+Kajiya-Kay anisotropic hair highlight ("angel ring") using hair-flow tangents derived from UV `+V`. Replaces direct specular blended by `hybridSurface.specular`. Non-physical.
 
-| プロパティ | 型 | 範囲 | 既定 | 内容 |
+| Property | Type | Range | Default | Description |
 |---|---|---|---|---|
-| `color` | number[3] | 各値 0 以上の有限値 | [1, 1, 1] | 主ハイライト色（線形 Rec.709） |
-| `strength` | number | 0 以上の有限値 | 1 | 主ハイライトの強さ |
-| `size` | number | 0〜1 | 0.05 | `1 − sin(T, H)` に対する帯の幅 |
-| `feather` | number | 0〜1 | 0.02 | 帯の縁のぼかし幅 |
-| `shift` | number | −1〜1 | 0 | 主ハイライトの法線方向への接線シフト |
-| `shiftTexture` | textureInfo | `index` 必須（リニア） | なし | 毛束ごとのシフト量を与えるグレースケール画像（0.5 基準） |
-| `shiftScale` | number | 0〜2 | 0.2 | `shiftTexture` の振幅 |
-| `angle` | number | −180〜180（度） | 0 | 接線平面内での毛流れ回転角（0 で UV `+V`） |
-| `secondaryColor` | number[3] | 各値 0 以上の有限値 | [0.8, 0.7, 0.6] | セカンダリハイライト色（線形 Rec.709） |
-| `secondaryStrength` | number | 0 以上の有限値 | 0 | セカンダリの強さ（0 で無効） |
-| `secondaryShift` | number | −1〜1 | 0.15 | セカンダリの接線シフト |
+| `color` | number[3] | finite, >= 0 per channel | [1, 1, 1] | Primary highlight color (linear Rec.709) |
+| `strength` | number | finite, >= 0 | 1 | Primary highlight intensity |
+| `size` | number | 0–1 | 0.05 | Band width against `1 - sin(T, H)` |
+| `feather` | number | 0–1 | 0.02 | Softness width at the band edge |
+| `shift` | number | -1 to 1 | 0 | Tangent shift along the normal for the primary highlight |
+| `shiftTexture` | textureInfo | `index` required (linear) | none | Grayscale strand shift map (centered at 0.5) |
+| `shiftScale` | number | 0–2 | 0.2 | Amplitude of `shiftTexture` |
+| `angle` | number | -180 to 180 (degrees) | 0 | Hair-flow rotation angle in the tangent plane (`0` aligns with UV `+V`) |
+| `secondaryColor` | number[3] | finite, >= 0 per channel | [0.8, 0.7, 0.6] | Secondary highlight color (linear Rec.709) |
+| `secondaryStrength` | number | finite, >= 0 | 0 | Secondary highlight intensity (`0` disables) |
+| `secondaryShift` | number | -1 to 1 | 0.15 | Tangent shift for the secondary highlight |
 
-### `matcap`（REQ-STY-012）
+### `matcap` (REQ-STY-012)
 
-視線空間の法線で 1 枚の画像を引き、陰影（拡散と鏡面）を置き換える。光に依存しない。非物理。
+Samples a square sphere-capture image using view-space normals to replace diffuse and specular shading. Light-independent and non-physical.
 
-| プロパティ | 型 | 範囲 | 既定 | 内容 |
+| Property | Type | Range | Default | Description |
 |---|---|---|---|---|
-| `texture` | textureInfo | `index` 必須（`texCoord` は無視） | なし | MatCap 画像。球を正面から撮った正方形。sRGB で、作業色空間へ変換する |
-| `strength` | number | 0〜1 | 1 | 物理の陰影との混ぜ具合。0 で物理、1 で MatCap |
-| `albedo` | number | 0〜1 | 0 | MatCap の色にベースカラーを掛ける度合い |
+| `texture` | textureInfo | `index` required (`texCoord` ignored) | none | Square front-facing MatCap sphere image (sRGB, converted to working color space) |
+| `strength` | number | 0–1 | 1 | Blend against physical shading (`0` = physical, `1` = full MatCap) |
+| `albedo` | number | 0–1 | 0 | Degree to multiply the MatCap color by the material base color |
 
-- 視線空間の法線 `n = (N·右, N·上)`（Normal AOV を使う。法線マップは反映済み）で画像を引く。`u = 0.5 + 0.5·n_x`、`v = 0.5 − 0.5·n_y`（画像の上が +y）。双線形補間
-- 置き換えるのは拡散（直接・間接）と鏡面（直接鏡面・映り込み）。発光・透過・リム・輪郭線は残す。`physical + (matcap − physical) × strength`
-- 層は書いた順に適用する。`hybridSurface` には依存しない。Reference モードでは無効
-- 将来（拡散と鏡面を別画像にする拡張）: 任意の `specularTexture` を足すと、`texture` は拡散だけを、`specularTexture` が鏡面を置き換える。省略時は上記のまま
+- Sampled with view-space normal `n = (N·right, N·up)` from the Normal AOV (including normal maps): `u = 0.5 + 0.5 * n_x`, `v = 0.5 - 0.5 * n_y` (image top is `+y`), bilinearly filtered.
+- Replaces diffuse (direct and indirect) and specular (direct and reflections) while preserving emission, transmission, rim light, and outlines: `physical + (matcap - physical) * strength`.
+- Layers execute in declaration order. Independent of `hybridSurface`; disabled in Reference mode.
+- Future extension (separate diffuse/specular MatCaps): adding an optional `specularTexture` will restrict `texture` to diffuse only and use `specularTexture` for specular. Omitting it retains the behavior above.
 
-## 解釈
+## Evaluation Semantics
 
-- 輪郭線は PostProcess で、画素ごとの Stylization の後に、Depth・Normal・Object ID・Material ID の AOV から作る。各画素について、半径 `width` 画素の隣接を見て、次のどれかなら輪郭画素にする
-  - 隣が背景（Material ID が 0）
-  - 隣の深度が、自分の深度より `depthThreshold`（割合）以上遠い。別の物体でも同じ物体でもよい
-  - 同じ物体で、隣との法線の角度差が `creaseAngle` を超える（折れ目）
-- 線は近いほうの物体の画素に描く。背景の画素は変えない。線の色は、その画素の材質の `outlineStyle`。`outlineStyle` のない材質は線が出ない。ビューティを `線の色` と `hybridSurface.outline` の割合で混ぜる
-- `stylizedSpecular` は、物理の鏡面（直接光のハイライト）を、`hybridSurface.specular` で Toon のハイライトへ混ぜる。光ごとのスロットで、半ベクトル H（光の方向と視線から作る）を使う
-  - 光 k のハイライト: `color × strength × 帯(1 − N·H) × 可視性`。帯は `size`・`feather` の smoothstep を反転したもの（縁の内側が 1）。`ramp` があるときは、帯の代わりに `ramp` の段の値（色の乗数）を使う
-  - 光が鏡面を持たないスロット（鏡面の寄与がほぼ 0。Lambert など）は出さない
-  - 全スロットのハイライトを足す。結果と物理の鏡面を `physical + (stylized − physical) × specular` で混ぜる
-  - 物理の鏡面は「直接鏡面」（光ごとのスロットの鏡面 × cos × 可視性の和。物理の鏡面を上限とする）と「映り込み」（残り。物体や環境の映り込み）に分ける。`specular` で混ぜるのは直接鏡面だけで、映り込みは `1 − hybridSurface.reflection` の割合で残る（既定 0 で全部残る）
-  - 近似: 面光源・環境のスロットは複数の光をまとめているため、cos は平均方向で取る。この 2 種では BSDF サンプリングで当たった分が映り込み側に残り、強い太陽ではグリントが少し残りうる（点・スポット・太陽は 1 光 1 スロットで正確）
-- `rimLight` は最終色にリムを加算する。法線 N、視線 V、光の方向 L から次で求める
-  - 帯: `x = 1 − max(N·V, 0)` を、閾値 `1 − width`、ぼかし幅 `feather` の smoothstep にかけた値。`width` が大きいほど内側まで出る
-  - 光への追従: `lerp(1, saturate(N·L), followLight)`。L は光ごとのスロットの方向
-  - 光の分担: スロットごとの寄与（拡散と鏡面の輝度の和）を、全スロットの寄与で割った値。合計が 1 なので、光が複数あっても明るさは増えない
-  - 出力への加算: `color × strength × 帯 × Σ(分担 × 追従 × 可視性)`。可視性は、そのスロットの光が遮られていない割合。影に入った光のリムは出ない
-- `toonRamp` は `hybridSurface.diffuse` が 0 より大きいときだけ効く。拡散成分に対して、物理値と Toon の値を `diffuse` で混ぜる
-- `shadowPalette` は `hybridSurface.shadow` が 0 より大きいときだけ効く。補正の強さは `shadow` に比例する
-  - 影の度合い `w` は、直接拡散が光から受け取れる量にどれだけ届いていないか（0 は全面照明、1 は完全な影）。直接拡散と間接拡散を、それぞれ `補正前 + (補正後 − 補正前) × w × shadow` に置き換える
-  - 色相・彩度・明度は、最大チャンネルを明度とする HSV で扱う。黒は補正しても黒のまま（影が真っ黒になる材質では、直接影は色が付かない。`toonRamp` の暗いバンドで色を持たせる）
-- `hybridSurface.gi` は間接拡散を平坦にする。間接拡散を「アルベド × その材質の一定の環境光」へ `gi` の割合で置き換える。一定の環境光は、フレーム内でその材質の画素すべてについて、間接拡散の和 ÷ アルベドの和（チャンネルごと）。層（`shadowPalette` など）が間接拡散を補正する前に適用する。材質を共有する物体は同じ値を共有し、視点が変わると値も変わる（動画での安定は M8）
-- 効くのは `hybridSurface` のすべての成分（`outline` は `outlineStyle` と組で）、`toonRamp`、`shadowPalette`、`rimLight`、`stylizedSpecular`、`outlineStyle` だけ
-- 層は材質に書いた順に適用する。同じ種類の層を複数書いても、順に適用する（glTF 拡張では種類ごとに 1 つ）
-- パレットの色は glTF の色係数と同じく線形 Rec.709 で書く。取り込み時に作業色空間へ変換する
-- Reference モードは拡張を読み込んでも適用しない（ADR-0008）。拡張の有無で Reference の画は変わらない
-- 拡張を持つ材質を足すと、Scene の stylization revision が増える
+- **Outlines** run in PostProcess after per-pixel Stylization, reading Depth, Normal, Object ID, and Material ID AOVs. For each pixel, neighbors within radius `width` trigger an outline when any of the following hold:
+  - A neighbor is background (Material ID == 0).
+  - A neighbor's depth exceeds the current pixel's depth by more than `depthThreshold` (relative ratio), regardless of whether it belongs to the same or another object.
+  - A neighbor on the same object differs in normal angle by more than `creaseAngle` (interior crease).
+- Outlines are drawn onto the closer object's pixels; background pixels are left untouched. Line color comes from that pixel's material `outlineStyle` (materials without `outlineStyle` produce no line). The beauty color blends toward `outlineStyle.color` by `hybridSurface.outline`.
+- **`stylizedSpecular`** blends physical direct specular toward stylized highlights using `hybridSurface.specular`. Each light slot computes the half-vector `H` from light direction and view direction:
+  - Light `k` highlight: `color * strength * band(1 - N·H) * visibility`, where `band` is the inverted smoothstep of `size` and `feather` (`1` inside the edge). If `ramp` is specified, its evaluated color multiplier replaces `band`.
+  - Slots with negligible specular contribution (e.g., pure Lambertian surfaces) emit no highlight.
+  - Highlights are summed across all slots and blended with physical direct specular via `physical + (stylized - physical) * specular`.
+  - Physical specular is split into **direct specular** (sum of per-slot `specular * cos * visibility`, clamped by total physical specular) and **reflections** (the remainder: object and environment reflections). `specular` blends only direct specular; reflections remain scaled by `1 - hybridSurface.reflection` (default `0` retains all reflections).
+  - Approximation: because the area-light/environment slot aggregates multiple lights, `cos` uses the average direction. BSDF-sampled hits on those two light types remain in the reflection portion, so a bright sun disk can leave a slight residual glint (point, spot, and directional lights have dedicated slots and are exact).
+- **`rimLight`** adds a rim term to the final color using normal `N`, view vector `V`, and per-slot light direction `L`:
+  - Band: `smoothstep` of `x = 1 - max(N·V, 0)` with threshold `1 - width` and softness `feather`. Larger `width` extends further inward.
+  - Light alignment: `lerp(1, saturate(N·L), followLight)`.
+  - Light share: per-slot luminance contribution (diffuse + specular) divided by total contribution across slots (sums to `1`, so multiple lights do not over-brighten the rim).
+  - Additive output: `color * strength * band * sum(share * alignment * visibility)`. Shadowed lights (low visibility) do not contribute rim light.
+- **`toonRamp`** is active only when `hybridSurface.diffuse > 0`, blending physical diffuse with toon-quantized diffuse by `diffuse`.
+- **`shadowPalette`** is active only when `hybridSurface.shadow > 0`, scaling its grading strength by `shadow`:
+  - Shadow weight `w` measures how much direct diffuse falls short of unoccluded illumination (`0` = fully lit, `1` = deep shadow). Direct and indirect diffuse are each blended via `before + (graded - before) * w * shadow`.
+  - Hue, saturation, and value operate in HSV with `V = max(R, G, B)`. Pure black remains black after grading (for materials with pure black direct shadows, tint shadows via the darkest band of `toonRamp`).
+- **`hybridSurface.gi`** flattens indirect diffuse by blending it toward `albedo * constant_material_ambient` with weight `gi`. The per-material constant ambient is computed per frame across all pixels of that material as `sum(indirect_diffuse) / sum(albedo)` per channel, applied before downstream layers (`shadowPalette`, etc.). Objects sharing a material share this value, and it varies with camera view (temporal stabilization is handled in M8).
+- Active features are all `hybridSurface` components (`outline` paired with `outlineStyle`), `toonRamp`, `shadowPalette`, `rimLight`, `stylizedSpecular`, `outlineStyle`, `faceShadow`, `hairHighlight`, and `matcap`.
+- Layers execute in the order authored on the material. Multiple layers of the same type execute sequentially in IR (the glTF extension allows one per type).
+- Palette and tint colors are authored in linear Rec.709 (matching glTF color factors) and converted to the working color space on import.
+- Reference mode loads the extension without applying it (ADR-0008); Reference output is identical whether or not the extension is present.
+- Adding a material with this extension increments the Scene's `stylization` revision.
 
-## 検証
+## Validation
 
-取り込み時に `StylizationLayer::validate` と同じ規則で検査する。JSON Schema で表せない次の条件も含む。
+Import validates using the same rules as `StylizationLayer::validate`, including constraints that cannot be expressed in JSON Schema:
 
-- `thresholds` が厳密に増加する
-- `palette` の長さが `thresholds` の長さ + 1 になる
-- `rimLight.color` と `rimLight.strength` が 0 以上の有限値になる
-- `stylizedSpecular.color` と `stylizedSpecular.strength` が 0 以上の有限値になる。`stylizedSpecular.shape` が `"band"`・`"ellipse"`・`"texture"` のどれかで、`"texture"` のときは `texture.index` がある。`stretch` が 0.1〜10、`angle` が −180〜180
-- `stylizedSpecular.ramp` は `toonRamp` と同じ規則で検査する
-- `outlineStyle.color` が 0 以上の有限値になる
+- `thresholds` must be strictly increasing.
+- `palette.length` must equal `thresholds.length + 1`.
+- `rimLight.color` and `rimLight.strength` must be finite and >= 0.
+- `stylizedSpecular.color` and `stylizedSpecular.strength` must be finite and >= 0; `stylizedSpecular.shape` must be `"band"`, `"ellipse"`, or `"texture"` (requiring `texture.index` for `"texture"`); `stretch` in 0.1–10; `angle` in -180 to 180.
+- `stylizedSpecular.ramp` must pass the same validation rules as `toonRamp`.
+- `outlineStyle.color` must be finite and >= 0.
 
-範囲外の値や上の条件違反は、そのファイルの取り込みエラーにする（黙って丸めない）。未知のプロパティは警告して無視する。
+Out-of-range values or constraint violations fail import with an error (never silently clamped). Unknown properties emit a warning and are ignored.
 
-## 例
+## Example
 
 ```json
 {
@@ -226,21 +226,21 @@ UV の `+V` 方向から導いた毛流れ接線を使う Kajiya-Kay 型の異�
 }
 ```
 
-## 未決
+## Open Items
 
-- 楕円・手描き風のハイライト形状（REQ-STY-004）。楕円は接線、手描き風はテクスチャが要る
+- Historical note: elliptical and hand-painted highlight shapes (REQ-STY-004) were originally listed as open pending tangent/texture support and have since been implemented above (`"ellipse"` and `"texture"`).
 
-## 決定済みの近似
+## Decided Approximations
 
-- 間接影: 間接拡散そのものに補正をかけ、影の度合いで重みを付ける。間接光の遮蔽（AO 的）は取らない。取るのは M2 の範囲外
-- ライトスロットは 4 枠（`LIGHT_SLOTS`）。点・平行・スポット光は強さ（色の輝度 × `intensity`）の降順に slot 0〜2 へ入れ、4 個目以降（弱い光）は slot 2 に合算する。強さが同じなら元の順を保つ。割り当てはシーン単位で、画素ごとには変わらない（段の境界が跳ねない）。強さは距離とスポットの角度を無視した近似。発光三角形と環境光は slot 3 に同居する
-- 面光源・環境光: slot 3 の ramp 入力は、サンプルごとの cosθ × 遮蔽を寄与で重み付けして平均した値。代表方向は持たない
-- Visibility AOV: 直接光の輝度で重み付けした、遮蔽されていない割合（lit / total）
+- **Indirect shadows**: Color grading is applied directly to indirect diffuse weighted by shadow factor rather than computing a separate indirect occlusion/AO pass (separate indirect AO is outside M2 scope).
+- **Light slots**: Fixed at 4 slots (`LIGHT_SLOTS`). Point, directional, and spot lights are sorted descending by power (`luminance(color) * intensity`) into slots 0–2, with the 4th and weaker lights merged into slot 2 (preserving original order on ties). Assignment is scene-wide rather than per-pixel so band boundaries never jump across pixels. Power ranking approximates importance without distance or cone attenuation. Emissive triangles and environment light share slot 3.
+- **Area lights and environment lighting**: Slot 3's ramp input is the contribution-weighted sample average of `cos(theta) * occlusion`; it does not store a single representative direction.
+- **Visibility AOV**: Unoccluded fraction (`lit / total`) weighted by direct-light luminance.
 
-## 既知の制限
+## Known Limitations
 
-- ライトスロットは、拡散 `u`・鏡面 `s`・光の方向・可視性を持つ。複数の光を 1 つのスロットにまとめた場合（点・平行・スポットが 4 つ以上、または面光源・環境光）、方向は平均になる。RimLight の向きは曖昧になり、方向が打ち消し合うと弱まる
-- 環境マップがあるとき、輝度の上位 1% の画素群のエネルギー加重平均から仮想の主光源（方向と、その方向を向いた面の放射照度）を求め、slot 3 の環境光の代わりに入れる（ADR-0020）。物理の照明は変えない。方向が決まらない（群の平均方向ベクトルが短い、または群が全体の平均の 1.5 倍に満たない。一様な空）ときは出さず、環境光は従来どおり slot 3 の平均になる。World の背景色だけ（環境マップなし）の照明には仮想の主光源はない。群の取り方は固定値（1%）。複数の強い光が離れてあると、方向はその間を向く。帯状ハイライトの縁は、サンプル数が少ないとざらつく（`feather` を大きくする、サンプル数を増やす、またはデノイズで抑える）。方向・強さ・無効化の上書きは Scene IR（`StylizationWorld`）と Python にあり、glTF 拡張への項目の追加は未定（スキーマの変更なので利用者の確認待ち）
-- 輪郭線の `width` は画素単位なので、解像度を上げると画面に対して細くなる。細い面や、同じ物体の浅い折れ目は拾えないことがある（未検証）。時間的な安定は M8（REQ-STY-009）
-- 光が 4 つ以上あると、強い 2 灯を除く弱い光は slot 2 で平均され、ramp の入力が混ざる。光の順序には依存しない。同じ強さの光が 4 つ以上あると、個別の帯は出せない
-- 画素ごとに寄与の大きい順で割り当てる方式と、環境光の独立スロット、スロット数の増加（8 枠で 1 画素 260 B → 452 B）は見送った。画素ごとの入れ替わりは段の境界が跳ねるため。容量も増える
+- Each light slot stores diffuse `u`, specular `s`, light direction, and visibility. When multiple lights merge into one slot (4+ punctual lights, or area + environment), the stored direction is an average; `rimLight` direction becomes ambiguous and weakens if opposing directions cancel.
+- When an HDRI environment map is present, the energy-weighted average of the top 1% brightest pixels synthesizes a virtual key light (direction and irradiance on a facing surface) that replaces the environment entry in slot 3 (ADR-0020) without altering physical illumination. If no clear direction exists (short mean vector or top-1% luminance below 1.5× the overall mean, e.g., uniform sky), no virtual key light is emitted and slot 3 falls back to the standard average. Solid background colors without an HDRI never generate a virtual key light. The 1% cutoff is fixed; multiple widely separated bright sources average to a direction between them. Sharp highlight bands can appear noisy at low spp (increase `feather`, raise spp, or enable denoising). Overrides for direction, strength, and disabling exist in Scene IR (`StylizationWorld`) and Python; adding them to the glTF extension remains deferred pending schema review.
+- `outlineStyle.width` is specified in pixels, so lines appear thinner at higher resolutions unless scaled. Thin slivers or shallow same-object creases may not always trigger. Temporal stability is addressed in M8 (REQ-STY-009).
+- With 4 or more punctual lights, all lights past the strongest two merge into slot 2 and mix their ramp inputs. Slot assignment is order-independent, but 4+ equal-power lights cannot produce distinct per-light bands.
+- Per-pixel importance-ranked slot assignment, a dedicated environment slot, and expanding to 8 slots (increasing storage from 260 B/px to 452 B/px) were rejected due to per-pixel band popping and memory overhead.

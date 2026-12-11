@@ -1,35 +1,35 @@
-# Aerion A6: DCC 統合・Verion 往復ワークフロー
+# Aerion A6: DCC Integration & Verion Round-Trip Workflow
 
-目標: **Blender ビューポート / IPR での Aerion リアルタイム描画（編集中は Aerion 60 FPS → 静止・最終出力 F12 は Verion Reference / Stylized へシームレス切替）** および **C4D / Maya 等 DCC 向け C API (`verion-capi`) での Verion / Aerion 統一制御** を構築する。
+Goal: Deliver **real-time Aerion viewport/IPR rendering inside Blender (60 FPS Aerion during interactive edits -> seamless handoff to Verion Reference/Stylized when idle or on F12 final render)** and **unified Verion/Aerion control via the C API (`verion-capi`) for Cinema 4D, Maya, and other DCCs**.
 
-前提: Aerion A0〜A4 完了（`aerion-core`, `aerion-metal`, `shaders/aerion/*`）。Verion M6（Blender 連携）・M8（Temporal / Motion Blur）完了。
+Prerequisites: Aerion A0–A4 complete (`aerion-core`, `aerion-metal`, `shaders/aerion/*`); Verion M6 (Blender integration) and M8 (Temporal / Motion Blur) complete.
 
-## アーキテクチャ（往復ワークフロー）
+## Architecture (Round-Trip Workflow)
 
 ```mermaid
 flowchart LR
-    S[verion_scene::Scene] -->|take_changes + merge| VP[verion_pending]
-    S -->|take_changes + merge| AP[aerion_pending]
-    AP -->|編集中 60 FPS| AE[AerionRenderer: V-Buf + RT + GI + SVGF]
-    VP -->|静止自動ハンドオフ / F12 最終| VE[Verion Session: PT Reference / Stylized]
-    AE --> OUT[Blender Viewport / C API Frame]
+    S["verion_scene::Scene"] -->|"take_changes + merge"| VP["verion_pending"]
+    S -->|"take_changes + merge"| AP["aerion_pending"]
+    AP -->|"Interactive Edits 60 FPS"| AE["AerionRenderer: V-Buf + RT + GI + SVGF"]
+    VP -->|"Idle Auto-Handoff / F12 Final"| VE["Verion Session: PT Reference / Stylized"]
+    AE --> OUT["Blender Viewport / C API Frame"]
     VE --> OUT
 ```
 
-## 表
+## Tasks
 
-| # | Phase | 項目 | 状態 |
+| # | Phase | Item | Status |
 |---|---|---|---|
-| 1 | A6 | `verion_scene::Changes::merge` と `verion_render::Session::apply_changes` による共有シーン二重差分同期 | 完了 |
-| 2 | A6 | `verion-py` への Aerion エンジン統合（`engine="aerion"`, `aerion={...}`, `aerion_available()`, 同一 `Engine` での Aerion↔Verion 往復切替・`test_render.py` 検証） | 完了 |
-| 3 | A6 | `verion-capi` への Aerion 統一 C API 統合（`VerionBackendEngine`, `VerionRenderSettings` 拡張, `verion_aerion_available()`, `verion.h` 更新, `capi.rs` 往復テスト） | 完了 |
-| 4 | A6 | Blender アドオン統合（`viewport_engine`: `AUTO` / `AERION` / `VERION`、静止時自動 Verion ハンドオフ、Aerion GI/SVGF/GTAO UI、ステータスバー GPU 時間表示、F12 最終出力での Verion 切替、Blender 4.5 / 5.2 実機テスト） | 完了 |
-| 5 | A6 | カメラ DoF（Aerion 24-tap Vogel spiral 薄レンズ Bokeh DoF ＋ Blender カメラビュー連動）・シネマティックポストプロセス（Contrast / Vignette / Film Grain / Sharpen）・Aerion FXAA 3.11 | 完了 |
-| 6 | A6 | 実制作シーン品質引き上げ（`splash32.blend` で EEVEE / Cycles と直接比較検証）: NumPy 高速ノード評価（`ColorRamp` / `Mix` / `Math` Alpha 等）、`ShaderNodeBump`・3D 頂点ディスプレイスメント、`Generated`/`Mapping` UV 自動合成、ネイティブ SSS（`subsurface`, `subsurface_radius`）、シャドウ付き Beer-Lambert 水ボリューム吸収、Aerion マルチレイヤー透過合成・連続アルファ GI・短距離マルチバウンス GTAO | 完了 |
+| 1 | A6 | Shared-scene dual incremental sync via `verion_scene::Changes::merge` and `verion_render::Session::apply_changes` | Done |
+| 2 | A6 | Integrate Aerion into `verion-py` (`engine="aerion"`, `aerion={...}`, `aerion_available()`, round-trip Aerion <-> Verion switching on one `Engine`, verified in `test_render.py`) | Done |
+| 3 | A6 | Integrate unified Aerion controls into `verion-capi` (`VerionBackendEngine`, extended `VerionRenderSettings`, `verion_aerion_available()`, updated `verion.h`, round-trip tests in `capi.rs`) | Done |
+| 4 | A6 | Blender add-on integration (`viewport_engine`: `AUTO` / `AERION` / `VERION`, automatic idle handoff to Verion, Aerion GI/SVGF/GTAO UI, status-bar GPU time readout, F12 final switch to Verion, live tests on Blender 4.5 / 5.2) | Done |
+| 5 | A6 | Camera DoF (Aerion adaptive Vogel-disk thin-lens Bokeh DoF synced with Blender camera view), cinematic post-processing (Contrast, Vignette, Film Grain, Sharpen), screen-space Motion Blur, and Aerion FXAA 3.11 | Done |
+| 6 | A6 | Production scene quality pass (benchmarked directly against EEVEE / Cycles on `splash32.blend`): fast NumPy node evaluation (`ColorRamp`, `Mix`, `Math` Alpha, etc.), `ShaderNodeBump` & 3D vertex displacement, automatic `Generated`/`Mapping` UV synthesis, native SSS (`subsurface`, `subsurface_radius`), sunlit Beer-Lambert water volume absorption, Aerion multi-layer transparency, continuous-alpha GI, and short-range multi-bounce GTAO | Done |
 
-## 完了条件
+## Exit Criteria
 
-- [x] `verion-py` で同一 `verion.Engine` 上で Aerion リアルタイム描画と Verion Reference / Stylized 描画を差分更新付きで往復できる（`scripts/py_test.sh` パス: Python 3.12 / Blender 4.5.15 LTS / Blender 5.2.3 LTS 各 10/10 OK）
-- [x] `verion-capi` で C ABI 経由の Aerion 描画と Verion Reference 往復が動作し、`physical` メタデータ（Aerion=`false`、Verion Reference=`true`）が正しく分離される（`cargo test -p verion-capi` パス）
-- [x] Blender 4.5 LTS / 5.2 上で `AUTO`（操作中 Aerion → 静止後 Verion PT ハンドオフ）・`AERION`（常時リアルタイム GI）・F12 最終出力（Verion PT）の往復が破綻なく動作する（`scripts/blender_test.sh` パス）
-- [x] Blender 3.2 公式スプラッシュシーン（180 万ポリゴン・雲/鳥/航跡アルファ板・氷河ディスプレイスメント・雪 SSS・水ボリューム）で変換警告 0 件を達成し、EEVEE / Cycles GPU 基準と同等以上のルックを Verion PT・Aerion 双方で確認した
+- [x] `verion-py` round-trips cleanly between real-time Aerion and Verion Reference / Stylized on a single `verion.Engine` with incremental updates (`scripts/py_test.sh` passes 10/10 across Python 3.12, Blender 4.5.15 LTS, and Blender 5.2.3 LTS).
+- [x] `verion-capi` runs Aerion and Verion Reference round-trips via C ABI with proper `physical` metadata separation (Aerion = `false`, Verion Reference = `true`; `cargo test -p verion-capi` passes).
+- [x] Blender 4.5 LTS and 5.2 execute `AUTO` (Aerion while interacting -> Verion PT handoff when idle), `AERION` (continuous real-time GI), and F12 final renders (Verion PT) without artifacts (`scripts/blender_test.sh` passes).
+- [x] Official Blender 3.2 splash scene (1.8M polygons, cloud/bird/wake alpha cards, displaced glacier, snow SSS, water volume) converts with 0 warnings and achieves look quality matching or exceeding EEVEE / Cycles GPU baselines in both Verion PT and Aerion.

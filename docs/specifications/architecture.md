@@ -1,31 +1,99 @@
-# アーキテクチャ
+# Architecture
 
-クレートの依存方向を定める（REQ-INFRA-001）。クレートは `crates/` に置き、名前は `verion-` で始める。構成の元は草案 §10 で、必要になった時点でクレートを足す。
+This document defines the crate dependency direction for the workspace (REQ-INFRA-001). Crates live under `crates/`, prefixed with `verion-` for the path tracer and shared core or `aerion-` for the companion real-time hybrid engine. Originally derived from the early architecture draft §10, new crates are added only when a clear architectural boundary requires them.
 
-## 依存の方向
+## Dependency Direction
 
+```mermaid
+flowchart BT
+    scene[verion-scene]
+    denoise[verion-denoise]
+
+    gpu[verion-gpu] --> scene
+    stylize[verion-stylization] --> scene
+    io[verion-render-io] --> scene
+
+    render[verion-render] --> gpu
+    render --> scene
+    render --> stylize
+    render --> denoise
+
+    metal[verion-gpu-metal] --> gpu
+    metal --> scene
+    vulkan[verion-gpu-vulkan] --> gpu
+    vulkan --> scene
+
+    acore[aerion-core] --> gpu
+    acore --> scene
+    ametal[aerion-metal] --> acore
+    ametal --> metal
+    ametal --> gpu
+    ametal --> scene
+
+    cli[verion-render-cli] --> render
+    cli --> io
+    cli --> metal
+    cli --> vulkan
+
+    viewer[verion-viewer] --> render
+    viewer --> io
+    viewer --> metal
+    viewer --> vulkan
+    viewer --> ametal
+
+    capi[verion-capi] --> render
+    capi --> io
+    capi --> metal
+    capi --> vulkan
+    capi --> ametal
+
+    py[verion-py] --> render
+    py --> io
+    py --> metal
+    py --> vulkan
+    py --> ametal
 ```
-verion-scene ─> verion-gpu（契約と共有型）<─ verion-gpu-metal / verion-gpu-vulkan
-                     ^                              ^
-                     └── render-cli / viewer ───────┘（OS ごとに Backend を 1 つ選ぶ）
-```
 
-矢印は Cargo の依存の向き。`verion-integrator` と `verion-material` は必要になった時点で足す。
+Arrows indicate Cargo dependency direction (`A --> B` means `A` depends on `B`). Platform-specific backends (`verion-gpu-metal` and `aerion-metal` on macOS; `verion-gpu-vulkan` on non-macOS targets) are selected via `cfg(target_os = ...)` dependencies.
 
-- `verion-scene`、`verion-geometry`、`verion-material` は GPU API に依存しない。入力形式（glTF など）の型も公開 API に出さない
-- `verion-stylization` は Stylization Pass（ADR-0008、REQ-STY-007）を持つ。`verion-scene` だけに依存し、GPU API には依存しない。Backend が出す AOV を入力に最終色を合成し、Reference モードは呼ばない
-- `verion-gpu` が Backend の共通の契約（`RayTracingBackend` と `Accumulation`。`NeuralBackend` と Capabilities は必要になった時点で足す）と、契約をまたぐ型（`Integrator`、`Adaptive`、`Aovs`、`LightingAovs`、`MemoryUsage`）を持つ。GPU API に依存しない。抽象は最小限にし、バッファや同期の違いは隠しすぎない。エラーは Backend ごとの型（`RayTracingBackend::Error`）
-- CLI と Viewer は `verion-gpu` の trait だけを使い、Backend は OS ごとの型別名（`type Backend = verion_gpu_metal::Renderer` など）で 1 つ選ぶ
-- `verion-gpu-metal` と `verion-gpu-vulkan` は互いに依存しない。GPU API を直接呼ぶので、`unsafe` を使ってよいのはこの 2 つのクレートと `verion-denoise` だけ
-- `verion-denoise` は OIDN（ADR-0013）を実行時に読み込む（`libloading`）。C API を呼ぶので `unsafe` を許す。GPU API にも他の Verion クレートにも依存しない。OIDN が無い環境でもビルドでき、デノイズだけが使えない。読み込み先は `VERION_OIDN_LIB`、既定の検索パス、Homebrew の順
-- `verion-render-io` が入力（glTF）と出力（画像）を扱い、`verion-scene` に依存する。glTF の型はこのクレートの外へ出さない。`verion-scene` は逆に `verion-render-io` を知らない
-- シェーダーは Slang で `shaders/` に置き、Backend ごとに MSL と SPIR-V へ変換する。1 ファイル 1 エントリポイント（ファイル名と同名）で、共通部は `shaders/include/` に置く。パストレーサは `include/pt_core.slang`（バインド 0〜18 とパスの各段、Adaptive Sampling の判定 `pixelActive`）を Megakernel（`pathtrace`）と Wavefront（`wf_*`、バインド 19 以降は `include/wf_state.slang`）が共有する
+## Crates
 
-## 検査
+### GPU-Independent Core & I/O
 
-- `unsafe` の制限は、ワークスペースの lint（`unsafe_code = "deny"`）と、GPU クレート側の上書きで守る
-- クレート間の依存規則を機械的に検査する `deps` タスクは、クレートが増えた時点で `mise.toml` に足す
+- **`verion-scene`**: Core Scene, Material, Light, Camera, Animation, and Stylization IR along with `Changes` diff tracking and revisions. Has no GPU API dependencies and does not expose input format types (such as glTF) in its public API.
+- **`verion-stylization`**: Implements the CPU reference Stylization Pass and PostProcess pipeline (ADR-0008, REQ-STY-007). Depends only on `verion-scene` with no GPU API dependencies. Composites final colors from backend-produced AOVs and is bypassed in Reference mode.
+- **`verion-denoise`**: Dynamically loads Intel OIDN (ADR-0013) at runtime via `libloading`. Calls the C API, so `unsafe` is permitted here. Depends on neither GPU APIs nor any other workspace crate. Builds cleanly even when OIDN is absent (denoising simply reports unavailable). Library search order: `VERION_OIDN_LIB`, default system paths, Homebrew paths.
+- **`verion-render-io`**: Handles scene input (glTF 2.0 + `VERION_materials_stylization` + animations) and image I/O (EXR multi-channel output, PNG/HDR/EXR loading). Depends on `verion-scene`. Keeps glTF types private to this crate; `verion-scene` has no knowledge of `verion-render-io`.
 
-## GPU を使うテスト
+### GPU Contract & Backends
 
-GitHub のホストランナーには GPU がない。CI は GPU 不要の検査だけを回し、GPU を使うテストとベンチは開発機（M4 Pro、M5、RTX 3080）で実行する。
+- **`verion-gpu`**: Defines the minimal backend contract (`RayTracingBackend` and `Accumulation`) and cross-boundary types (`Integrator`, `Adaptive`, `Aovs`, `LightingAovs`, `MemoryUsage`, `UpdatePlan`, scene packing, readback, and GPU stylization uniforms). Depends only on `verion-scene`, not on any GPU API. Keeps abstractions thin without hiding buffer or synchronization differences; errors are backend-specific via `RayTracingBackend::Error`.
+- **`verion-gpu-metal`**: Native Metal backend (`objc2-metal`, macOS). Implements `RayTracingBackend` (hardware ray tracing BLAS/TLAS, Megakernel, Wavefront, ReSTIR DI+GI, NRC, GPU Stylization & PostProcess). Depends on `verion-gpu` and `verion-scene`; never depends on `verion-gpu-vulkan`.
+- **`verion-gpu-vulkan`**: Native Vulkan backend (`ash` + `gpu-allocator`, Windows/Linux). Implements `RayTracingBackend` from the same Slang shaders compiled to SPIR-V. Depends on `verion-gpu` and `verion-scene`; never depends on `verion-gpu-metal`.
+
+### Render Orchestration & Companion Real-Time Engine (Aerion)
+
+- **`verion-render`**: High-level render `Session`, Reference vs. Interactive/Stylized mode enforcement, temporal stabilization, OIDN orchestration, and progressive accumulation. Depends on `verion-gpu`, `verion-scene`, `verion-stylization`, and `verion-denoise`.
+- **`aerion-core`**: GPU-independent core of the companion real-time hybrid renderer Aerion: Frame Graph (Pass DAG), camera/frustum matrices, `RenderScene` contracts, GI/SVGF/culling options, and `AdaptiveQualityScheduler`. Depends on `verion-gpu` and `verion-scene`.
+- **`aerion-metal`**: Native Metal implementation of Aerion (macOS): Visibility Buffer rasterization, GPU-driven Frustum/Hi-Z indirect culling, Hardware RayQuery direct lighting & shadows, Screen-Space + Hardware RayQuery + Spatial Hash Grid dynamic GI, GTAO, SVGF temporal/spatial denoising, and direct reuse of Verion's `stylize.slang` and `postprocess.slang`. Depends on `aerion-core`, `verion-gpu-metal`, `verion-gpu`, and `verion-scene`.
+
+### Frontends & Bindings
+
+- **`verion-render-cli`**: Offline and sequence CLI renderer (`render-cli`). Programs against `verion-gpu` traits and `verion-render::Session`, selecting the backend per OS (`--backend metal|vulkan`).
+- **`verion-viewer`**: Interactive desktop viewer (`winit` + `egui`, ADR-0012). Supports both Verion PT and Aerion (on macOS) with real-time AOV inspection, Stylization editing, DoF/Motion Blur controls, and glTF animation playback.
+- **`verion-capi`**: C ABI library (`cdylib` + `staticlib`) with `cbindgen`-generated `include/verion.h` for external DCC integrations (Cinema 4D, Maya, etc.), exposing unified Verion PT and Aerion control. Permits `unsafe` for the `extern "C"` FFI boundary.
+- **`verion-py`**: PyO3 (`abi3`) Python bindings used by the Blender add-on (`plugins/blender/verion_blender/`) and standalone Python scripts, supporting seamless Aerion viewport rendering and Verion PT final/handoff rendering.
+
+### Shaders
+
+- All GPU shaders are written once in Slang under `shaders/` (Verion path tracer/postprocess in `shaders/`, Aerion passes in `shaders/aerion/`, shared modules in `shaders/include/`) and compiled per backend to MSL (`crates/verion-gpu-metal/shaders/`, `crates/aerion-metal/shaders/`) and SPIR-V (`crates/verion-gpu-vulkan/shaders/`).
+- Each shader file exposes a single entry point matching its filename. The path tracer shares `shaders/include/pt_core.slang` (bindings 0–18, path stages, Adaptive Sampling `pixelActive`) between Megakernel (`pathtrace.slang`) and Wavefront (`wf_*.slang`, with bindings 19+ defined in `shaders/include/wf_state.slang`).
+
+## Enforcement
+
+- The workspace lint sets `unsafe_code = "deny"`. Only crates that directly call GPU or C FFI APIs override this with `unsafe_code = "allow"`: `verion-gpu-metal`, `verion-gpu-vulkan`, `aerion-metal`, `verion-denoise`, and `verion-capi`.
+- A mechanical `deps` verification task in `mise.toml` can be added to enforce crate dependency rules automatically as the workspace evolves.
+
+## GPU Testing
+
+GitHub-hosted CI runners have no GPU. CI runs GPU-independent checks (`mise run check`: fmt, clippy, deny, and unit tests), while GPU tests (`mise run test:gpu`) and benchmarks (`mise run bench`) run locally on development machines (Apple M4 Pro, Apple M5, NVIDIA RTX 3080).

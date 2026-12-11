@@ -1,39 +1,39 @@
-# ADR-0028: Aerion A3 の分離 Temporal 安定化（SVGF）と内部解像度アップスケーリング設計
+# ADR-0028: Aerion A3 Decoupled Temporal Stabilization (SVGF) and Internal-Resolution Upscaling Design
 
-- 日付: 2026-12-11
-- 状態: 採用
-- 関連: [docs/implementation/aerion/roadmap.md](../implementation/aerion/roadmap.md), [docs/implementation/aerion/A3-temporal-upscaling/README.md](../implementation/aerion/A3-temporal-upscaling/README.md)
+- Date: 2026-12-11
+- Status: Accepted
+- Related: [docs/implementation/aerion/roadmap.md](../implementation/aerion/roadmap.md), [docs/implementation/aerion/A3-temporal-upscaling/README.md](../implementation/aerion/A3-temporal-upscaling/README.md)
 
-## 背景
+## Context
 
-Aerion A0〜A2 では Raster Visibility Buffer + Hardware RayQuery 直接光 + Verion 共通 `shaders/stylize.slang` / `postprocess.slang` を 1080p 110 FPS で接続した。しかし 1 フレーム当たりのサンプル数が少ないエリアライト影や、続く A4 の 1 ray/px 動的 GI ではフレーム間ノイズとちらつきが課題となる。また、高負荷シーン・GI 導入時に 1080p 60 FPS を維持するには内部解像度スケーリングが必要である。
+In Aerion A0–A2, we connected the Raster Visibility Buffer, Hardware RayQuery direct lighting, and Verion's shared `shaders/stylize.slang` / `postprocess.slang` running at 1080p 110 FPS. However, low-spp area-light shadows and the upcoming 1 ray/px dynamic GI in A4 exhibit inter-frame noise and flicker. Maintaining 1080p 60 FPS on heavier scenes and with GI enabled also requires internal-resolution scaling.
 
-## 検討した選択肢
+## Options Considered
 
-1. **案 A（MetalFX Temporal Upscaler を最終 RGB に適用）**
-   - `stylize.slang` / `postprocess.slang` の後段に MetalFX を挿す構成。
-   - 課題: (1) `objc2-metal-fx` 等の追加依存が必要で Metal 専用（Vulkan と乖離する）、(2) 輪郭線や硬い Toon 階調境界の後に時間補間・アップスケールをかけるとアニメ調の線が滲み・二重化しやすい。
-2. **案 B（Slang 単一実装の 2D テクスチャ SVGF + ネイティブ V-Buffer 分離 Joint-Bilateral アップサンプル → ネイティブ Stylize/Outline）**
-   - V-Buffer（0.07 ms）と G-Buffer・`stylize.slang`・`postprocess.slang` は常にネイティブ出力解像度で実行する。
-   - 照明成分（`Direct` / `Indirect` / `Specular` + `Moments`）だけを内部解像度（`render_scale ∈ [0.5, 1.0]`）の 2D タイル `RGBA16Float` テクスチャ上で SVGF（Motion Vector 再投影＋法線・深度・ID 遮蔽棄却＋log-radiance 3×3 分散クランプ＋Edge-Avoiding À-Trous）で安定化し、ネイティブ解像度の G-Buffer をガイドとした Joint-Bilateral アップサンプル後に `stylize.slang` / `postprocess.slang` へ渡す。
+1. **Option A (Apply MetalFX Temporal Upscaler to Final RGB)**
+   - Insert MetalFX downstream of `stylize.slang` and `postprocess.slang`.
+   - Drawbacks: (1) requires extra Metal-only dependencies such as `objc2-metal-fx` (diverging from Vulkan), and (2) temporal reprojection and upscaling after crisp outlines and hard toon ramp boundaries blurs and ghosts anime-style lines.
+2. **Option B (Single-Source Slang 2D-Texture SVGF + Native V-Buffer Decoupled Joint-Bilateral Upsample -> Native Stylize/Outline)**
+   - Always run V-Buffer (0.07 ms), G-Buffer, `stylize.slang`, and `postprocess.slang` at native output resolution.
+   - Stabilize only the lighting components (`Direct` / `Indirect` / `Specular` + `Moments`) at internal resolution (`render_scale ∈ [0.5, 1.0]`) on tiled 2D `RGBA16Float` textures via SVGF (Motion-Vector reprojection + normal/depth/ID disocclusion rejection + log-radiance 3x3 variance clamping + edge-avoiding À-Trous), then perform a Joint-Bilateral upsample guided by the native-resolution G-Buffer before feeding `stylize.slang` and `postprocess.slang`.
 
-## 実測結果（Apple M4 Pro・`crates/aerion-metal/tests/a3_temporal.rs`）
+## Measurements (Apple M4 Pro, `crates/aerion-metal/tests/a3_temporal.rs`)
 
-1. **時間安定性（`scenes/cornell_box.gltf` 256×256・エリアライト 2 サンプル）**:
-   - Temporal OFF フレーム間ちらつき: `0.01707`
-   - SVGF Temporal + À-Trous ON: `0.00043`（**39.6× 低減**）
-   - 移動カメラ時の未安定化参照との差分 MAE: `0.0128`（ゴーストなし）
-2. **メモリレイアウト最適化の効果（`scenes/toon_compare.gltf` 1080p Stylized + SVGF）**:
-   - 当初の 65-float AoS バッファ直接フィルタ: Native 1080p **46.22 ms (22 FPS)** / 0.67×→1080p **37.10 ms (27 FPS)**（ストライド 260 B によるキャッシュライン増幅が支配的）
-   - **2D タイル `RGBA16Float` テクスチャ化 + `StorageModePrivate` + 専用 `resolve_gbuffer` + 非アクティブライトスロットスキップ後**:
-     - Native 1080p (`1.0×`): **16.02 ms (62 FPS)**（`V:0.07 R:6.04 T:1.84 A:1.61 U:3.05 S:2.75 P:0.67`）
-     - Decoupled `0.67×→1080p` (`1280×720` 照明 → `1920×1080` Stylize/Outline): **15.86 ms (63 FPS)**（`V:0.07 G:3.49 R:3.26 T:0.85 A:0.73 U:3.99 S:2.79 P:0.68`）
-     - Native とのルック差分: **`MAE = 0.0009`**、ネイティブ `object_id` / `material_id` は **100% 一致**（輪郭線・Toon 境界のにじみゼロ）
+1. **Temporal stability (`scenes/cornell_box.gltf`, 256x256, 2 area-light samples)**:
+   - Inter-frame flicker with Temporal OFF: `0.01707`
+   - With SVGF Temporal + À-Trous ON: `0.00043` (**39.6x reduction**)
+   - MAE vs. unstabilized reference under camera motion: `0.0128` (no ghosting)
+2. **Memory-layout optimization impact (`scenes/toon_compare.gltf`, 1080p Stylized + SVGF)**:
+   - Initial direct filtering on a 65-float AoS buffer: Native 1080p **46.22 ms (22 FPS)** / 0.67x->1080p **37.10 ms (27 FPS)** (dominated by cache-line amplification from the 260 B stride).
+   - **After moving to 2D tiled `RGBA16Float` textures + `StorageModePrivate` + dedicated `resolve_gbuffer` + inactive light-slot skipping**:
+     - Native 1080p (`1.0x`): **16.02 ms (62 FPS)** (`V:0.07 R:6.04 T:1.84 A:1.61 U:3.05 S:2.75 P:0.67`)
+     - Decoupled `0.67x->1080p` (`1280x720` lighting -> `1920x1080` Stylize/Outline): **15.86 ms (63 FPS)** (`V:0.07 G:3.49 R:3.26 T:0.85 A:0.73 U:3.99 S:2.79 P:0.68`)
+     - Visual delta vs. Native: **`MAE = 0.0009`**, native `object_id` / `material_id` **100% identical** (zero blurring of outlines or toon boundaries).
 
-## 決定
+## Decision
 
-**案 B（Slang 2D テクスチャ SVGF + 分離 Joint-Bilateral アップサンプル）を採用する。**
+**Adopt Option B (Slang 2D-texture SVGF + decoupled Joint-Bilateral upsampling).**
 
-- 新規外部クレート不要で、将来 A5 の Vulkan バックエンドでも同一 Slang シェーダーがそのまま動く。
-- 2D タイル `RGBA16Float` テクスチャで SVGF 全体（Temporal + À-Trous）が 720p で **1.58 ms**、1080p でも **3.45 ms** に収まり、A4 の 1 ray/px 動的 GI のデノイズ基盤としてそのまま再利用できる。
-- MetalFX の評価は、将来フォトリアル専任モードで超高倍率（0.5× 未満）アップスケールが必要になった際の Research 項目へ送る。
+- Adds no external crates and runs the identical Slang shaders unmodified on the upcoming A5 Vulkan backend.
+- Using 2D tiled `RGBA16Float` textures keeps full SVGF (Temporal + À-Trous) at **1.58 ms** at 720p and **3.45 ms** at 1080p, directly serving as the denoising backbone for A4's 1 ray/px dynamic GI.
+- Defer MetalFX evaluation to a future Research item if a dedicated photoreal mode ever requires ultra-aggressive upscaling (< 0.5x).
