@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{ColorSpace, Image, Material, Mesh};
+use crate::{ColorSpace, Image, Material, Mesh, Volume, VolumeError};
 
 /// Row-major 3x4 affine transform.
 pub type Transform = [[f32; 4]; 3];
@@ -21,11 +21,13 @@ pub struct InstanceId(u32);
 pub struct LightId(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeId(u32);
 
 macro_rules! id_index {
     ($($t:ty),*) => {$(impl $t { pub fn index(self) -> usize { self.0 as usize } })*};
 }
-id_index!(MeshId, MaterialId, InstanceId, LightId, ImageId);
+id_index!(MeshId, MaterialId, InstanceId, LightId, ImageId, VolumeId);
 
 /// A placed copy of a mesh with a material.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -204,6 +206,7 @@ fn mark<T: Ord>(list: &mut Vec<T>, id: T) {
 pub enum SceneError {
     /// An instance refers to a mesh or material that is not in this scene.
     DanglingReference(&'static str),
+    InvalidVolume(VolumeError),
 }
 
 impl fmt::Display for SceneError {
@@ -212,6 +215,7 @@ impl fmt::Display for SceneError {
             Self::DanglingReference(what) => {
                 write!(f, "instance refers to a {what} that is not in the scene")
             }
+            Self::InvalidVolume(e) => e.fmt(f),
         }
     }
 }
@@ -266,6 +270,7 @@ pub struct Scene {
     images: Vec<Image>,
     instances: Vec<Instance>,
     lights: Vec<Light>,
+    volumes: Vec<Volume>,
     light_extras: Vec<LightExtra>,
     instance_masks: Vec<u32>,
     emit_masks: Vec<u32>,
@@ -481,6 +486,29 @@ impl Scene {
         self.revisions.lighting += 1;
         self.changes.lights = true;
         self.lights[id.index()] = light;
+    }
+
+    pub fn volumes(&self) -> &[Volume] {
+        &self.volumes
+    }
+
+    /// Adds a participating medium after [`Volume::validate`]. Volumes travel with the lights, so
+    /// adding or replacing one is a lighting change.
+    pub fn add_volume(&mut self, volume: Volume) -> Result<VolumeId, SceneError> {
+        volume.validate().map_err(SceneError::InvalidVolume)?;
+        self.revisions.lighting += 1;
+        self.changes.lights = true;
+        self.volumes.push(volume);
+        Ok(VolumeId(self.volumes.len() as u32 - 1))
+    }
+
+    /// Replaces a volume (a new simulation frame, say). Set `density_scale` and emission to 0 to hide it.
+    pub fn set_volume(&mut self, id: VolumeId, volume: Volume) -> Result<(), SceneError> {
+        volume.validate().map_err(SceneError::InvalidVolume)?;
+        self.revisions.lighting += 1;
+        self.changes.lights = true;
+        self.volumes[id.index()] = volume;
+        Ok(())
     }
 
     /// Light linking and the IES profile of a light (the defaults when never set).
