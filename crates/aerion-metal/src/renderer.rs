@@ -43,6 +43,10 @@ const SVGF_ATROUS_MSL: &str = include_str!("../shaders/svgf_atrous.metal");
 const UPSAMPLE_LIGHTING_MSL: &str = include_str!("../shaders/upsample_lighting.metal");
 const UPSAMPLE_STYLIZE_MSL: &str = include_str!("../shaders/upsample_stylize.metal");
 const STYLIZE_AMBIENT_TEX_MSL: &str = include_str!("../shaders/stylize_ambient_tex.metal");
+const VOLUME_MARCH_MSL: &str = include_str!("../shaders/volume_march.metal");
+/// Ray-march steps per pixel through the volumes, and per shadow ray toward each light.
+const VOLUME_STEPS: u32 = 64;
+const VOLUME_SHADOW_STEPS: u32 = 8;
 const STYLIZE_AMBIENT_MSL: &str =
     include_str!("../../verion-gpu-metal/shaders/stylize_ambient.metal");
 const STYLIZE_MSL: &str = include_str!("../../verion-gpu-metal/shaders/stylize.metal");
@@ -132,6 +136,7 @@ struct GraphKey {
     compose: bool,
     stylized: bool,
     post: bool,
+    volumes: bool,
 }
 
 struct FrameGraph {
@@ -150,6 +155,7 @@ struct FrameGraph {
     p_atrous: Option<PassId>,
     p_upsample: Option<PassId>,
     p_stylize: Option<PassId>,
+    p_volume: Option<PassId>,
     p_post: Option<PassId>,
 }
 
@@ -592,6 +598,7 @@ pub struct AerionRenderer {
     temporal_pipes: OnceCell<Result<TemporalPipelines, Error>>,
     gi_pipes: OnceCell<Result<GiPipelines, Error>>,
     cull_pipes: OnceCell<Result<CullPipelines, Error>>,
+    volume_pipe: OnceCell<Result<Obj<dyn MTLComputePipelineState>, Error>>,
     indirect_args: Option<(usize, Obj<dyn MTLBuffer>)>,
     cull_counters: Obj<dyn MTLBuffer>,
     last_view_proj: Option<[[f32; 4]; 4]>,
@@ -702,6 +709,7 @@ impl AerionRenderer {
             temporal_pipes: OnceCell::new(),
             gi_pipes: OnceCell::new(),
             cull_pipes: OnceCell::new(),
+            volume_pipe: OnceCell::new(),
             indirect_args: None,
             cull_counters,
             last_view_proj: None,
@@ -763,7 +771,10 @@ impl AerionRenderer {
         let shutter_frac = verion_gpu::pack::shutter_fraction(scene);
         let motion_blur_on = shutter_frac > 0.0 && rscene.prev_view().is_some();
         let aa_on = opts.anti_aliasing;
-        let post_effects = opts.grade.has_effects() || dof_coc > 0.0 || motion_blur_on || aa_on;
+        let volumes_on = rscene.info().volume_count > 0;
+        // Volumes march into the buffer the post pass reads, so they need that pass to reach the output.
+        let post_effects =
+            opts.grade.has_effects() || dof_coc > 0.0 || motion_blur_on || aa_on || volumes_on;
         let need_sty_tables = opts.stylized || post_effects;
         if need_sty_tables {
             let rev = scene.revisions();
@@ -803,7 +814,14 @@ impl AerionRenderer {
             atrous_iters > 0,
             opts.stylized,
             post_on,
+            volumes_on,
         )?;
+        if volumes_on {
+            self.volume_pipe
+                .get_or_init(|| compile_compute(&self.ctx, VOLUME_MARCH_MSL, "volume_march"))
+                .as_ref()
+                .map_err(Clone::clone)?;
+        }
         if cull_on {
             self.cull_pipes
                 .get_or_init(|| CullPipelines::new(&self.ctx))
@@ -1082,6 +1100,8 @@ impl AerionRenderer {
         let temp_pipes = self.temporal_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_pipes = self.stylize_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_tables = self.stylize_tables.as_ref();
+        let volume_pipe = self.volume_pipe.get().and_then(|r| r.as_ref().ok());
+        let volume_params = volume_params(rscene, w, h);
         let dummy_stats = &self.dummy_stats;
         let empty_ext = HashMap::new();
 
@@ -1847,6 +1867,38 @@ impl AerionRenderer {
                     dispatch_2d(&enc, w, h);
                     enc.endEncoding();
                 }
+            } else if Some(pass.pass_id) == fg.p_volume {
+                let pipe = volume_pipe.ok_or(Error::Resource("volume pipeline"))?;
+                // The color post-processing reads: stylized, composed, or the raw beauty.
+                let target = if opts.stylized {
+                    &outs.out_color
+                } else if compose {
+                    &outs.final_beauty
+                } else {
+                    &outs.raw_beauty
+                };
+                let enc = pass
+                    .cmd
+                    .computeCommandEncoder()
+                    .ok_or(Error::Resource("compute encoder"))?;
+                enc.setComputePipelineState(pipe);
+                // SAFETY: buffer(0..3) match `volume_march.metal`; Metal copies `volume_params`.
+                unsafe {
+                    enc.setBytes_length_atIndex(
+                        NonNull::from(&volume_params).cast(),
+                        size_of_val(&volume_params),
+                        0,
+                    );
+                    enc.setBuffer_offset_atIndex(Some(rscene.lights()), 0, 1);
+                    enc.setBuffer_offset_atIndex(
+                        Some(&select_native_gbuf(outs, cur_slot).albedo_depth),
+                        0,
+                        2,
+                    );
+                    enc.setBuffer_offset_atIndex(Some(target), 0, 3);
+                }
+                dispatch_2d(&enc, w, h);
+                enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_post {
                 let pipes = sty_pipes.ok_or(Error::Resource("stylize pipelines"))?;
                 let tables = sty_tables.ok_or(Error::Resource("stylize tables"))?;
@@ -2063,6 +2115,7 @@ impl AerionRenderer {
         atrous: bool,
         stylized: bool,
         post: bool,
+        volumes: bool,
     ) -> Result<(), Error> {
         let upscale = low_w != width || low_h != height;
         let compose = temporal || upscale;
@@ -2079,6 +2132,7 @@ impl AerionRenderer {
             compose,
             stylized,
             post,
+            volumes,
         };
         if self.graph.as_ref().is_none_or(|g| g.key != key) {
             let mut g = RenderGraph::new();
@@ -2198,6 +2252,14 @@ impl AerionRenderer {
             } else {
                 None
             };
+            let p_volume = if volumes {
+                let next = g.add_transient("volume_color", ResourceKind::Buffer { bytes: 4 });
+                let p = g.add_pass("volume_march", PassKind::Compute, vec![cur_tok], vec![next]);
+                cur_tok = next;
+                Some(p)
+            } else {
+                None
+            };
             let p_post = if post {
                 Some(g.add_pass("postprocess", PassKind::Compute, vec![cur_tok], vec![]))
             } else {
@@ -2223,6 +2285,7 @@ impl AerionRenderer {
                 p_atrous,
                 p_upsample,
                 p_stylize,
+                p_volume,
                 p_post,
             });
         }
@@ -2592,6 +2655,31 @@ fn build_resolve_params(
     p[49] = vbuf_height;
     p[50] = jitter_px[0].to_bits();
     p[51] = jitter_px[1].to_bits();
+    p
+}
+
+/// Parameter block of `volume_march.slang` for a `width` x `height` image.
+fn volume_params(rscene: &MetalRenderScene, width: u32, height: u32) -> [u32; 25] {
+    let info = rscene.info();
+    let view = rscene.view();
+    let mut p = [0u32; 25];
+    p[0] = width;
+    p[1] = height;
+    p[2] = view.camera[2].to_bits();
+    p[3] = view.shift[0].to_bits();
+    p[4] = view.shift[1].to_bits();
+    for (dst, src) in p[5..17].iter_mut().zip(&view.camera[4..16]) {
+        *dst = src.to_bits();
+    }
+    p[17] = info.light_count;
+    p[18] = info.volume_offset;
+    p[19] = info.volume_count;
+    // shortcut: only the uniform sky lights the medium; an environment map would need its average.
+    for (dst, src) in p[20..23].iter_mut().zip(info.sky) {
+        *dst = src.to_bits();
+    }
+    p[23] = VOLUME_STEPS;
+    p[24] = VOLUME_SHADOW_STEPS;
     p
 }
 
