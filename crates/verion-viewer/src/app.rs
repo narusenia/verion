@@ -59,6 +59,7 @@ struct AerionState {
     ctx: verion_gpu_metal::MetalContext,
     scene: Option<aerion_metal::MetalRenderScene>,
     renderer: Option<aerion_metal::AerionRenderer>,
+    temporal: aerion_core::TemporalOptions,
     beauty: Vec<[f32; 3]>,
     timings: Option<aerion_core::FrameTimings>,
     scene_dirty: bool,
@@ -354,6 +355,13 @@ impl App {
             ctx,
             scene: None,
             renderer: None,
+            temporal: aerion_core::TemporalOptions {
+                enabled: true,
+                jitter: false,
+                max_history: 16,
+                atrous_iterations: 1,
+                render_scale: 1.0,
+            },
             beauty: Vec::new(),
             timings: None,
             scene_dirty: true,
@@ -542,6 +550,7 @@ impl App {
         let mut opts = aerion_metal::RenderOptions::new(self.width, self.height);
         opts.stylized = self.stylized;
         opts.multiscatter = self.multiscatter;
+        opts.temporal = self.aerion.temporal;
         opts.grade = verion_gpu::PostGrade {
             exposure: self.grade.exposure,
             saturation: self.grade.saturation,
@@ -1293,7 +1302,11 @@ impl App {
                                     .map(|p| {
                                         let short = match p.name.as_str() {
                                             "visibility" => "V",
+                                            "resolve_gbuffer" => "G",
                                             "resolve_direct" => "R",
+                                            "svgf_temporal" => "T",
+                                            "svgf_atrous" => "A",
+                                            "upsample_lighting" => "U",
                                             "stylize" => "S",
                                             "postprocess" => "P",
                                             other => other,
@@ -1526,6 +1539,34 @@ impl App {
     }
 
     fn render_section(&mut self, ui: &mut egui::Ui) {
+        #[cfg(target_os = "macos")]
+        if self.engine == Engine::Aerion {
+            let before = self.aerion.temporal;
+            ui.checkbox(&mut self.aerion.temporal.enabled, "SVGF temporal stabilizer")
+                .on_hover_text(
+                    "Motion-vector temporal reprojection + edge-avoiding A-Trous on lighting before stylization",
+                );
+            ui.add_enabled_ui(self.aerion.temporal.enabled, |ui| {
+                ui.checkbox(&mut self.aerion.temporal.jitter, "Halton sub-pixel jitter");
+                let mut iters = self.aerion.temporal.atrous_iterations as f32;
+                widgets::slider(ui, &mut iters, 0.0..=3.0, "A-Trous passes");
+                self.aerion.temporal.atrous_iterations = iters.round() as u32;
+            });
+            widgets::slider(
+                ui,
+                &mut self.aerion.temporal.render_scale,
+                0.5..=1.0,
+                "lighting scale",
+            );
+            if before != self.aerion.temporal {
+                if let Some(r) = self.aerion.renderer.as_mut() {
+                    r.reset_temporal_history();
+                }
+                self.aerion.needs_render = true;
+                self.dirty = true;
+            }
+            return;
+        }
         let spp = self.acc.samples();
         kv(ui, "samples", format!("{spp} / {}", self.max_spp));
         kv(ui, "gpu time", format!("{:.2} s", self.acc.gpu_seconds()));

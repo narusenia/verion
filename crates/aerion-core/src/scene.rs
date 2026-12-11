@@ -9,6 +9,65 @@ pub struct FrameBudget {
     pub target_fps: f32,
 }
 
+/// Configuration for Aerion's decoupled spatiotemporal lighting stabilizer and upscaler (A3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TemporalOptions {
+    /// Enable motion-vector SVGF temporal reprojection + edge-avoiding À-Trous filtering.
+    pub enabled: bool,
+    /// Apply 16-sample Halton(2, 3) sub-pixel camera jitter (requires `enabled` for AA stability).
+    pub jitter: bool,
+    /// Maximum temporal accumulation history length in frames (`1.0 / max_history` sets min alpha).
+    pub max_history: u32,
+    /// Number of edge-avoiding À-Trous spatial wavelet iterations (`0..=3`, default `2`).
+    pub atrous_iterations: u32,
+    /// Internal lighting resolution scale in `[0.5, 1.0]` (`1.0` = native; `0.67` = 720p->1080p).
+    /// V-Buffer, G-Buffer, Stylization and Outlines always execute at native output resolution.
+    pub render_scale: f32,
+}
+
+impl Default for TemporalOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            jitter: false,
+            max_history: 16,
+            atrous_iterations: 1,
+            render_scale: 1.0,
+        }
+    }
+}
+
+impl TemporalOptions {
+    /// Computes the internal lighting resolution `(lw, lh)` clamped to `[1, native]`.
+    pub fn internal_size(self, width: u32, height: u32) -> (u32, u32) {
+        let s = self.render_scale.clamp(0.5, 1.0);
+        if (s - 1.0).abs() < 1e-3 {
+            return (width.max(1), height.max(1));
+        }
+        let lw = ((width as f32 * s).round() as u32).clamp(1, width.max(1));
+        let lh = ((height as f32 * s).round() as u32).clamp(1, height.max(1));
+        (lw, lh)
+    }
+}
+
+/// Low-discrepancy 16-sample Halton(2, 3) sub-pixel offset centered in `[-0.5, +0.5]` pixels.
+pub fn halton_jitter(frame_index: u32) -> [f32; 2] {
+    let n = (frame_index % 16) + 1;
+    [halton(n, 2) - 0.5, halton(n, 3) - 0.5]
+}
+
+fn halton(mut index: u32, base: u32) -> f32 {
+    let mut f = 1.0f32;
+    let mut r = 0.0f32;
+    let inv_b = 1.0 / (base as f32);
+    while index > 0 {
+        f *= inv_b;
+        r += f * (index % base) as f32;
+        index /= base;
+    }
+    r
+}
+
 impl Default for FrameBudget {
     fn default() -> Self {
         Self { target_fps: 60.0 }
@@ -61,16 +120,36 @@ pub struct CameraMatrices {
 impl CameraMatrices {
     /// Builds right-handed view and `[0, 1]` Z-depth perspective matrices from a `verion_scene::Camera`.
     pub fn from_camera(cam: &Camera, width: u32, height: u32, near: f32, far: f32) -> Self {
-        let aspect = (width.max(1) as f32) / (height.max(1) as f32);
+        Self::from_camera_jittered(cam, width, height, near, far, [0.0, 0.0])
+    }
+
+    /// Builds view and projection matrices with sub-pixel jitter `jitter_px` in pixels (`[-0.5, 0.5]`).
+    pub fn from_camera_jittered(
+        cam: &Camera,
+        width: u32,
+        height: u32,
+        near: f32,
+        far: f32,
+        jitter_px: [f32; 2],
+    ) -> Self {
+        let w = width.max(1) as f32;
+        let h = height.max(1) as f32;
+        let aspect = w / h;
         let view = invert_rigid_3x4(&cam.transform);
         let f = 1.0 / (0.5 * cam.vertical_fov).tan().max(1e-6);
         let range = (far - near).max(1e-6);
-        // Column-major perspective matrix mapping camera `-Z` in `[near, far]` to NDC `z in [0, 1]`
-        // and applying lens shift `(shift[0], shift[1])` consistently with `gbuffer.slang`.
+        // Jitter shifts projected NDC by (+2*jx/w, -2*jy/h) so screen pixels shift by (+jx, +jy).
+        let j_ndc_x = 2.0 * jitter_px[0] / w;
+        let j_ndc_y = -2.0 * jitter_px[1] / h;
         let proj = [
             [f / aspect, 0.0, 0.0, 0.0],
             [0.0, f, 0.0, 0.0],
-            [cam.shift[0], cam.shift[1], -far / range, -1.0],
+            [
+                cam.shift[0] - j_ndc_x,
+                cam.shift[1] - j_ndc_y,
+                -far / range,
+                -1.0,
+            ],
             [0.0, 0.0, -(far * near) / range, 0.0],
         ];
         let view_proj = mul4(proj, view);
@@ -147,5 +226,32 @@ mod tests {
         assert!(p_near[0].abs() < 1e-5 && p_near[1].abs() < 1e-5);
         assert!(p_near[2].abs() < 1e-4, "near z={}", p_near[2]);
         assert!((p_far[2] - 1.0).abs() < 1e-4, "far z={}", p_far[2]);
+    }
+
+    #[test]
+    fn halton_jitter_stays_centered_and_shifts_projected_pixel_consistently() {
+        for f in 0..32 {
+            let j = halton_jitter(f);
+            assert!(j[0] >= -0.5 && j[0] <= 0.5, "jx={}", j[0]);
+            assert!(j[1] >= -0.5 && j[1] <= 0.5, "jy={}", j[1]);
+        }
+        let mut cam = Camera::default();
+        cam.transform[2][3] = 5.0;
+        let (w, h) = (1920u32, 1080u32);
+        let j = [0.25f32, -0.35f32];
+        let m0 = CameraMatrices::from_camera(&cam, w, h, 0.1, 100.0);
+        let mj = CameraMatrices::from_camera_jittered(&cam, w, h, 0.1, 100.0, j);
+        let ndc0 = m0.project_ndc([0.3, -0.2, 1.0]);
+        let ndcj = mj.project_ndc([0.3, -0.2, 1.0]);
+        let px0 = [
+            0.5 * (ndc0[0] + 1.0) * w as f32,
+            0.5 * (1.0 - ndc0[1]) * h as f32,
+        ];
+        let pxj = [
+            0.5 * (ndcj[0] + 1.0) * w as f32,
+            0.5 * (1.0 - ndcj[1]) * h as f32,
+        ];
+        assert!((pxj[0] - px0[0] - j[0]).abs() < 1e-3);
+        assert!((pxj[1] - px0[1] - j[1]).abs() < 1e-3);
     }
 }

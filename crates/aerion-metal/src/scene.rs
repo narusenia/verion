@@ -43,6 +43,7 @@ pub struct MetalRenderScene {
     textures: TextureSet,
     tex_info: Obj<dyn MTLBuffer>,
     info: SceneInfo,
+    active_slot_mask: u32,
     view: View,
     prev_view: Option<View>,
     camera_rev: u64,
@@ -85,6 +86,8 @@ impl MetalRenderScene {
         let mesh_count = scene.meshes().len();
         let instance_count = draw_items.len();
 
+        let active_slot_mask = compute_slot_mask(&packed.lights, &packed.info);
+
         let render_scene = Self {
             ctx: ctx.clone(),
             positions: upload_shared(ctx, &packed.positions)?,
@@ -114,6 +117,7 @@ impl MetalRenderScene {
             textures,
             tex_info: upload_shared(ctx, &packed.tex_info)?,
             info: packed.info,
+            active_slot_mask,
             view: packed.view,
             prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
             camera_rev: 1,
@@ -249,6 +253,7 @@ impl MetalRenderScene {
             self.info.sky = table.sky;
             self.info.virtual_light = table.virtual_light;
             self.info.transparent_background = table.transparent_background;
+            self.active_slot_mask = compute_slot_mask(&table.lights, &self.info);
             let key = pack::env_key(scene);
             if key != self.env_key {
                 let env = pack::pack_env(scene).map_err(Error::Scene)?;
@@ -272,6 +277,9 @@ impl MetalRenderScene {
             self.emitters = upload_shared(&self.ctx, &e.words)?;
             self.emit_cdf = upload_shared(&self.ctx, &e.cdf)?;
             self.info.emitter_count = e.count();
+            if self.info.emitter_count > 0 {
+                self.active_slot_mask |= 1u32 << 3;
+            }
             bases = Some(e.bases);
         }
 
@@ -397,6 +405,11 @@ impl MetalRenderScene {
         &self.info
     }
 
+    /// Bitmask (`bits 0..4`) of Verion light slots that actually contain a light or emitter.
+    pub fn active_slot_mask(&self) -> u32 {
+        self.active_slot_mask
+    }
+
     pub fn view(&self) -> &View {
         &self.view
     }
@@ -423,6 +436,31 @@ impl MetalRenderScene {
     ) -> CameraMatrices {
         CameraMatrices::from_camera(scene.camera(), width, height, near, far)
     }
+
+    pub fn camera_matrices_jittered(
+        &self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        near: f32,
+        far: f32,
+        jitter_px: [f32; 2],
+    ) -> CameraMatrices {
+        CameraMatrices::from_camera_jittered(scene.camera(), width, height, near, far, jitter_px)
+    }
+}
+
+fn compute_slot_mask(lights: &[u32], info: &SceneInfo) -> u32 {
+    let mut mask = 0u32;
+    for li in 0..info.light_count as usize {
+        if let Some(&slot) = lights.get(li * 16 + 13) {
+            mask |= 1u32 << slot.min(3);
+        }
+    }
+    if info.emitter_count > 0 || info.virtual_light {
+        mask |= 1u32 << 3;
+    }
+    mask
 }
 
 fn build_draw_items(scene: &Scene, meshes: &[MeshRange]) -> (Vec<DrawItem>, usize) {

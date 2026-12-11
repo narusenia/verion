@@ -8,4 +8,6 @@ pub use graph::{
     CompiledGraph, FrameTimings, GraphError, PassDesc, PassId, PassKind, PassTiming, RenderGraph,
     ResourceDesc, ResourceId, ResourceKind, ResourceLifetime, TextureFormat,
 };
-pub use scene::{CameraMatrices, DrawItem, FrameBudget, SceneSyncReport};
+pub use scene::{
+    CameraMatrices, DrawItem, FrameBudget, SceneSyncReport, TemporalOptions, halton_jitter,
+};

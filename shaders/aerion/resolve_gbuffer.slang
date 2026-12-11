@@ -1,0 +1,309 @@
+// Aerion A3 Lightweight Native-Resolution G-Buffer Resolve (no RayQuery / no BSDF).
+// Decodes native V-Buffer `(instanceId, primId)` into Verion-compatible G-Buffer buffers at high
+// occupancy so decoupled upscaling keeps native-resolution normals, depth, albedo, UV, FaceSDF,
+// tangent, and outlines crisp.
+
+#include "../include/tex_heap.slang"
+
+static const uint INVALID_VIS = 0xFFFFFFFFu;
+
+Texture2D<uint2> vbuffer;
+StructuredBuffer<float> positions;
+StructuredBuffer<float> prevPositions;
+StructuredBuffer<uint> indices;
+StructuredBuffer<uint> instances;
+StructuredBuffer<float> prevInstances;
+StructuredBuffer<float> materials;
+StructuredBuffer<float> uvs;
+StructuredBuffer<float> vnormals;
+StructuredBuffer<float> vfaceSdf;
+// Reuses the same 52-word params layout as resolve_direct.slang.
+StructuredBuffer<uint> params;
+
+RWStructuredBuffer<float> normalsOut;
+RWStructuredBuffer<float> albedoDepth;
+RWStructuredBuffer<uint> objectIds;
+RWStructuredBuffer<uint> materialIds;
+RWStructuredBuffer<float> coverage;
+RWStructuredBuffer<float> motionOut;
+RWStructuredBuffer<float> uvSdfOut;
+RWStructuredBuffer<float> tangentOut;
+RWTexture2D<float4> texGuideOut;
+RWTexture2D<uint2> texIdsOut;
+
+float pf(uint i) { return asfloat(params[i]); }
+float3 vertexPos(uint v) { return float3(positions[3u * v], positions[3u * v + 1u], positions[3u * v + 2u]); }
+float3 prevVertexPos(uint v) { return float3(prevPositions[3u * v], prevPositions[3u * v + 1u], prevPositions[3u * v + 2u]); }
+float3 vertexNormal(uint v) { return float3(vnormals[3u * v], vnormals[3u * v + 1u], vnormals[3u * v + 2u]); }
+
+float3 transformPoint(uint base, float3 p)
+{
+    float3 r;
+    for (uint row = 0u; row < 3u; row++)
+    {
+        uint o = base + 4u * row;
+        r[row] = asfloat(instances[o]) * p.x
+            + asfloat(instances[o + 1u]) * p.y
+            + asfloat(instances[o + 2u]) * p.z
+            + asfloat(instances[o + 3u]);
+    }
+    return r;
+}
+
+float3 prevTransformPoint(uint instIdx, float3 p)
+{
+    uint base = instIdx * 12u;
+    float3 r;
+    for (uint row = 0u; row < 3u; row++)
+    {
+        uint o = base + 4u * row;
+        r[row] = prevInstances[o] * p.x
+            + prevInstances[o + 1u] * p.y
+            + prevInstances[o + 2u] * p.z
+            + prevInstances[o + 3u];
+    }
+    return r;
+}
+
+float3 transformNormal(uint base, float3 n)
+{
+    float3 r0 = float3(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]));
+    float3 r1 = float3(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]));
+    float3 r2 = float3(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]));
+    float3 c0 = cross(r1, r2);
+    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0;
+    return s * float3(dot(c0, n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
+}
+
+float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 camDir)
+{
+    float u = (2.0 * px.x / float(w) - 1.0 + pf(17u)) * aspect * t;
+    float v = (1.0 - 2.0 * px.y / float(h) + pf(18u)) * t;
+    camDir = normalize(float3(u, v, -1.0));
+    float3 worldDir;
+    for (uint r = 0u; r < 3u; r++)
+    {
+        uint o = 21u + 4u * r;
+        worldDir[r] = pf(o) * camDir.x + pf(o + 1u) * camDir.y + pf(o + 2u) * camDir.z;
+    }
+    return normalize(worldDir);
+}
+
+float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float2 curPx)
+{
+    float3 pc;
+    for (uint r = 0u; r < 3u; r++)
+    {
+        uint o = 33u + 4u * r;
+        pc[r] = pf(o) * pPrevWorld.x + pf(o + 1u) * pPrevWorld.y + pf(o + 2u) * pPrevWorld.z + pf(o + 3u);
+    }
+    if (pc.z >= -1.0e-6)
+        return float2(0.0, 0.0);
+    float prevTan = pf(13u);
+    float u = pc.x / (-pc.z);
+    float v = pc.y / (-pc.z);
+    float ndcX = u / (aspect * prevTan) - pf(19u);
+    float ndcY = v / prevTan - pf(20u);
+    return float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h) - curPx;
+}
+
+float2 projectPrevDir(float3 worldDir, float w, float h, float aspect, float2 curPx)
+{
+    float3 pc;
+    for (uint r = 0u; r < 3u; r++)
+    {
+        uint o = 33u + 4u * r;
+        pc[r] = pf(o) * worldDir.x + pf(o + 1u) * worldDir.y + pf(o + 2u) * worldDir.z;
+    }
+    if (pc.z >= -1.0e-6)
+        return float2(0.0, 0.0);
+    float prevTan = pf(13u);
+    float u = pc.x / (-pc.z);
+    float v = pc.y / (-pc.z);
+    float ndcX = u / (aspect * prevTan) - pf(19u);
+    float ndcY = v / prevTan - pf(20u);
+    return float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h) - curPx;
+}
+
+bool intersectTriPlane(float3 org, float3 dir, float3 p0, float3 e1, float3 e2, out float t, out float2 bary)
+{
+    float3 h = cross(dir, e2);
+    float a = dot(e1, h);
+    if (abs(a) < 1.0e-12)
+    {
+        t = 0.0;
+        bary = float2(1.0 / 3.0, 1.0 / 3.0);
+        return false;
+    }
+    float f = 1.0 / a;
+    float3 s = org - p0;
+    float u = f * dot(s, h);
+    float3 q = cross(s, e1);
+    float v = f * dot(dir, q);
+    t = f * dot(e2, q);
+    bary = float2(u, v);
+    return true;
+}
+
+float2 clampBary(float2 b)
+{
+    float b1 = max(b.x, 0.0);
+    float b2 = max(b.y, 0.0);
+    float sum = b1 + b2;
+    if (sum > 1.0)
+    {
+        b1 /= sum;
+        b2 /= sum;
+    }
+    return float2(b1, b2);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
+{
+    uint w = params[0u];
+    uint h = params[1u];
+    if (tid.x >= w || tid.y >= h)
+        return;
+
+    uint pixel = tid.y * w + tid.x;
+    float tanHalf = pf(2u);
+    float aspect = float(w) / float(h);
+    float2 jitter = float2(pf(50u), pf(51u));
+    float2 pxRay = float2(float(tid.x) + 0.5 - jitter.x, float(tid.y) + 0.5 - jitter.y);
+    float2 pxUnjittered = float2(float(tid.x) + 0.5, float(tid.y) + 0.5);
+    float3 org = float3(pf(24u), pf(28u), pf(32u));
+    float3 camDir;
+    float3 rayDir = pixelRayDir(pxRay, w, h, tanHalf, aspect, camDir);
+
+    uint2 vis = vbuffer.Load(int3(tid.xy, 0));
+    if (vis.x == INVALID_VIS)
+    {
+        normalsOut[3u * pixel] = 0.0;
+        normalsOut[3u * pixel + 1u] = 0.0;
+        normalsOut[3u * pixel + 2u] = 0.0;
+        albedoDepth[4u * pixel] = 0.0;
+        albedoDepth[4u * pixel + 1u] = 0.0;
+        albedoDepth[4u * pixel + 2u] = 0.0;
+        albedoDepth[4u * pixel + 3u] = 0.0;
+        objectIds[pixel] = 0u;
+        materialIds[pixel] = 0u;
+        coverage[pixel] = 0.0;
+        uvSdfOut[3u * pixel] = 0.0;
+        uvSdfOut[3u * pixel + 1u] = 0.0;
+        uvSdfOut[3u * pixel + 2u] = -1.0;
+        tangentOut[3u * pixel] = 0.0;
+        tangentOut[3u * pixel + 1u] = 0.0;
+        tangentOut[3u * pixel + 2u] = 0.0;
+        texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        texIdsOut[tid.xy] = uint2(0u, 0u);
+        return;
+    }
+
+    uint instance = vis.x;
+    uint prim = vis.y;
+    uint inst = instance * 16u;
+    uint vo = instances[inst];
+    uint tri = instances[inst + 1u] + 3u * prim;
+    uint matIdx = instances[inst + 2u];
+    uint mi = matIdx * 24u;
+
+    uint i0 = indices[tri] + vo;
+    uint i1 = indices[tri + 1u] + vo;
+    uint i2 = indices[tri + 2u] + vo;
+
+    float3 p0 = transformPoint(inst + 4u, vertexPos(i0));
+    float3 p1 = transformPoint(inst + 4u, vertexPos(i1));
+    float3 p2 = transformPoint(inst + 4u, vertexPos(i2));
+    float3 e1 = p1 - p0;
+    float3 e2 = p2 - p0;
+
+    float hitT;
+    float2 rawBary;
+    intersectTriPlane(org, rayDir, p0, e1, e2, hitT, rawBary);
+    float2 bary = clampBary(rawBary);
+    float b1 = bary.x;
+    float b2 = bary.y;
+    float b0 = 1.0 - b1 - b2;
+    float depth = max(hitT, 0.0) * (-camDir.z);
+
+    float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
+    float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
+    float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+    float2 d1 = uv1 - uv0;
+    float2 d2 = uv2 - uv0;
+    float2 uv = uv0 + b1 * d1 + b2 * d2;
+
+    float3 ng = normalize(cross(e1, e2));
+    bool outside = dot(ng, rayDir) <= 0.0;
+    float3 ns = ng;
+    float3 nsObj = b0 * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
+    if (dot(nsObj, nsObj) > 1.0e-12)
+    {
+        ns = normalize(transformNormal(inst + 4u, nsObj));
+        if (dot(ns, ng) < 0.0)
+            ns = -ns;
+    }
+    float3 gbufNormal = outside ? ns : -ns;
+
+    float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
+    uint texBase = uint(materials[mi + 10u]);
+    if (texBase > 0u)
+    {
+        float3 camDirX, camDirY;
+        float3 rayDirX = pixelRayDir(pxRay + float2(1.0, 0.0), w, h, tanHalf, aspect, camDirX);
+        float3 rayDirY = pixelRayDir(pxRay + float2(0.0, 1.0), w, h, tanHalf, aspect, camDirY);
+        float tX, tY;
+        float2 baryX, baryY;
+        bool okX = intersectTriPlane(org, rayDirX, p0, e1, e2, tX, baryX);
+        bool okY = intersectTriPlane(org, rayDirY, p0, e1, e2, tY, baryY);
+        float2 dUVdx = okX ? ((uv0 + baryX.x * d1 + baryX.y * d2) - uv) : float2(0.0);
+        float2 dUVdy = okY ? ((uv0 + baryY.x * d1 + baryY.y * d2) - uv) : float2(0.0);
+        float lx = length(dUVdx);
+        if (lx > 0.5) dUVdx *= (0.5 / lx);
+        float ly = length(dUVdy);
+        if (ly > 0.5) dUVdy *= (0.5 / ly);
+        albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
+            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .rgb;
+    }
+
+    float faceSdf = -1.0;
+    float s0 = vfaceSdf[i0];
+    float s1 = vfaceSdf[i1];
+    float s2 = vfaceSdf[i2];
+    if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0)
+        faceSdf = b0 * s0 + b1 * s1 + b2 * s2;
+
+    float detT = d1.x * d2.y - d1.y * d2.x;
+    float3 tCand = float3(0.0);
+    if (abs(detT) > 1.0e-12)
+        tCand = (d1.x * e2 - d2.x * e1) / detT;
+    tCand = tCand - gbufNormal * dot(tCand, gbufNormal);
+    if (dot(tCand, tCand) <= 1.0e-12)
+    {
+        float3 fb = abs(gbufNormal.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        tCand = fb - gbufNormal * dot(fb, gbufNormal);
+    }
+    float3 strandTangent = normalize(tCand);
+
+    normalsOut[3u * pixel] = gbufNormal.x;
+    normalsOut[3u * pixel + 1u] = gbufNormal.y;
+    normalsOut[3u * pixel + 2u] = gbufNormal.z;
+    albedoDepth[4u * pixel] = albedo.x;
+    albedoDepth[4u * pixel + 1u] = albedo.y;
+    albedoDepth[4u * pixel + 2u] = albedo.z;
+    albedoDepth[4u * pixel + 3u] = depth;
+    objectIds[pixel] = instance + 1u;
+    materialIds[pixel] = matIdx + 1u;
+    coverage[pixel] = 1.0;
+    uvSdfOut[3u * pixel] = uv.x;
+    uvSdfOut[3u * pixel + 1u] = uv.y;
+    uvSdfOut[3u * pixel + 2u] = faceSdf;
+    tangentOut[3u * pixel] = strandTangent.x;
+    tangentOut[3u * pixel + 1u] = strandTangent.y;
+    tangentOut[3u * pixel + 2u] = strandTangent.z;
+    texGuideOut[tid.xy] = float4(gbufNormal, depth);
+    texIdsOut[tid.xy] = uint2(instance + 1u, matIdx + 1u);
+}

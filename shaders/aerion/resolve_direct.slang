@@ -30,13 +30,14 @@ StructuredBuffer<float> envPixels;
 StructuredBuffer<float> uvs;
 StructuredBuffer<float> vnormals;
 StructuredBuffer<float> vfaceSdf;
-// Params layout (48 words):
+// Params layout (52 words):
 //  0 width, 1 height, 2 tan(fov/2) [f32], 3 has_prev, 4 frame_index,
 //  5 light_count, 6 emitter_count, 7 env_width, 8 env_height, 9 has_translucent,
 // 10 multiscatter, 11 transparent_background, 12 write_lighting, 13 prev_tan [f32],
 // 14..16 sky rgb [f32], 17..18 shift xy [f32], 19..20 prev_shift xy [f32],
 // 21..32 camera-to-world 3x4 [f32], 33..44 prev_world_to_camera 3x4 [f32],
-// 45 area_light_samples, 46 env_diffuse_scale [f32], 47 _pad.
+// 45 area_light_samples, 46 env_diffuse_scale [f32], 47 skip_lighting (1 = G-Buffer only),
+// 48 vbuf_width, 49 vbuf_height, 50 jitter_x [f32, native px], 51 jitter_y [f32, native px].
 StructuredBuffer<uint> params;
 
 RWStructuredBuffer<float> beautyOut;   // 3 floats/px (linear HDR RGB)
@@ -49,6 +50,12 @@ RWStructuredBuffer<float> coverage;    // 1 on hit, 0 on sky
 RWStructuredBuffer<float> motionOut;   // 2 floats/px (prev_px - cur_px)
 RWStructuredBuffer<float> uvSdfOut;    // 3 floats/px (u, v, face_sdf)
 RWStructuredBuffer<float> tangentOut;  // 3 floats/px (world strand tangent +V)
+RWTexture2D<float4> texDirectOut;      // (directDiffuse.rgb, visRatio)
+RWTexture2D<float4> texIndirectOut;    // (indirectDiffuse.rgb, 0)
+RWTexture2D<float4> texSpecOut;        // (specular.rgb, 0)
+RWTexture2D<float4> texEmissiveOut;    // (emission.rgb, 0)
+RWTexture2D<float4> texGuideOut;       // (normal.xyz, depth)
+RWTexture2D<uint2> texIdsOut;          // (objectId, materialId)
 
 float pf(uint i) { return asfloat(params[i]); }
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -510,33 +517,51 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         return;
 
     uint pixel = tid.y * w + tid.x;
-    bool writeLighting = (params[12u] != 0u);
+    bool skipLighting = (params[47u] != 0u);
+    bool writeLighting = !skipLighting && (params[12u] != 0u);
+    uint vbufW = max(params[48u], 1u);
+    uint vbufH = max(params[49u], 1u);
+    float2 jitter = float2(pf(50u), pf(51u));
 
     float tanHalf = pf(2u);
-    float aspect = float(w) / float(h);
-    float2 px = float2(float(tid.x) + 0.5, float(tid.y) + 0.5);
+    float aspect = float(vbufW) / float(vbufH);
+    uint2 vbufCoord = (vbufW == w && vbufH == h)
+        ? tid.xy
+        : uint2(
+            min(((tid.x * 2u + 1u) * vbufW) / (2u * w), vbufW - 1u),
+            min(((tid.y * 2u + 1u) * vbufH) / (2u * h), vbufH - 1u));
+    float2 pxNativeRay = float2(float(vbufCoord.x) + 0.5 - jitter.x, float(vbufCoord.y) + 0.5 - jitter.y);
+    float2 pxUnjittered = float2(float(tid.x) + 0.5, float(tid.y) + 0.5);
     float3 org = float3(pf(24u), pf(28u), pf(32u));
     float3 camDir;
-    float3 rayDir = pixelRayDir(px, w, h, tanHalf, aspect, camDir);
+    float3 rayDir = pixelRayDir(pxNativeRay, vbufW, vbufH, tanHalf, aspect, camDir);
     bool hasPrev = (params[3u] != 0u);
     bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
     float3 sky = float3(pf(14u), pf(15u), pf(16u));
 
-    uint2 vis = vbuffer.Load(int3(tid.xy, 0));
+    uint2 vis = vbuffer.Load(int3(vbufCoord, 0));
 
     // Sky / miss path.
     if (vis.x == INVALID_VIS)
     {
-        float3 bg = float3(0.0);
-        if (params[11u] == 0u)
-            bg = hasEnv ? envRadiance(rayDir) : sky;
-
-        float2 motion = hasPrev ? projectPrevDir(rayDir, float(w), float(h), aspect, px) : float2(0.0);
-        beautyOut[3u * pixel] = bg.x;
-        beautyOut[3u * pixel + 1u] = bg.y;
-        beautyOut[3u * pixel + 2u] = bg.z;
-        if (writeLighting)
-            writeLightingZero(pixel, bg);
+        float2 motion = hasPrev ? projectPrevDir(rayDir, float(w), float(h), aspect, pxUnjittered) : float2(0.0);
+        if (!skipLighting)
+        {
+            float3 bg = float3(0.0);
+            if (params[11u] == 0u)
+                bg = hasEnv ? envRadiance(rayDir) : sky;
+            beautyOut[3u * pixel] = bg.x;
+            beautyOut[3u * pixel + 1u] = bg.y;
+            beautyOut[3u * pixel + 2u] = bg.z;
+            texDirectOut[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
+            texIndirectOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+            texSpecOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+            texEmissiveOut[tid.xy] = float4(bg, 0.0);
+            if (writeLighting)
+                writeLightingZero(pixel, bg);
+        }
+        texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        texIdsOut[tid.xy] = uint2(0u, 0u);
         normalsOut[3u * pixel] = 0.0;
         normalsOut[3u * pixel + 1u] = 0.0;
         normalsOut[3u * pixel + 2u] = 0.0;
@@ -590,8 +615,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
 
     // Analytic screen-space UV partial derivatives from neighbor pixel rays for hardware SampleGrad.
     float3 camDirX, camDirY;
-    float3 rayDirX = pixelRayDir(px + float2(1.0, 0.0), w, h, tanHalf, aspect, camDirX);
-    float3 rayDirY = pixelRayDir(px + float2(0.0, 1.0), w, h, tanHalf, aspect, camDirY);
+    float3 rayDirX = pixelRayDir(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, camDirX);
+    float3 rayDirY = pixelRayDir(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, camDirY);
     float tX, tY;
     float2 baryX, baryY;
     bool okX = intersectTriPlane(org, rayDirX, p0, e1, e2, tX, baryX);
@@ -678,13 +703,13 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     if (woN < 0.05)
         n = normalize(n + wo * (0.05 - woN));
 
-    // Motion vector (matching gbuffer.slang).
+    // Motion vector (unjittered, matching gbuffer.slang).
     float2 motion = float2(0.0);
     if (hasPrev)
     {
         float3 pObjPrev = b0 * prevVertexPos(i0) + b1 * prevVertexPos(i1) + b2 * prevVertexPos(i2);
         float3 pWorldPrev = prevTransformPoint(instance, pObjPrev);
-        motion = projectPrevPoint(pWorldPrev, float(w), float(h), aspect, px);
+        motion = projectPrevPoint(pWorldPrev, float(w), float(h), aspect, pxUnjittered);
     }
 
     // Face SDF & hair strand tangent (+V, matching gbuffer.slang).
@@ -706,6 +731,37 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         tCand = fb - gbufNormal * dot(fb, gbufNormal);
     }
     float3 strandTangent = normalize(tCand);
+
+    // Write Verion-compatible G-Buffer AOVs. When running at internal upscaling resolution
+    // (`vbufW != w || vbufH != h`), native `resolve_gbuffer` writes full G-Buffer so internal
+    // resolve only needs albedoDepth, motion, texGuide and texIds.
+    bool fullGbuf = (vbufW == w && vbufH == h);
+    albedoDepth[4u * pixel] = albedo.x;
+    albedoDepth[4u * pixel + 1u] = albedo.y;
+    albedoDepth[4u * pixel + 2u] = albedo.z;
+    albedoDepth[4u * pixel + 3u] = depth;
+    motionOut[2u * pixel] = motion.x;
+    motionOut[2u * pixel + 1u] = motion.y;
+    texGuideOut[tid.xy] = float4(gbufNormal, depth);
+    texIdsOut[tid.xy] = uint2(instance + 1u, matIdx + 1u);
+    if (fullGbuf)
+    {
+        normalsOut[3u * pixel] = gbufNormal.x;
+        normalsOut[3u * pixel + 1u] = gbufNormal.y;
+        normalsOut[3u * pixel + 2u] = gbufNormal.z;
+        objectIds[pixel] = instance + 1u;
+        materialIds[pixel] = matIdx + 1u;
+        coverage[pixel] = 1.0;
+        uvSdfOut[3u * pixel] = uv.x;
+        uvSdfOut[3u * pixel + 1u] = uv.y;
+        uvSdfOut[3u * pixel + 2u] = faceSdf;
+        tangentOut[3u * pixel] = strandTangent.x;
+        tangentOut[3u * pixel + 1u] = strandTangent.y;
+        tangentOut[3u * pixel + 2u] = strandTangent.z;
+    }
+
+    if (skipLighting)
+        return;
 
     // Build Verion Surface parameters.
     float3 emission = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]) * texEmission;
@@ -950,27 +1006,12 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     beautyOut[3u * pixel] = total.x;
     beautyOut[3u * pixel + 1u] = total.y;
     beautyOut[3u * pixel + 2u] = total.z;
+    float visRatio = visTotal > 1.0e-6 ? clamp(visLit / visTotal, 0.0, 1.0) : 1.0;
+    texDirectOut[tid.xy] = float4(directDiffuse, visRatio);
+    texIndirectOut[tid.xy] = float4(indirectDiffuse, 0.0);
+    texSpecOut[tid.xy] = float4(specular, 0.0);
+    texEmissiveOut[tid.xy] = float4(emission, 0.0);
 
     if (writeLighting)
         writeLightingFull(pixel, directDiffuse, indirectDiffuse, specular, emission, visLit, visTotal, slots);
-
-    // Write Verion-compatible G-Buffer AOVs.
-    normalsOut[3u * pixel] = gbufNormal.x;
-    normalsOut[3u * pixel + 1u] = gbufNormal.y;
-    normalsOut[3u * pixel + 2u] = gbufNormal.z;
-    albedoDepth[4u * pixel] = albedo.x;
-    albedoDepth[4u * pixel + 1u] = albedo.y;
-    albedoDepth[4u * pixel + 2u] = albedo.z;
-    albedoDepth[4u * pixel + 3u] = depth;
-    objectIds[pixel] = instance + 1u;
-    materialIds[pixel] = matIdx + 1u;
-    coverage[pixel] = 1.0;
-    motionOut[2u * pixel] = motion.x;
-    motionOut[2u * pixel + 1u] = motion.y;
-    uvSdfOut[3u * pixel] = uv.x;
-    uvSdfOut[3u * pixel + 1u] = uv.y;
-    uvSdfOut[3u * pixel + 2u] = faceSdf;
-    tangentOut[3u * pixel] = strandTangent.x;
-    tangentOut[3u * pixel + 1u] = strandTangent.y;
-    tangentOut[3u * pixel + 2u] = strandTangent.z;
 }
