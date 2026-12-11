@@ -244,6 +244,7 @@ pub struct App {
     width: u32,
     height: u32,
     max_spp: u32,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     engine: Engine,
     #[cfg(target_os = "macos")]
     aerion: AerionState,
