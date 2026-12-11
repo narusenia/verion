@@ -70,7 +70,7 @@ impl CameraMatrices {
         let proj = [
             [f / aspect, 0.0, 0.0, 0.0],
             [0.0, f, 0.0, 0.0],
-            [-cam.shift[0], -cam.shift[1], -far / range, -1.0],
+            [cam.shift[0], cam.shift[1], -far / range, -1.0],
             [0.0, 0.0, -(far * near) / range, 0.0],
         ];
         let view_proj = mul4(proj, view);

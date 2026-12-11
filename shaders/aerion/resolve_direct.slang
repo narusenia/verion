@@ -1,0 +1,976 @@
+// Aerion A1 Compute Resolve + Hardware RayQuery Direct Lighting pass.
+// Reads the Raster Visibility Buffer (`RG32Uint` instanceId/primId), reconstructs perspective-correct
+// barycentrics and screen-space UV gradients (`SampleGrad`), writes Verion-compatible G-Buffer +
+// `LightingAovs` buffers, and evaluates Hardware RayQuery direct shadows (Delta + Area + Env IBL).
+
+#include "../include/ggx_albedo.slang"
+#include "../include/sheen_albedo.slang"
+#include "../include/dielectric_albedo.slang"
+#include "../include/tex_heap.slang"
+
+static const float PI = 3.14159265358979323846;
+static const uint SHEEN_ALBEDO_BASE = GGX_ALBEDO_N * GGX_ALBEDO_N;
+static const uint ALBEDO_WORDS = 1024u + 256u + 4608u;
+static const uint LIGHTING_STRIDE = 65u;
+static const uint SLOT_WORDS = 12u;
+static const uint INVALID_VIS = 0xFFFFFFFFu;
+
+Texture2D<uint2> vbuffer;
+RaytracingAccelerationStructure scene;
+StructuredBuffer<float> positions;
+StructuredBuffer<float> prevPositions;
+StructuredBuffer<uint> indices;
+StructuredBuffer<uint> instances;
+StructuredBuffer<float> prevInstances;
+StructuredBuffer<float> materials;
+StructuredBuffer<uint> lights;
+StructuredBuffer<float> emitters;
+StructuredBuffer<float> emitCdf;
+StructuredBuffer<float> envPixels;
+StructuredBuffer<float> uvs;
+StructuredBuffer<float> vnormals;
+StructuredBuffer<float> vfaceSdf;
+// Params layout (48 words):
+//  0 width, 1 height, 2 tan(fov/2) [f32], 3 has_prev, 4 frame_index,
+//  5 light_count, 6 emitter_count, 7 env_width, 8 env_height, 9 has_translucent,
+// 10 multiscatter, 11 transparent_background, 12 write_lighting, 13 prev_tan [f32],
+// 14..16 sky rgb [f32], 17..18 shift xy [f32], 19..20 prev_shift xy [f32],
+// 21..32 camera-to-world 3x4 [f32], 33..44 prev_world_to_camera 3x4 [f32],
+// 45 area_light_samples, 46 env_diffuse_scale [f32], 47 _pad.
+StructuredBuffer<uint> params;
+
+RWStructuredBuffer<float> beautyOut;   // 3 floats/px (linear HDR RGB)
+RWStructuredBuffer<float> lightingOut; // 65 floats/px (Verion LightingAovs layout)
+RWStructuredBuffer<float> normalsOut;  // 3 floats/px (world shading normal)
+RWStructuredBuffer<float> albedoDepth; // 4 floats/px (albedo rgb + forward depth)
+RWStructuredBuffer<uint> objectIds;    // instance + 1, 0 on sky
+RWStructuredBuffer<uint> materialIds;  // material + 1, 0 on sky
+RWStructuredBuffer<float> coverage;    // 1 on hit, 0 on sky
+RWStructuredBuffer<float> motionOut;   // 2 floats/px (prev_px - cur_px)
+RWStructuredBuffer<float> uvSdfOut;    // 3 floats/px (u, v, face_sdf)
+RWStructuredBuffer<float> tangentOut;  // 3 floats/px (world strand tangent +V)
+
+float pf(uint i) { return asfloat(params[i]); }
+float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+float3 vertexPos(uint v) { return float3(positions[3u * v], positions[3u * v + 1u], positions[3u * v + 2u]); }
+float3 prevVertexPos(uint v) { return float3(prevPositions[3u * v], prevPositions[3u * v + 1u], prevPositions[3u * v + 2u]); }
+float3 vertexNormal(uint v) { return float3(vnormals[3u * v], vnormals[3u * v + 1u], vnormals[3u * v + 2u]); }
+
+float3 transformPoint(uint base, float3 p)
+{
+    float3 r;
+    for (uint row = 0u; row < 3u; row++)
+    {
+        uint o = base + 4u * row;
+        r[row] = asfloat(instances[o]) * p.x
+            + asfloat(instances[o + 1u]) * p.y
+            + asfloat(instances[o + 2u]) * p.z
+            + asfloat(instances[o + 3u]);
+    }
+    return r;
+}
+
+float3 prevTransformPoint(uint instIdx, float3 p)
+{
+    uint base = instIdx * 12u;
+    float3 r;
+    for (uint row = 0u; row < 3u; row++)
+    {
+        uint o = base + 4u * row;
+        r[row] = prevInstances[o] * p.x
+            + prevInstances[o + 1u] * p.y
+            + prevInstances[o + 2u] * p.z
+            + prevInstances[o + 3u];
+    }
+    return r;
+}
+
+float3 transformNormal(uint base, float3 n)
+{
+    float3 r0 = float3(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]));
+    float3 r1 = float3(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]));
+    float3 r2 = float3(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]));
+    float3 c0 = cross(r1, r2);
+    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0;
+    return s * float3(dot(c0, n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
+}
+
+float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 camDir)
+{
+    float u = (2.0 * px.x / float(w) - 1.0 + pf(17u)) * aspect * t;
+    float v = (1.0 - 2.0 * px.y / float(h) + pf(18u)) * t;
+    camDir = normalize(float3(u, v, -1.0));
+    float3 worldDir;
+    for (uint r = 0u; r < 3u; r++)
+    {
+        uint o = 21u + 4u * r;
+        worldDir[r] = pf(o) * camDir.x + pf(o + 1u) * camDir.y + pf(o + 2u) * camDir.z;
+    }
+    return normalize(worldDir);
+}
+
+float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float2 curPx)
+{
+    float3 pc;
+    for (uint r = 0u; r < 3u; r++)
+    {
+        uint o = 33u + 4u * r;
+        pc[r] = pf(o) * pPrevWorld.x + pf(o + 1u) * pPrevWorld.y + pf(o + 2u) * pPrevWorld.z + pf(o + 3u);
+    }
+    if (pc.z >= -1.0e-6)
+        return float2(0.0, 0.0);
+    float prevTan = pf(13u);
+    float u = pc.x / (-pc.z);
+    float v = pc.y / (-pc.z);
+    float ndcX = u / (aspect * prevTan) - pf(19u);
+    float ndcY = v / prevTan - pf(20u);
+    float2 prevPx = float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h);
+    return prevPx - curPx;
+}
+
+float2 projectPrevDir(float3 worldDir, float w, float h, float aspect, float2 curPx)
+{
+    float3 pc;
+    for (uint r = 0u; r < 3u; r++)
+    {
+        uint o = 33u + 4u * r;
+        pc[r] = pf(o) * worldDir.x + pf(o + 1u) * worldDir.y + pf(o + 2u) * worldDir.z;
+    }
+    if (pc.z >= -1.0e-6)
+        return float2(0.0, 0.0);
+    float prevTan = pf(13u);
+    float u = pc.x / (-pc.z);
+    float v = pc.y / (-pc.z);
+    float ndcX = u / (aspect * prevTan) - pf(19u);
+    float ndcY = v / prevTan - pf(20u);
+    float2 prevPx = float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h);
+    return prevPx - curPx;
+}
+
+bool intersectTriPlane(float3 org, float3 dir, float3 p0, float3 e1, float3 e2, out float t, out float2 bary)
+{
+    float3 h = cross(dir, e2);
+    float a = dot(e1, h);
+    if (abs(a) < 1.0e-12)
+    {
+        t = 0.0;
+        bary = float2(1.0 / 3.0, 1.0 / 3.0);
+        return false;
+    }
+    float f = 1.0 / a;
+    float3 s = org - p0;
+    float u = f * dot(s, h);
+    float3 q = cross(s, e1);
+    float v = f * dot(dir, q);
+    t = f * dot(e2, q);
+    bary = float2(u, v);
+    return true;
+}
+
+float2 clampBary(float2 b)
+{
+    float b1 = max(b.x, 0.0);
+    float b2 = max(b.y, 0.0);
+    float sum = b1 + b2;
+    if (sum > 1.0)
+    {
+        b1 /= sum;
+        b2 /= sum;
+    }
+    return float2(b1, b2);
+}
+
+float albedoAt(uint i) { return asfloat(lights[params[5u] * 16u + i]); }
+uint recvMask(uint inst) { return lights[params[5u] * 16u + ALBEDO_WORDS + 2u * inst]; }
+
+float iesFactor(uint po, float3 d)
+{
+    uint n = lights[po];
+    if (n == 0u)
+        return 1.0;
+    float x = clamp(acos(clamp(-d.y, -1.0, 1.0)) / PI, 0.0, 1.0) * float(n - 1u);
+    uint i = min(uint(x), n - 2u);
+    float t = x - float(i);
+    return lerp(asfloat(lights[po + 1u + i]), asfloat(lights[po + 2u + i]), t);
+}
+
+float3 envTexel(uint i, uint j)
+{
+    uint o = 3u * (j * params[7u] + i);
+    return float3(envPixels[o], envPixels[o + 1u], envPixels[o + 2u]);
+}
+
+float3 envRadiance(float3 d)
+{
+    uint w = params[7u];
+    uint h = params[8u];
+    float u = atan2(d.x, -d.z) * (0.5 / PI) + 0.5;
+    float v = acos(clamp(d.y, -1.0, 1.0)) / PI;
+    uint i = min(uint(u * float(w)), w - 1u);
+    uint j = min(uint(v * float(h)), h - 1u);
+    return envTexel(i, j);
+}
+
+uint sampleAlias(StructuredBuffer<float> table, uint base, uint n, float u)
+{
+    float x = u * float(n);
+    uint i = min(uint(x), n - 1u);
+    float f = x - float(i);
+    return f < table[base + 2u * i] ? i : asuint(table[base + 2u * i + 1u]);
+}
+
+uint pcgHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float hash01(uint seed)
+{
+    return float(pcgHash(seed) >> 8u) * (1.0 / 16777216.0);
+}
+
+float G1(float cosT, float alpha)
+{
+    float a2 = alpha * alpha;
+    float c2 = cosT * cosT;
+    return 2.0 * cosT / (cosT + sqrt(a2 + (1.0 - a2) * c2));
+}
+
+float D(float hz, float alpha)
+{
+    float a2 = alpha * alpha;
+    float d = hz * hz * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+float3 schlick(float3 f0, float c)
+{
+    float m = 1.0 - c;
+    float m2 = m * m;
+    return f0 + (1.0 - f0) * (m2 * m2 * m);
+}
+
+float fresnelDielectric(float cosi, float eta)
+{
+    float s2 = (1.0 - cosi * cosi) / (eta * eta);
+    if (s2 >= 1.0)
+        return 1.0;
+    float cost = sqrt(max(1.0 - s2, 0.0));
+    float rs = (cosi - eta * cost) / (cosi + eta * cost);
+    float rp = (eta * cosi - cost) / (eta * cosi + cost);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
+void basis(float3 n, out float3 t, out float3 b)
+{
+    float s = n.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float k = n.x * n.y * a;
+    t = float3(1.0 + s * n.x * n.x * a, s * k, -s * n.x);
+    b = float3(k, s + n.y * n.y * a, -n.y);
+}
+
+float ggxAlbedo(float cosO, float alpha)
+{
+    float x = clamp(cosO, 0.0, 1.0) * float(GGX_ALBEDO_N - 1u);
+    float y = clamp(sqrt(alpha), 0.0, 1.0) * float(GGX_ALBEDO_N - 1u);
+    uint ix = min(uint(x), GGX_ALBEDO_N - 2u);
+    uint iy = min(uint(y), GGX_ALBEDO_N - 2u);
+    float fx = x - float(ix);
+    float fy = y - float(iy);
+    uint o = iy * GGX_ALBEDO_N + ix;
+    float a = lerp(albedoAt(o), albedoAt(o + 1u), fx);
+    float b = lerp(albedoAt(o + GGX_ALBEDO_N), albedoAt(o + GGX_ALBEDO_N + 1u), fx);
+    return lerp(a, b, fy);
+}
+
+float sheenAlbedo(float cosO, float r)
+{
+    float x = clamp(cosO, 0.0, 1.0) * float(SHEEN_ALBEDO_N - 1u);
+    float y = clamp(r, 0.0, 1.0) * float(SHEEN_ALBEDO_N - 1u);
+    uint ix = min(uint(x), SHEEN_ALBEDO_N - 2u);
+    uint iy = min(uint(y), SHEEN_ALBEDO_N - 2u);
+    float fx = x - float(ix);
+    float fy = y - float(iy);
+    uint o = SHEEN_ALBEDO_BASE + iy * SHEEN_ALBEDO_N + ix;
+    float a = lerp(albedoAt(o), albedoAt(o + 1u), fx);
+    float b = lerp(albedoAt(o + SHEEN_ALBEDO_N), albedoAt(o + SHEEN_ALBEDO_N + 1u), fx);
+    return lerp(a, b, fy);
+}
+
+float sheenCore(float woz, float wiz, float hz, float alpha)
+{
+    float invA = 1.0 / alpha;
+    float sin2 = max(1.0 - hz * hz, 1.0e-7);
+    float d = (2.0 + invA) * pow(sin2, 0.5 * invA) / (2.0 * PI);
+    float g = 1.0 / (4.0 * max(woz + wiz - woz * wiz, 1.0e-4));
+    return d * g * wiz;
+}
+
+struct Surface
+{
+    float3 albedo;
+    float metallic;
+    float alpha;
+    float transmission;
+    float ior;
+    float eta;
+    float fSel;
+    float coat;
+    float coatAlpha;
+    float coatP;
+    float3 sheenColor;
+    float sheenAlpha;
+    float sheenP;
+};
+
+struct Lobes
+{
+    float3 diffuse;
+    float3 specular;
+};
+
+float3 multiscatterFactor(Surface s, float cosO)
+{
+    if (params[10u] == 0u)
+        return float3(1.0);
+    float e = max(ggxAlbedo(cosO, s.alpha), 0.1);
+    return 1.0 + s.albedo * ((1.0 - e) / e);
+}
+
+Lobes evalLobes(Surface s, float3 woL, float3 wiL)
+{
+    float3 hh = normalize(woL + wiL);
+    float woh = max(dot(woL, hh), 0.0);
+    float core = D(hh.z, s.alpha) * G1(woL.z, s.alpha) * G1(wiL.z, s.alpha) / (4.0 * woL.z);
+    float t = s.transmission;
+    Lobes l;
+    l.specular = s.metallic * schlick(s.albedo, woh) * multiscatterFactor(s, woL.z) * core
+        + (1.0 - s.metallic) * (t * fresnelDielectric(woh, s.eta) + (1.0 - t) * fresnelDielectric(woh, s.ior)) * core;
+    l.diffuse = (1.0 - s.metallic) * (1.0 - t) * (1.0 - s.fSel) * s.albedo * (wiL.z / PI);
+    if (s.sheenP > 0.0)
+    {
+        l.specular = (1.0 - s.sheenP) * l.specular + s.sheenColor * sheenCore(woL.z, wiL.z, hh.z, s.sheenAlpha);
+        l.diffuse *= 1.0 - s.sheenP;
+    }
+    if (s.coat > 0.0)
+    {
+        float coreC = D(hh.z, s.coatAlpha) * G1(woL.z, s.coatAlpha) * G1(wiL.z, s.coatAlpha) / (4.0 * woL.z);
+        l.specular = (1.0 - s.coatP) * l.specular + s.coat * fresnelDielectric(woh, 1.5) * coreC;
+        l.diffuse *= 1.0 - s.coatP;
+    }
+    return l;
+}
+
+float opacityAt(uint instIdx, uint prim, float2 bary)
+{
+    uint mi = instances[instIdx * 16u + 2u] * 24u;
+    float op = materials[mi + 22u];
+    uint tex = uint(materials[mi + 23u]);
+    if (tex > 0u && op > 0.0)
+    {
+        uint tri = instances[instIdx * 16u + 1u] + 3u * prim;
+        uint vo = instances[instIdx * 16u];
+        uint i0 = indices[tri] + vo;
+        uint i1 = indices[tri + 1u] + vo;
+        uint i2 = indices[tri + 2u] + vo;
+        float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
+        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
+        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        float2 uv = uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0);
+        op *= texHeap.textures[NonUniformResourceIndex(tex - 1u)]
+            .SampleLevel(texHeap.linearSampler, uv, 0.0)
+            .x;
+    }
+    return op;
+}
+
+bool occluded(float3 o, float3 d, float tmax)
+{
+    bool noTranslucent = (params[9u] == 0u);
+    for (uint layer = 0u; layer < 8u; layer++)
+    {
+        RayDesc ray;
+        ray.Origin = o;
+        ray.Direction = d;
+        ray.TMin = 0.0;
+        ray.TMax = tmax;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, 0, 0xFF, ray);
+        while (q.Proceed()) { }
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            return false;
+        if (noTranslucent)
+            return true;
+        float op = opacityAt(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+        if (op >= 0.5)
+            return true;
+        float adv = q.CommittedRayT() + 1.0e-4;
+        o += d * adv;
+        tmax -= adv;
+        if (tmax <= 0.0)
+            return false;
+    }
+    return true;
+}
+
+struct SlotAccum
+{
+    float3 u;
+    float w;
+    float wr;
+    float3 s;
+    float3 wdWi;
+    float wdLit;
+};
+
+void accumSlot(inout SlotAccum slots[4], uint slot, float3 u, float3 s, float3 wi, float lit, float r)
+{
+    if (any(isnan(u)) || any(isinf(u)) || any(isnan(s)) || any(isinf(s)))
+        return;
+    uint idx = min(slot, 3u);
+    float w = lum(u);
+    float wd = w + lum(s);
+    slots[idx].u += u;
+    slots[idx].w += w;
+    slots[idx].wr += w * r;
+    slots[idx].s += s;
+    slots[idx].wdWi += wd * wi;
+    slots[idx].wdLit += wd * lit;
+}
+
+void writeLightingZero(uint pixel, float3 emission)
+{
+    uint lo = LIGHTING_STRIDE * pixel;
+    for (uint i = 0u; i < 12u; i++)
+        lightingOut[lo + i] = 0.0;
+    lightingOut[lo + 12u] = emission.x;
+    lightingOut[lo + 13u] = emission.y;
+    lightingOut[lo + 14u] = emission.z;
+    for (uint i = 15u; i < LIGHTING_STRIDE; i++)
+        lightingOut[lo + i] = 0.0;
+}
+
+void writeLightingFull(
+    uint pixel,
+    float3 directDiffuse,
+    float3 indirectDiffuse,
+    float3 specular,
+    float3 emission,
+    float visLit,
+    float visTotal,
+    SlotAccum slots[4])
+{
+    uint lo = LIGHTING_STRIDE * pixel;
+    lightingOut[lo] = directDiffuse.x;
+    lightingOut[lo + 1u] = directDiffuse.y;
+    lightingOut[lo + 2u] = directDiffuse.z;
+    lightingOut[lo + 3u] = indirectDiffuse.x;
+    lightingOut[lo + 4u] = indirectDiffuse.y;
+    lightingOut[lo + 5u] = indirectDiffuse.z;
+    lightingOut[lo + 6u] = specular.x;
+    lightingOut[lo + 7u] = specular.y;
+    lightingOut[lo + 8u] = specular.z;
+    lightingOut[lo + 9u] = 0.0;
+    lightingOut[lo + 10u] = 0.0;
+    lightingOut[lo + 11u] = 0.0;
+    lightingOut[lo + 12u] = emission.x;
+    lightingOut[lo + 13u] = emission.y;
+    lightingOut[lo + 14u] = emission.z;
+    lightingOut[lo + 15u] = visLit;
+    lightingOut[lo + 16u] = visTotal;
+    for (uint slot = 0u; slot < 4u; slot++)
+    {
+        uint o = lo + 17u + SLOT_WORDS * slot;
+        lightingOut[o] = slots[slot].u.x;
+        lightingOut[o + 1u] = slots[slot].u.y;
+        lightingOut[o + 2u] = slots[slot].u.z;
+        lightingOut[o + 3u] = slots[slot].w;
+        lightingOut[o + 4u] = slots[slot].wr;
+        lightingOut[o + 5u] = slots[slot].s.x;
+        lightingOut[o + 6u] = slots[slot].s.y;
+        lightingOut[o + 7u] = slots[slot].s.z;
+        lightingOut[o + 8u] = slots[slot].wdWi.x;
+        lightingOut[o + 9u] = slots[slot].wdWi.y;
+        lightingOut[o + 10u] = slots[slot].wdWi.z;
+        lightingOut[o + 11u] = slots[slot].wdLit;
+    }
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void resolve_direct(uint3 tid : SV_DispatchThreadID)
+{
+    uint w = params[0u];
+    uint h = params[1u];
+    if (tid.x >= w || tid.y >= h)
+        return;
+
+    uint pixel = tid.y * w + tid.x;
+    bool writeLighting = (params[12u] != 0u);
+
+    float tanHalf = pf(2u);
+    float aspect = float(w) / float(h);
+    float2 px = float2(float(tid.x) + 0.5, float(tid.y) + 0.5);
+    float3 org = float3(pf(24u), pf(28u), pf(32u));
+    float3 camDir;
+    float3 rayDir = pixelRayDir(px, w, h, tanHalf, aspect, camDir);
+    bool hasPrev = (params[3u] != 0u);
+    bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
+    float3 sky = float3(pf(14u), pf(15u), pf(16u));
+
+    uint2 vis = vbuffer.Load(int3(tid.xy, 0));
+
+    // Sky / miss path.
+    if (vis.x == INVALID_VIS)
+    {
+        float3 bg = float3(0.0);
+        if (params[11u] == 0u)
+            bg = hasEnv ? envRadiance(rayDir) : sky;
+
+        float2 motion = hasPrev ? projectPrevDir(rayDir, float(w), float(h), aspect, px) : float2(0.0);
+        beautyOut[3u * pixel] = bg.x;
+        beautyOut[3u * pixel + 1u] = bg.y;
+        beautyOut[3u * pixel + 2u] = bg.z;
+        if (writeLighting)
+            writeLightingZero(pixel, bg);
+        normalsOut[3u * pixel] = 0.0;
+        normalsOut[3u * pixel + 1u] = 0.0;
+        normalsOut[3u * pixel + 2u] = 0.0;
+        albedoDepth[4u * pixel] = 0.0;
+        albedoDepth[4u * pixel + 1u] = 0.0;
+        albedoDepth[4u * pixel + 2u] = 0.0;
+        albedoDepth[4u * pixel + 3u] = 0.0;
+        objectIds[pixel] = 0u;
+        materialIds[pixel] = 0u;
+        coverage[pixel] = 0.0;
+        motionOut[2u * pixel] = motion.x;
+        motionOut[2u * pixel + 1u] = motion.y;
+        uvSdfOut[3u * pixel] = 0.0;
+        uvSdfOut[3u * pixel + 1u] = 0.0;
+        uvSdfOut[3u * pixel + 2u] = -1.0;
+        tangentOut[3u * pixel] = 0.0;
+        tangentOut[3u * pixel + 1u] = 0.0;
+        tangentOut[3u * pixel + 2u] = 0.0;
+        return;
+    }
+
+    // Reconstruct hit geometry from Visibility Buffer (instanceId, primId).
+    uint instance = vis.x;
+    uint prim = vis.y;
+    uint inst = instance * 16u;
+    uint vo = instances[inst];
+    uint tri = instances[inst + 1u] + 3u * prim;
+    uint matIdx = instances[inst + 2u];
+    uint mi = matIdx * 24u;
+
+    uint i0 = indices[tri] + vo;
+    uint i1 = indices[tri + 1u] + vo;
+    uint i2 = indices[tri + 2u] + vo;
+
+    float3 p0 = transformPoint(inst + 4u, vertexPos(i0));
+    float3 p1 = transformPoint(inst + 4u, vertexPos(i1));
+    float3 p2 = transformPoint(inst + 4u, vertexPos(i2));
+    float3 e1 = p1 - p0;
+    float3 e2 = p2 - p0;
+
+    float hitT;
+    float2 rawBary;
+    intersectTriPlane(org, rayDir, p0, e1, e2, hitT, rawBary);
+    float2 bary = clampBary(rawBary);
+    float b1 = bary.x;
+    float b2 = bary.y;
+    float b0 = 1.0 - b1 - b2;
+
+    float3 p = b0 * p0 + b1 * p1 + b2 * p2;
+    float depth = max(hitT, 0.0) * (-camDir.z);
+
+    // Analytic screen-space UV partial derivatives from neighbor pixel rays for hardware SampleGrad.
+    float3 camDirX, camDirY;
+    float3 rayDirX = pixelRayDir(px + float2(1.0, 0.0), w, h, tanHalf, aspect, camDirX);
+    float3 rayDirY = pixelRayDir(px + float2(0.0, 1.0), w, h, tanHalf, aspect, camDirY);
+    float tX, tY;
+    float2 baryX, baryY;
+    bool okX = intersectTriPlane(org, rayDirX, p0, e1, e2, tX, baryX);
+    bool okY = intersectTriPlane(org, rayDirY, p0, e1, e2, tY, baryY);
+
+    float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
+    float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
+    float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+    float2 d1 = uv1 - uv0;
+    float2 d2 = uv2 - uv0;
+    float2 uv = uv0 + b1 * d1 + b2 * d2;
+    float2 dUVdx = okX ? ((uv0 + baryX.x * d1 + baryX.y * d2) - uv) : float2(0.0);
+    float2 dUVdy = okY ? ((uv0 + baryY.x * d1 + baryY.y * d2) - uv) : float2(0.0);
+    // Clamp extreme grazing derivatives so mip selection stays sharp on silhouettes.
+    float maxGrad = 0.5;
+    float lx = length(dUVdx);
+    if (lx > maxGrad) dUVdx *= (maxGrad / lx);
+    float ly = length(dUVdy);
+    if (ly > maxGrad) dUVdy *= (maxGrad / ly);
+
+    // Geometric and shading normals (view-facing, matching Verion).
+    float3 ng = normalize(cross(e1, e2));
+    bool outside = dot(ng, rayDir) <= 0.0;
+    float3 nOut = outside ? ng : -ng;
+    float3 ns = ng;
+    float3 nsObj = b0 * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
+    if (dot(nsObj, nsObj) > 1.0e-12)
+    {
+        ns = normalize(transformNormal(inst + 4u, nsObj));
+        if (dot(ns, ng) < 0.0)
+            ns = -ns;
+    }
+    float3 n = outside ? ns : -ns;
+    float3 gbufNormal = n;
+
+    // Sample textures with hardware SampleGrad.
+    float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
+    uint texBase = uint(materials[mi + 10u]);
+    uint texMR = uint(materials[mi + 11u]);
+    uint texEm = uint(materials[mi + 12u]);
+    uint texNm = uint(materials[mi + 13u]);
+    float2 texRM = float2(1.0);
+    float3 texEmission = float3(1.0);
+    if (texBase > 0u)
+    {
+        albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
+            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .rgb;
+    }
+    if (texMR > 0u)
+    {
+        texRM = texHeap.textures[NonUniformResourceIndex(texMR - 1u)]
+            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .yz;
+    }
+    if (texEm > 0u)
+    {
+        texEmission = texHeap.textures[NonUniformResourceIndex(texEm - 1u)]
+            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .rgb;
+    }
+    if (texNm > 0u)
+    {
+        float det = d1.x * d2.y - d2.x * d1.y;
+        float3 dPdu = (e1 * d2.y - e2 * d1.y) / det;
+        float3 dPdv = (e2 * d1.x - e1 * d2.x) / det;
+        float3 tg = dPdu - ns * dot(ns, dPdu);
+        if (abs(det) > 1.0e-20 && dot(tg, tg) > 1.0e-20)
+        {
+            tg = normalize(tg);
+            float3 bt = cross(ns, tg);
+            if (dot(bt, dPdv) > 0.0)
+                bt = -bt;
+            float3 nt = texHeap.textures[NonUniformResourceIndex(texNm - 1u)]
+                .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                .rgb * 2.0 - 1.0;
+            ns = normalize(nt.x * materials[mi + 14u] * tg + nt.y * materials[mi + 14u] * bt + nt.z * ns);
+            n = outside ? ns : -ns;
+        }
+    }
+
+    float3 wo = -rayDir;
+    float woN = dot(n, wo);
+    if (woN < 0.05)
+        n = normalize(n + wo * (0.05 - woN));
+
+    // Motion vector (matching gbuffer.slang).
+    float2 motion = float2(0.0);
+    if (hasPrev)
+    {
+        float3 pObjPrev = b0 * prevVertexPos(i0) + b1 * prevVertexPos(i1) + b2 * prevVertexPos(i2);
+        float3 pWorldPrev = prevTransformPoint(instance, pObjPrev);
+        motion = projectPrevPoint(pWorldPrev, float(w), float(h), aspect, px);
+    }
+
+    // Face SDF & hair strand tangent (+V, matching gbuffer.slang).
+    float faceSdf = -1.0;
+    float s0 = vfaceSdf[i0];
+    float s1 = vfaceSdf[i1];
+    float s2 = vfaceSdf[i2];
+    if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0)
+        faceSdf = b0 * s0 + b1 * s1 + b2 * s2;
+
+    float detT = d1.x * d2.y - d1.y * d2.x;
+    float3 tCand = float3(0.0);
+    if (abs(detT) > 1.0e-12)
+        tCand = (d1.x * e2 - d2.x * e1) / detT;
+    tCand = tCand - gbufNormal * dot(tCand, gbufNormal);
+    if (dot(tCand, tCand) <= 1.0e-12)
+    {
+        float3 fb = abs(gbufNormal.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+        tCand = fb - gbufNormal * dot(fb, gbufNormal);
+    }
+    float3 strandTangent = normalize(tCand);
+
+    // Build Verion Surface parameters.
+    float3 emission = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]) * texEmission;
+    float metallic = materials[mi + 6u] * texRM.y;
+    float rough = materials[mi + 7u] * texRM.x;
+    float transmission = materials[mi + 8u];
+    float ior = materials[mi + 9u];
+    float alpha = max(rough * rough, 1.0e-3);
+    float eta = outside ? ior : 1.0 / ior;
+
+    float3 T, B;
+    basis(n, T, B);
+    float3 woL = float3(dot(wo, T), dot(wo, B), max(dot(wo, n), 1.0e-4));
+    float fSel = fresnelDielectric(woL.z, ior);
+
+    Surface surf;
+    surf.albedo = albedo;
+    surf.metallic = metallic;
+    surf.alpha = alpha;
+    surf.transmission = transmission;
+    surf.ior = ior;
+    surf.eta = eta;
+    surf.fSel = fSel;
+    surf.coat = outside ? materials[mi + 15u] : 0.0;
+    surf.coatAlpha = max(materials[mi + 16u] * materials[mi + 16u], 1.0e-3);
+    surf.coatP = surf.coat * fresnelDielectric(woL.z, 1.5);
+    surf.sheenColor = outside ? float3(materials[mi + 18u], materials[mi + 19u], materials[mi + 20u]) : float3(0.0);
+    float sheenMax = max(surf.sheenColor.x, max(surf.sheenColor.y, surf.sheenColor.z));
+    float sheenR = max(materials[mi + 17u], 0.07);
+    surf.sheenAlpha = sheenR * sheenR;
+    surf.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, sheenR) : 0.0;
+
+    float3 directDiffuse = float3(0.0);
+    float3 indirectDiffuse = float3(0.0);
+    float3 specular = float3(0.0);
+    float visLit = 0.0;
+    float visTotal = 0.0;
+    SlotAccum slots[4];
+    for (uint k = 0u; k < 4u; k++)
+    {
+        slots[k].u = float3(0.0);
+        slots[k].w = 0.0;
+        slots[k].wr = 0.0;
+        slots[k].s = float3(0.0);
+        slots[k].wdWi = float3(0.0);
+        slots[k].wdLit = 0.0;
+    }
+    float3 shadowOrg = p + nOut * 1.0e-4;
+    uint mask = recvMask(instance);
+
+    // 1. Hardware RayQuery Direct Lighting: Delta Lights (Point / Directional / Spot / Virtual Main).
+    uint lightCount = params[5u];
+    for (uint li = 0u; li < lightCount; li++)
+    {
+        uint o = li * 16u;
+        uint kind = lights[o];
+        bool virt = (kind == 3u);
+        if (virt && !writeLighting)
+            continue;
+        if ((lights[o + 14u] & mask) == 0u)
+            continue;
+
+        float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+        float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+        float3 wi;
+        float dist;
+        float3 liRad;
+        if (kind == 1u || virt)
+        {
+            wi = -normalize(vec);
+            dist = 1.0e30;
+            liRad = col;
+        }
+        else
+        {
+            float3 toL = vec - p;
+            float d2 = max(dot(toL, toL), 1.0e-8);
+            dist = sqrt(d2);
+            wi = toL / dist;
+            liRad = col / d2;
+            if (lights[o + 15u] != 0u)
+                liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
+            if (kind == 2u)
+            {
+                float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                liRad *= att * att;
+            }
+        }
+        float c = dot(n, wi);
+        if (c > 0.0)
+        {
+            bool occ = occluded(shadowOrg, wi, dist * (1.0 - 1.0e-3));
+            float3 wiL = float3(dot(wi, T), dot(wi, B), c);
+            Lobes l = evalLobes(surf, woL, wiL);
+            float3 cd = l.diffuse * liRad;
+            float3 cs = l.specular * liRad;
+            if (!occ && !virt)
+            {
+                directDiffuse += cd;
+                specular += cs;
+            }
+            if (writeLighting)
+            {
+                float vv = virt ? 0.0 : lum(cd + cs);
+                visTotal += vv;
+                visLit += occ ? 0.0 : vv;
+                accumSlot(slots, lights[o + 13u], cd / c, cs / c, wi, occ ? 0.0 : 1.0, occ ? 0.0 : c);
+            }
+        }
+    }
+
+    // 2. Hardware RayQuery Direct Lighting: Emissive Area Lights (emissive triangles).
+    uint emitterCount = params[6u];
+    if (emitterCount > 0u)
+    {
+        uint frameSeed = pixel * 1973u + params[4u] * 9277u + 26699u;
+        if (emitterCount <= 8u && emitterCount <= max(params[45u], 1u))
+        {
+            // Small emitter sets (e.g. Cornell Box ceiling quad): evaluate every triangle directly.
+            uint perTri = max(params[45u] / emitterCount, 1u);
+            float invS = 1.0 / float(perTri);
+            for (uint lo = 0u; lo < emitterCount; lo++)
+            {
+                uint e = lo * 16u;
+                if ((asuint(emitters[e + 14u]) & mask) == 0u)
+                    continue;
+                float3 a = float3(emitters[e], emitters[e + 1u], emitters[e + 2u]);
+                float3 b = float3(emitters[e + 3u], emitters[e + 4u], emitters[e + 5u]);
+                float3 cTri = float3(emitters[e + 6u], emitters[e + 7u], emitters[e + 8u]);
+                float3 le = float3(emitters[e + 9u], emitters[e + 10u], emitters[e + 11u]);
+                float area = emitters[e + 12u];
+                float3 en = normalize(cross(b - a, cTri - a));
+
+                for (uint s = 0u; s < perTri; s++)
+                {
+                    float u1 = hash01(frameSeed + lo * 31u + s * 131u);
+                    float u2 = hash01(frameSeed + lo * 67u + s * 257u);
+                    float su = sqrt(u1);
+                    float3 xl = a * (1.0 - su) + b * (su * (1.0 - u2)) + cTri * (su * u2);
+                    float3 toL = xl - p;
+                    float d2 = max(dot(toL, toL), 1.0e-6);
+                    float dist = sqrt(d2);
+                    float3 wi = toL / dist;
+                    float cosi = dot(n, wi);
+                    float cosl = abs(dot(en, wi));
+                    if (cosi > 0.0 && cosl > 1.0e-5)
+                    {
+                        bool occ = occluded(shadowOrg, wi, dist * (1.0 - 1.0e-3));
+                        float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
+                        Lobes l = evalLobes(surf, woL, wiL);
+                        float g = (area * cosl / d2) * invS;
+                        float3 cd = l.diffuse * le * g;
+                        float3 cs = l.specular * le * g;
+                        if (!occ)
+                        {
+                            directDiffuse += cd;
+                            specular += cs;
+                        }
+                        if (writeLighting)
+                        {
+                            float vv = lum(cd + cs);
+                            visTotal += vv;
+                            visLit += occ ? 0.0 : vv;
+                            accumSlot(slots, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            // Larger emitter tables: O(1) alias importance sampling.
+            uint nSamples = max(params[45u], 1u);
+            float invN = 1.0 / float(nSamples);
+            for (uint s = 0u; s < nSamples; s++)
+            {
+                float ue = hash01(frameSeed + s * 97u);
+                float u1 = hash01(frameSeed + s * 193u + 17u);
+                float u2 = hash01(frameSeed + s * 389u + 53u);
+                uint lo = sampleAlias(emitCdf, 0u, emitterCount, ue);
+                uint e = lo * 16u;
+                if ((asuint(emitters[e + 14u]) & mask) == 0u)
+                    continue;
+                float3 a = float3(emitters[e], emitters[e + 1u], emitters[e + 2u]);
+                float3 b = float3(emitters[e + 3u], emitters[e + 4u], emitters[e + 5u]);
+                float3 cTri = float3(emitters[e + 6u], emitters[e + 7u], emitters[e + 8u]);
+                float3 le = float3(emitters[e + 9u], emitters[e + 10u], emitters[e + 11u]);
+                float area = emitters[e + 12u];
+                float selPdf = max(emitters[e + 13u], 1.0e-8);
+                float3 en = normalize(cross(b - a, cTri - a));
+                float su = sqrt(u1);
+                float3 xl = a * (1.0 - su) + b * (su * (1.0 - u2)) + cTri * (su * u2);
+                float3 toL = xl - p;
+                float d2 = max(dot(toL, toL), 1.0e-6);
+                float dist = sqrt(d2);
+                float3 wi = toL / dist;
+                float cosi = dot(n, wi);
+                float cosl = abs(dot(en, wi));
+                if (cosi > 0.0 && cosl > 1.0e-5)
+                {
+                    bool occ = occluded(shadowOrg, wi, dist * (1.0 - 1.0e-3));
+                    float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
+                    Lobes l = evalLobes(surf, woL, wiL);
+                    float g = (area * cosl / (d2 * selPdf)) * invN;
+                    float3 cd = l.diffuse * le * g;
+                    float3 cs = l.specular * le * g;
+                    if (!occ)
+                    {
+                        directDiffuse += cd;
+                        specular += cs;
+                    }
+                    if (writeLighting)
+                    {
+                        float vv = lum(cd + cs);
+                        visTotal += vv;
+                        visLit += occ ? 0.0 : vv;
+                        accumSlot(slots, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Environment / Sky ambient fill (placeholder until A4 Spatial Hash Grid GI).
+    float envScale = pf(46u);
+    if (envScale > 0.0 && (hasEnv || any(sky > 0.0)))
+    {
+        float3 envDiff = hasEnv
+            ? (0.5 * envRadiance(n) + 0.25 * envRadiance(normalize(n + T)) + 0.25 * envRadiance(normalize(n + B)))
+            : sky;
+        float3 reflDir = reflect(-wo, n);
+        float3 envSpec = hasEnv ? envRadiance(reflDir) : sky;
+        float3 f0 = lerp(float3(fSel), albedo, metallic);
+        float3 kS = schlick(f0, woL.z) * (1.0 - rough * 0.65);
+        float3 kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSel);
+        indirectDiffuse += envScale * kD * albedo * envDiff;
+        specular += envScale * kS * envSpec;
+    }
+
+    float3 total = directDiffuse + indirectDiffuse + specular + emission;
+    beautyOut[3u * pixel] = total.x;
+    beautyOut[3u * pixel + 1u] = total.y;
+    beautyOut[3u * pixel + 2u] = total.z;
+
+    if (writeLighting)
+        writeLightingFull(pixel, directDiffuse, indirectDiffuse, specular, emission, visLit, visTotal, slots);
+
+    // Write Verion-compatible G-Buffer AOVs.
+    normalsOut[3u * pixel] = gbufNormal.x;
+    normalsOut[3u * pixel + 1u] = gbufNormal.y;
+    normalsOut[3u * pixel + 2u] = gbufNormal.z;
+    albedoDepth[4u * pixel] = albedo.x;
+    albedoDepth[4u * pixel + 1u] = albedo.y;
+    albedoDepth[4u * pixel + 2u] = albedo.z;
+    albedoDepth[4u * pixel + 3u] = depth;
+    objectIds[pixel] = instance + 1u;
+    materialIds[pixel] = matIdx + 1u;
+    coverage[pixel] = 1.0;
+    motionOut[2u * pixel] = motion.x;
+    motionOut[2u * pixel + 1u] = motion.y;
+    uvSdfOut[3u * pixel] = uv.x;
+    uvSdfOut[3u * pixel + 1u] = uv.y;
+    uvSdfOut[3u * pixel + 2u] = faceSdf;
+    tangentOut[3u * pixel] = strandTangent.x;
+    tangentOut[3u * pixel + 1u] = strandTangent.y;
+    tangentOut[3u * pixel + 2u] = strandTangent.z;
+}

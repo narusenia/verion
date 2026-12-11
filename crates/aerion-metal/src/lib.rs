@@ -2,9 +2,11 @@
 #![cfg(target_os = "macos")]
 
 mod graph;
+mod renderer;
 mod scene;
 
 pub use graph::{ExternalResource, GraphResources, MetalGraphExecutor, PassContext};
+pub use renderer::{AerionRenderer, RenderOptions};
 pub use scene::MetalRenderScene;
 pub use verion_gpu_metal::{Error, MetalContext};
 

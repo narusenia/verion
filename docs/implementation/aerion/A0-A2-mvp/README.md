@@ -22,9 +22,9 @@ flowchart LR
 |---|---|---|---|
 | 1 | A0 | `crates/aerion-core` / `crates/aerion-metal` の骨組みと Render Graph（Pass DAG・リソース寿命・GPU タイムスタンプ計測） | 完了 |
 | 2 | A0 | Verion `Scene` / `Changes` からの `RenderScene` 同期（頂点・インデックス・インスタンス・材質・`TexHeap`・BLAS/TLAS の差分更新共有） | 完了 |
-| 3 | A1 | Raster Visibility Buffer パス（Depth Prepass 兼用、`R32G32_UINT` へ `instanceId, primId` を描画、背面カリング＋アルファテスト対応） | 未着手 |
-| 4 | A1 | Compute Resolve パス（Slang: 三角形重心座標・画面空間微分ミップ・Normal / Albedo / Roughness / Metallic / UV / FaceSDF / Tangent / Motion Vector 展開） | 未着手 |
-| 5 | A1 | Hardware RayQuery 直接光・影＋Clustered Light 評価（Point / Directional / Area / HDRI 環境光、シャドウアクネなし・Verion と一致する影境界） | 未着手 |
+| 3 | A1 | Raster Visibility Buffer パス（Depth Prepass 兼用、`R32G32_UINT` へ `instanceId, primId` を描画、背面カリング＋アルファテスト対応） | 完了 |
+| 4 | A1 | Compute Resolve パス（Slang: 三角形重心座標・画面空間微分ミップ・Normal / Albedo / Roughness / Metallic / UV / FaceSDF / Tangent / Motion Vector 展開） | 完了 |
+| 5 | A1 | Hardware RayQuery 直接光・影＋Clustered Light 評価（Point / Directional / Area / HDRI 環境光、シャドウアクネなし・Verion と一致する影境界） | 完了 |
 | 6 | A2 | `LightingAovs`（`direct_diffuse` / `indirect_diffuse` / `specular` / `light_u[4]` / `light_s[4]`）出力と Verion `shaders/stylize.slang`・`postprocess.slang` の直接接続 | 未着手 |
 | 7 | A2 | `verion-viewer` へのエンジン切替（`Verion PT` / `Aerion`）追加、および 1080p 60 FPS・Verion Stylized ルック一致の検証 | 未着手 |
 

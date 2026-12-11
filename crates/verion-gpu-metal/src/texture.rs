@@ -7,9 +7,9 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLArgumentEncoder, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder,
     MTLCommandQueue, MTLComputeCommandEncoder, MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion,
-    MTLResource, MTLResourceOptions, MTLResourceUsage, MTLSamplerAddressMode, MTLSamplerDescriptor,
-    MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState, MTLSize, MTLStorageMode,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLRenderCommandEncoder, MTLRenderStages, MTLResource, MTLResourceOptions, MTLResourceUsage,
+    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter,
+    MTLSamplerState, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use verion_gpu::pack::{MAX_TEXTURES, mip_level_count, pack_rgba16f};
 use verion_scene::Scene;
@@ -179,6 +179,30 @@ impl TextureSet {
             // by `self.textures` through the command buffer's execution.
             unsafe {
                 enc.useResources_count_usage(first, resources.len(), MTLResourceUsage::Read);
+            }
+        }
+    }
+
+    /// Declares all textures in this set as resident for fragment reads in `enc`.
+    pub fn use_resources_render(&self, enc: &ProtocolObject<dyn MTLRenderCommandEncoder>) {
+        if self.textures.is_empty() {
+            return;
+        }
+        let resources: Vec<NonNull<ProtocolObject<dyn MTLResource>>> = self
+            .textures
+            .iter()
+            .map(|t| NonNull::from(ProtocolObject::from_ref(&**t)))
+            .collect();
+        if let Some(first) = NonNull::new(resources.as_ptr().cast_mut()) {
+            // SAFETY: each `NonNull<ProtocolObject<dyn MTLResource>>` points to a texture kept alive
+            // by `self.textures` through the command buffer's execution.
+            unsafe {
+                enc.useResources_count_usage_stages(
+                    first,
+                    resources.len(),
+                    MTLResourceUsage::Read,
+                    MTLRenderStages::Fragment,
+                );
             }
         }
     }
