@@ -47,6 +47,11 @@ typedef enum VerionDenoiseStage {
     VERION_DENOISE_STAGE_OUTPUT = 1,
 } VerionDenoiseStage;
 
+typedef enum VerionBackendEngine {
+    VERION_BACKEND_ENGINE_VERION = 0,
+    VERION_BACKEND_ENGINE_AERION = 1,
+} VerionBackendEngine;
+
 typedef enum VerionColorSpace {
     VERION_COLOR_SPACE_LINEAR_REC709 = 0,
     VERION_COLOR_SPACE_ACES_CG = 1,
@@ -115,6 +120,17 @@ typedef struct VerionRenderSettings {
     float grade_bloom_threshold;
     float grade_bloom_radius;
     float grade_chromatic_aberration;
+    enum VerionBackendEngine engine;
+    bool aerion_gi;
+    bool aerion_screen_space_trace;
+    bool aerion_specular_reflections;
+    bool aerion_hash_cache;
+    bool aerion_temporal;
+    bool aerion_jitter;
+    uint32_t aerion_max_history;
+    uint32_t aerion_atrous_iterations;
+    float aerion_render_scale;
+    uint32_t aerion_settle_frames;
 } VerionRenderSettings;
 
 typedef struct VerionLatestView {
@@ -136,6 +152,8 @@ typedef struct VerionJobStats {
     double clean_s;
     uint32_t edits;
     double update_s;
+    bool has_gpu_ms;
+    double gpu_ms;
 } VerionJobStats;
 
 typedef struct VerionMaterialDesc {
@@ -794,6 +812,11 @@ enum VerionStatus verion_scene_stats(const struct VerionScene *scene,
                                      struct VerionSceneStats *out_stats);
 
 uint32_t verion_abi_version(void);
+
+/**
+ * Returns `true` when the Aerion real-time hybrid GI engine is built into this library.
+ */
+bool verion_aerion_available(void);
 
 /**
  * Returns a thread-local NUL-terminated UTF-8 string describing the last error on the calling

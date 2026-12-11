@@ -118,8 +118,8 @@ class VerionRenderEngine(bpy.types.RenderEngine):
             _draw(self.draw_data, context.region)
             self.unbind_display_space_shader()
             gpu.state.blend_set("NONE")
-        if vp.job is not None and (vp.moving or not vp.job.done()):
-            self.tag_redraw()  # more frames are coming
+        if vp.job is not None and (vp.moving or vp.awaiting_handoff(scene.verion) or not vp.job.done()):
+            self.tag_redraw()  # more frames or Aerion->Verion handoff are coming
 
     # -- final render -----------------------------------------------------------------------------
 

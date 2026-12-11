@@ -1,5 +1,6 @@
 //! The settings dict of `Engine.start`, checked key by key so a typo is an error, not a silent default.
 
+use aerion_core::{GiOptions, TemporalOptions};
 use pyo3::{prelude::*, types::PyDict};
 use verion_gpu::{Adaptive, Integrator, NrcSettings, Restir};
 use verion_render::{Denoise, DenoiseDevice, DenoiseStage, Mode, Settings};
@@ -7,13 +8,51 @@ use verion_stylization::ColorGrade;
 
 use crate::scene::value_err;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendEngine {
+    Verion,
+    Aerion,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct AerionConfig {
+    pub temporal: TemporalOptions,
+    pub gi: GiOptions,
+    pub settle_frames: u32,
+}
+
+impl Default for AerionConfig {
+    fn default() -> Self {
+        Self {
+            temporal: TemporalOptions {
+                enabled: true,
+                jitter: false,
+                max_history: 16,
+                atrous_iterations: 1,
+                render_scale: 0.67,
+            },
+            gi: GiOptions {
+                enabled: true,
+                ..GiOptions::default()
+            },
+            settle_frames: 24,
+        }
+    }
+}
+
 pub struct JobSettings {
+    pub engine: BackendEngine,
     pub render: Settings,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub aerion: AerionConfig,
     /// Samples per pixel that count as a clean preview (for the First Clean Preview time).
     pub clean_spp: u32,
 }
 
 const KEYS: &[&str] = &[
+    "engine",
+    "aerion",
     "mode",
     "width",
     "height",
@@ -31,6 +70,19 @@ const KEYS: &[&str] = &[
     "temporal",
     "grade",
     "clean_spp",
+];
+
+const AERION_KEYS: &[&str] = &[
+    "gi",
+    "screen_space_trace",
+    "specular_reflections",
+    "hash_cache",
+    "temporal",
+    "jitter",
+    "max_history",
+    "atrous_iterations",
+    "render_scale",
+    "settle_frames",
 ];
 
 fn get<'py, T>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<T>>
@@ -74,6 +126,47 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
         if !KEYS.contains(&k.as_str()) {
             return Err(value_err(format!("unknown setting {k}")));
         }
+    }
+    let engine = choice(
+        "engine",
+        &get::<String>(d, "engine")?.unwrap_or_else(|| "verion".into()),
+        &[
+            ("verion", BackendEngine::Verion),
+            ("aerion", BackendEngine::Aerion),
+        ],
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    if engine == BackendEngine::Aerion {
+        return Err(value_err("aerion engine is currently macOS Metal only"));
+    }
+    let mut aerion = AerionConfig::default();
+    if let Some(a) = get_dict(d, "aerion")? {
+        for (k, _) in a.iter() {
+            let k: String = k.extract()?;
+            if !AERION_KEYS.contains(&k.as_str()) {
+                return Err(value_err(format!("unknown aerion setting {k}")));
+            }
+        }
+        aerion.gi.enabled = get(&a, "gi")?.unwrap_or(aerion.gi.enabled);
+        aerion.gi.screen_space_trace =
+            get(&a, "screen_space_trace")?.unwrap_or(aerion.gi.screen_space_trace);
+        aerion.gi.specular_reflections =
+            get(&a, "specular_reflections")?.unwrap_or(aerion.gi.specular_reflections);
+        aerion.gi.hash_cache = get(&a, "hash_cache")?.unwrap_or(aerion.gi.hash_cache);
+        aerion.temporal.enabled = get(&a, "temporal")?.unwrap_or(aerion.temporal.enabled);
+        aerion.temporal.jitter = get(&a, "jitter")?.unwrap_or(aerion.temporal.jitter);
+        aerion.temporal.max_history = get::<u32>(&a, "max_history")?
+            .unwrap_or(aerion.temporal.max_history)
+            .clamp(1, 64);
+        aerion.temporal.atrous_iterations = get::<u32>(&a, "atrous_iterations")?
+            .unwrap_or(aerion.temporal.atrous_iterations)
+            .min(4);
+        aerion.temporal.render_scale = get::<f32>(&a, "render_scale")?
+            .unwrap_or(aerion.temporal.render_scale)
+            .clamp(0.5, 1.0);
+        aerion.settle_frames = get::<u32>(&a, "settle_frames")?
+            .unwrap_or(aerion.settle_frames)
+            .clamp(1, 128);
     }
     let mode = choice(
         "mode",
@@ -181,7 +274,9 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
     }
     s.validate().map_err(value_err)?;
     Ok(JobSettings {
+        engine,
         render: s,
+        aerion,
         clean_spp: get(d, "clean_spp")?.unwrap_or(16),
     })
 }

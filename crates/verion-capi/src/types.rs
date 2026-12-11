@@ -6,12 +6,20 @@ use std::{
     ptr,
 };
 
+use aerion_core::{GiOptions, TemporalOptions};
 use verion_gpu::{Adaptive, Integrator, NrcSettings, Restir};
 use verion_render::{Denoise, DenoiseDevice, DenoiseStage, Mode, Settings};
 use verion_scene::ColorSpace;
 use verion_stylization::ColorGrade;
 
 pub const VERION_CAPI_ABI_VERSION: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerionBackendEngine {
+    Verion = 0,
+    Aerion = 1,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +154,17 @@ pub struct VerionRenderSettings {
     pub grade_bloom_threshold: f32,
     pub grade_bloom_radius: f32,
     pub grade_chromatic_aberration: f32,
+    pub engine: VerionBackendEngine,
+    pub aerion_gi: bool,
+    pub aerion_screen_space_trace: bool,
+    pub aerion_specular_reflections: bool,
+    pub aerion_hash_cache: bool,
+    pub aerion_temporal: bool,
+    pub aerion_jitter: bool,
+    pub aerion_max_history: u32,
+    pub aerion_atrous_iterations: u32,
+    pub aerion_render_scale: f32,
+    pub aerion_settle_frames: u32,
 }
 
 #[repr(C)]
@@ -235,6 +254,8 @@ pub struct VerionJobStats {
     pub clean_s: f64,
     pub edits: u32,
     pub update_s: f64,
+    pub has_gpu_ms: bool,
+    pub gpu_ms: f64,
 }
 
 #[repr(C)]
@@ -348,7 +369,29 @@ pub(crate) unsafe fn slice_from_raw<'a, T>(
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
 }
 
-pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<(Settings, u32), ApiError> {
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct AerionConfig {
+    pub temporal: TemporalOptions,
+    pub gi: GiOptions,
+    pub settle_frames: u32,
+}
+
+pub(crate) struct ParsedSettings {
+    pub engine: VerionBackendEngine,
+    pub render: Settings,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub aerion: AerionConfig,
+    pub clean_spp: u32,
+}
+
+pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSettings, ApiError> {
+    #[cfg(not(target_os = "macos"))]
+    if s.engine == VerionBackendEngine::Aerion {
+        return Err(ApiError::invalid(
+            "aerion engine is currently macOS Metal only",
+        ));
+    }
     let mut out = Settings::new(s.mode.into(), s.width, s.height, s.spp);
     out.integrator = s.integrator.into();
     out.multiscatter = s.multiscatter;
@@ -417,12 +460,40 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<(Settings, u3
         chromatic_aberration: s.grade_chromatic_aberration,
     };
     out.validate().map_err(ApiError::invalid)?;
-    Ok((out, s.clean_spp))
+    let aerion = AerionConfig {
+        temporal: TemporalOptions {
+            enabled: s.aerion_temporal,
+            jitter: s.aerion_jitter,
+            max_history: s.aerion_max_history.clamp(1, 64),
+            atrous_iterations: s.aerion_atrous_iterations.min(4),
+            render_scale: s.aerion_render_scale.clamp(0.5, 1.0),
+        },
+        gi: GiOptions {
+            enabled: s.aerion_gi,
+            screen_space_trace: s.aerion_screen_space_trace,
+            specular_reflections: s.aerion_specular_reflections,
+            hash_cache: s.aerion_hash_cache,
+            ..GiOptions::default()
+        },
+        settle_frames: s.aerion_settle_frames.clamp(1, 128),
+    };
+    Ok(ParsedSettings {
+        engine: s.engine,
+        render: out,
+        aerion,
+        clean_spp: s.clean_spp,
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn verion_abi_version() -> u32 {
     VERION_CAPI_ABI_VERSION
+}
+
+/// Returns `true` when the Aerion real-time hybrid GI engine is built into this library.
+#[unsafe(no_mangle)]
+pub extern "C" fn verion_aerion_available() -> bool {
+    cfg!(target_os = "macos")
 }
 
 /// Returns a thread-local NUL-terminated UTF-8 string describing the last error on the calling
@@ -490,6 +561,17 @@ pub extern "C" fn verion_render_settings_default(
         grade_bloom_threshold: cg.bloom_threshold,
         grade_bloom_radius: cg.bloom_radius,
         grade_chromatic_aberration: cg.chromatic_aberration,
+        engine: VerionBackendEngine::Verion,
+        aerion_gi: true,
+        aerion_screen_space_trace: true,
+        aerion_specular_reflections: true,
+        aerion_hash_cache: true,
+        aerion_temporal: true,
+        aerion_jitter: false,
+        aerion_max_history: 16,
+        aerion_atrous_iterations: 1,
+        aerion_render_scale: 0.67,
+        aerion_settle_frames: 24,
     }
 }
 

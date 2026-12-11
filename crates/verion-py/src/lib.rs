@@ -30,10 +30,17 @@ fn set_oidn_library(path: &str) {
     verion_denoise::set_host_library(path);
 }
 
+/// Whether the Aerion real-time hybrid GI engine is built into this binary.
+#[pyfunction]
+fn aerion_available() -> bool {
+    cfg!(target_os = "macos")
+}
+
 #[pymodule]
 fn verion(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(set_oidn_library, m)?)?;
     m.add_function(wrap_pyfunction!(read_image, m)?)?;
+    m.add_function(wrap_pyfunction!(aerion_available, m)?)?;
     m.add_class::<scene::Scene>()?;
     m.add_class::<engine::Engine>()?;
     m.add_class::<engine::Job>()?;

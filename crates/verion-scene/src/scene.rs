@@ -174,6 +174,24 @@ impl Changes {
     pub fn temporal_reprojectable(&self) -> bool {
         !self.geometry && !self.instance_materials && self.materials.is_empty() && !self.lights
     }
+
+    /// Accumulates `other` into `self` so multiple backends sharing one `Scene` can each consume
+    /// their own pending delta without losing edits made while another backend ran.
+    pub fn merge(&mut self, other: &Self) {
+        self.geometry |= other.geometry;
+        for &m in &other.deformed {
+            mark(&mut self.deformed, m);
+        }
+        for &i in &other.instances {
+            mark(&mut self.instances, i);
+        }
+        self.instance_materials |= other.instance_materials;
+        for &m in &other.materials {
+            mark(&mut self.materials, m);
+        }
+        self.lights |= other.lights;
+        self.camera |= other.camera;
+    }
 }
 
 fn mark<T: Ord>(list: &mut Vec<T>, id: T) {

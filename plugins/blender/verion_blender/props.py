@@ -7,9 +7,55 @@ MODES = [
     ("STYLIZED", "Stylized", "Stylization Pass on the first hit (not physical)"),
 ]
 
+VIEWPORT_ENGINES = [
+    (
+        "AUTO",
+        "Auto (Aerion -> Verion)",
+        "Use Aerion real-time GI while navigating or editing, then automatically refine with Verion Path Tracer when still",
+    ),
+    ("AERION", "Aerion (Real-Time GI)", "Stay in Aerion real-time Hybrid GI in the viewport"),
+    ("VERION", "Verion (Path Tracer)", "Always use Verion Path Tracer in the viewport"),
+]
+
 
 class VerionSceneSettings(bpy.types.PropertyGroup):
     mode: EnumProperty(name="Mode", items=MODES, default="REFERENCE")
+    viewport_engine: EnumProperty(
+        name="Viewport Engine",
+        items=VIEWPORT_ENGINES,
+        default="AUTO",
+    )
+    aerion_handoff_delay: FloatProperty(
+        name="Verion Handoff Delay",
+        description="Seconds of stillness in Auto mode before refining with Verion Path Tracer",
+        default=1.0,
+        min=0.05,
+        max=10.0,
+    )
+    aerion_gi: BoolProperty(
+        name="Hybrid Dynamic GI",
+        description="Screen-Space Trace + Hardware RayQuery + Spatial Hash Grid multi-bounce GI",
+        default=True,
+    )
+    aerion_temporal: BoolProperty(
+        name="SVGF Stabilizer",
+        description="Motion-vector temporal reprojection + edge-avoiding A-Trous on Aerion lighting",
+        default=True,
+    )
+    aerion_render_scale: FloatProperty(
+        name="Aerion Lighting Scale",
+        description="Internal lighting scale before native-resolution upsampling and stylization",
+        default=0.67,
+        min=0.5,
+        max=1.0,
+    )
+    aerion_atrous_iterations: IntProperty(
+        name="A-Trous Passes",
+        description="Edge-avoiding A-Trous wavelet iterations in Aerion SVGF",
+        default=1,
+        min=0,
+        max=3,
+    )
     samples: IntProperty(name="Samples", description="Samples per pixel of a final render", default=64, min=1, soft_max=4096)
     viewport_samples: IntProperty(name="Viewport Samples", default=256, min=1, soft_max=4096)
     viewport_scale: EnumProperty(
@@ -110,12 +156,14 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         default=8, min=1, max=32,
     )
 
-    def native_settings(self, width, height, final):
+    def native_settings(self, width, height, final, engine_override=None):
         """The settings dict of `verion.Engine.start`."""
+        use_aerion = (not final) and engine_override == "aerion"
         mode = self.mode
-        if not final and mode == "REFERENCE" and self.viewport_restir:
+        if not final and not use_aerion and mode == "REFERENCE" and self.viewport_restir:
             mode = "INTERACTIVE"
         d = {
+            "engine": "aerion" if use_aerion else "verion",
             "mode": mode.lower(),
             "width": width,
             "height": height,
@@ -124,9 +172,18 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             "multiscatter": self.multiscatter,
             "max_depth": self.max_depth,
             "rr_start_depth": self.rr_start_depth,
-            "indirect_clamp": 0.0 if mode == "REFERENCE" else self.indirect_clamp,
+            "indirect_clamp": 0.0 if (mode == "REFERENCE" or use_aerion) else self.indirect_clamp,
             "clean_spp": self.clean_samples,
         }
+        if use_aerion:
+            d["aerion"] = {
+                "gi": self.aerion_gi,
+                "temporal": self.aerion_temporal,
+                "render_scale": float(self.aerion_render_scale),
+                "atrous_iterations": int(self.aerion_atrous_iterations),
+                "settle_frames": 24,
+            }
+            return d
         blur_active = final and self.motion_blur and self.shutter > 0.0
         if final and self.adaptive:
             d["adaptive"] = {"threshold": self.adaptive_threshold, "min_spp": self.adaptive_min_samples}

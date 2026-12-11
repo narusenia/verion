@@ -163,7 +163,7 @@ class RenderTests(unittest.TestCase):
         s.set_material(1, **BALL, stylization=json.dumps({
             "hybridSurface": {"diffuse": 1.0, "shadow": 1.0},
             "toonRamp": {"thresholds": [0.3, 0.7], "palette": [[0.3] * 3, [0.7] * 3, [1.0] * 3]}}))
-        r = render(s, mode="stylized")
+        r = render(s, mode="stylized", lighting_aovs=True)
         self.assertIn("direct_diffuse", r)
         base = render(build_scene(), mode="stylized")
         self.assertGreater(np.abs(r["combined"] - base["combined"]).mean(), 1e-3)
@@ -224,6 +224,58 @@ class RenderTests(unittest.TestCase):
         s.set_stylization_world()
         with self.assertRaises(ValueError):
             s.set_stylization_world(strength=-1.0)
+
+    def test_aerion_roundtrip_and_edits(self):
+        self.assertEqual(verion.aerion_available(), sys.platform == "darwin")
+        if not verion.aerion_available():
+            with self.assertRaises(ValueError):
+                render(build_scene(), engine="aerion")
+            return
+        s = build_scene()
+        eng = verion.Engine(s)
+        try:
+            # 1. Interactive Aerion preview + live edit.
+            job = eng.start(
+                dict(
+                    engine="aerion",
+                    width=W,
+                    height=H,
+                    spp=8,
+                    clean_spp=4,
+                    aerion=dict(gi=True, temporal=True, render_scale=1.0, settle_frames=8),
+                ),
+                interactive=True,
+            )
+            seen = None
+            for _ in range(500):
+                job.wait(0.01)
+                seen = job.latest() or seen
+                if job.stats()["clean_s"] is not None:
+                    break
+            self.assertIsNotNone(seen)
+            self.assertEqual(seen[2].shape, (H, W, 4))
+            self.assertIsNotNone(job.stats()["gpu_ms"])
+            # Move sphere while Aerion runs; both Aerion and subsequent Verion PT must see it!
+            s.set_instance(1, 1, 1, translation(0, 1, -2.0))
+            for _ in range(500):
+                job.wait(0.01)
+                if job.stats()["edits"] >= 1 and job.stats()["clean_s"] is not None:
+                    break
+            self.assertGreaterEqual(job.stats()["edits"], 1)
+            job.cancel()
+            ae_res = job.result()
+            self.assertFalse(ae_res["info"]["physical"])
+            self.assertEqual(ae_res["combined"].shape, (H, W, 3))
+            self.assertGreater(ae_res["combined"].mean(), 0.02)
+
+            # 2. Seamless round-trip to Verion Reference PT on the same Engine sees the edit.
+            pt_res = eng.start(dict(engine="verion", mode="reference", width=W, height=H, spp=SPP)).result()
+            self.assertTrue(pt_res["info"]["physical"])
+            self.assertEqual(pt_res["combined"].shape, (H, W, 3))
+            # Compare depth against Aerion's post-edit depth: sphere moved to z = -2 in both!
+            self.assertLess(np.abs(ae_res["depth"] - pt_res["depth"]).mean(), 0.25)
+        finally:
+            eng.close()
 
     def test_bad_input_is_a_python_error(self):
         s = verion.Scene()

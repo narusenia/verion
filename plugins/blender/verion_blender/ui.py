@@ -61,6 +61,18 @@ class VERION_PT_viewport(VerionPanel, bpy.types.Panel):
     def draw(self, context):
         s = context.scene.verion
         col = self.layout.column()
+        col.prop(s, "viewport_engine")
+        if s.viewport_engine == "AUTO":
+            col.prop(s, "aerion_handoff_delay")
+        if s.viewport_engine in {"AUTO", "AERION"}:
+            box = col.box()
+            box.label(text="Aerion Real-Time GI")
+            box.prop(s, "aerion_gi")
+            box.prop(s, "aerion_temporal")
+            box.prop(s, "aerion_render_scale")
+            if s.aerion_temporal:
+                box.prop(s, "aerion_atrous_iterations")
+        col.separator()
         col.prop(s, "viewport_samples")
         col.prop(s, "viewport_scale")
         col.prop(s, "viewport_fast_move")

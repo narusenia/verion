@@ -253,9 +253,20 @@ impl<B: RayTracingBackend> Session<B> {
 
     /// Sends the scene edits made since the last call to the renderer. Start a new run afterwards.
     pub fn update(&mut self) -> Result<UpdateReport, String> {
-        let mut scene = lock(&self.scene);
+        let changes = {
+            let mut scene = lock(&self.scene);
+            scene.take_changes()
+        };
+        self.apply_changes(&changes)
+    }
+
+    /// Applies pre-drained `changes` (used when another renderer such as Aerion shares the scene).
+    pub fn apply_changes(
+        &mut self,
+        changes: &verion_scene::Changes,
+    ) -> Result<UpdateReport, String> {
+        let scene = lock(&self.scene);
         self.applied = scene.revisions();
-        let changes = scene.take_changes();
         if changes.is_empty() {
             return Ok(UpdateReport::default());
         }
@@ -267,7 +278,7 @@ impl<B: RayTracingBackend> Session<B> {
             self.temporal.reset();
         }
         self.renderer
-            .update(&scene, &changes)
+            .update(&scene, changes)
             .map_err(|e| format!("update: {e:?}"))
     }
 

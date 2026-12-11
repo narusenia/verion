@@ -83,6 +83,7 @@ class ViewportTests(unittest.TestCase):
         def noise(denoise):
             cam = make_scene()
             sc = bpy.context.scene
+            sc.verion.viewport_engine = "VERION"
             sc.verion.viewport_samples = 4
             sc.verion.clean_samples = 4
             sc.verion.viewport_denoise = denoise
@@ -109,6 +110,7 @@ class ViewportTests(unittest.TestCase):
 
         cam = make_scene()
         sc = bpy.context.scene
+        sc.verion.viewport_engine = "VERION"
         dg = bpy.context.evaluated_depsgraph_get()
         vp = Viewport(native.load())
         try:
@@ -128,6 +130,7 @@ class ViewportTests(unittest.TestCase):
 
         cam = make_scene()
         sc = bpy.context.scene
+        sc.verion.viewport_engine = "VERION"
         dg = bpy.context.evaluated_depsgraph_get()
         vp = Viewport(native.load())
         old, viewport.SETTLE_S = viewport.SETTLE_S, 0.05
@@ -151,6 +154,50 @@ class ViewportTests(unittest.TestCase):
             self.assertFalse(vp.moving)
         finally:
             viewport.SETTLE_S = old
+            vp.close()
+
+    def test_aerion_auto_handoff_and_roundtrip(self):
+        from verion_blender import native
+        from verion_blender.viewport import View, Viewport
+
+        nat = native.load()
+        if not getattr(nat, "aerion_available", lambda: False)():
+            self.skipTest("Aerion backend not built on this platform")
+        cam = make_scene()
+        sc = bpy.context.scene
+        sc.verion.viewport_engine = "AUTO"
+        sc.verion.aerion_handoff_delay = 0.08
+        sc.verion.viewport_samples = 32
+        sc.verion.clean_samples = 4
+        dg = bpy.context.evaluated_depsgraph_get()
+        view = View(cam.matrix_world, perspective(), 96, 96)
+        vp = Viewport(nat)
+        try:
+            # 1. Starts in Aerion real-time GI.
+            vp.update(dg, view, sc.verion)
+            self.assertEqual(vp.active_engine, "aerion")
+            self.assertTrue(wait_clean(vp))
+            self.assertIn("Aerion", vp.status())
+            ae_img = vp.image[2].copy()
+            self.assertGreater(ae_img[..., :3].mean(), 0.02)
+
+            # 2. After stillness, Auto mode hands off seamlessly to Verion PT.
+            time.sleep(0.12)
+            self.assertTrue(vp.settle(sc.verion))
+            self.assertEqual(vp.active_engine, "verion")
+            vp.stats.pop("clean_s", None)
+            self.assertTrue(wait_clean(vp))
+            self.assertIn("Verion", vp.status())
+            pt_img = vp.image[2].copy()
+            self.assertGreater(pt_img[..., :3].mean(), 0.02)
+
+            # 3. Moving camera immediately returns to Aerion real-time GI.
+            vp.set_view(View(cam.matrix_world, perspective(0.6), 96, 96), sc.verion)
+            self.assertEqual(vp.active_engine, "aerion")
+            self.assertFalse(vp.moving)  # no blurry 25% downscale needed in Aerion
+            vp.stats.pop("clean_s", None)
+            self.assertTrue(wait_clean(vp))
+        finally:
             vp.close()
 
     def test_orthographic_view_is_a_far_perspective(self):

@@ -2753,6 +2753,8 @@ dependencies = [
 name = "verion-capi"
 version = "0.0.0"
 dependencies = [
+ "aerion-core",
+ "aerion-metal",
  "cbindgen",
  "verion-denoise",
  "verion-gpu",
@@ -2806,6 +2808,8 @@ dependencies = [
 name = "verion-py"
 version = "0.0.0"
 dependencies = [
+ "aerion-core",
+ "aerion-metal",
  "numpy",
  "pyo3",
  "verion-denoise",

@@ -224,6 +224,46 @@ fn builds_scene_and_renders_reference_and_stylized_frames() {
 
         verion_frame_destroy(frame);
         verion_job_destroy(job);
+
+        // Aerion real-time GI render + seamless round-trip back to Verion Reference PT
+        assert_eq!(verion_aerion_available(), cfg!(target_os = "macos"));
+        let mut ae_settings = verion_render_settings_default(VerionMode::Interactive, 32, 24, 4);
+        ae_settings.engine = VerionBackendEngine::Aerion;
+        ae_settings.aerion_render_scale = 1.0;
+        ae_settings.aerion_settle_frames = 4;
+        if verion_aerion_available() {
+            assert_eq!(
+                verion_engine_start(engine, &ae_settings, false, &mut job),
+                VerionStatus::Ok
+            );
+            assert_eq!(verion_job_result(job, &mut frame), VerionStatus::Ok);
+            assert!(!verion_frame_physical(frame));
+            let ae_rgb = std::slice::from_raw_parts(verion_frame_combined(frame), 32 * 24 * 3);
+            assert!(ae_rgb.iter().all(|v| v.is_finite() && *v >= 0.0));
+            assert!(ae_rgb.iter().any(|&v| v > 0.0));
+            let mut jstats = VerionJobStats::default();
+            assert_eq!(verion_job_stats(job, &mut jstats), VerionStatus::Ok);
+            assert!(jstats.has_gpu_ms && jstats.gpu_ms > 0.0);
+            verion_frame_destroy(frame);
+            verion_job_destroy(job);
+
+            // Round-trip back to Verion Reference PT on the same engine.
+            let rt_ref = verion_render_settings_default(VerionMode::Reference, 32, 24, 4);
+            assert_eq!(
+                verion_engine_start(engine, &rt_ref, false, &mut job),
+                VerionStatus::Ok
+            );
+            assert_eq!(verion_job_result(job, &mut frame), VerionStatus::Ok);
+            assert!(verion_frame_physical(frame));
+            verion_frame_destroy(frame);
+            verion_job_destroy(job);
+        } else {
+            assert_eq!(
+                verion_engine_start(engine, &ae_settings, false, &mut job),
+                VerionStatus::InvalidArgument
+            );
+        }
+
         verion_engine_destroy(engine);
         verion_scene_destroy(scene);
     }

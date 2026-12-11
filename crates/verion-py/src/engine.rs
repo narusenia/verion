@@ -18,7 +18,7 @@ use verion_render::{Control, Frame, Session};
 
 use crate::{
     scene::{Scene, value_err},
-    settings::{self, JobSettings},
+    settings::{self, BackendEngine, JobSettings},
 };
 
 #[cfg(target_os = "macos")]
@@ -30,6 +30,9 @@ type Backend = verion_gpu_vulkan::Renderer;
 const PARTIAL_EVERY: Duration = Duration::from_millis(500);
 /// The least time between two published frames of an interactive job.
 const PUBLISH_EVERY: Duration = Duration::from_millis(40);
+/// Interactive viewport publish interval for Aerion (60 Hz).
+#[cfg(target_os = "macos")]
+const PUBLISH_EVERY_AERION: Duration = Duration::from_millis(16);
 
 struct Latest {
     version: u64,
@@ -47,6 +50,8 @@ struct Stats {
     /// Scene edits the job picked up and the seconds the last `update` took.
     edits: u32,
     update_s: f64,
+    /// Last GPU frame time in milliseconds (populated by Aerion real-time jobs).
+    gpu_ms: Option<f64>,
 }
 
 enum State {
@@ -70,16 +75,20 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Shared {
     fn publish(&self, f: &Frame) {
-        let mut rgba = Vec::with_capacity(f.beauty.len() * 4);
-        for p in &f.beauty {
+        self.publish_rgb(f.width, f.height, f.samples, &f.beauty);
+    }
+
+    fn publish_rgb(&self, width: u32, height: u32, samples: u32, beauty: &[[f32; 3]]) {
+        let mut rgba = Vec::with_capacity(beauty.len() * 4);
+        for p in beauty {
             rgba.extend_from_slice(&[p[0], p[1], p[2], 1.0]);
         }
         let version = self.version.fetch_add(1, Ordering::Relaxed) + 1;
         *lock(&self.latest) = Some(Latest {
             version,
-            samples: f.samples,
-            width: f.width,
-            height: f.height,
+            samples,
+            width,
+            height,
             rgba,
         });
     }
@@ -103,48 +112,127 @@ enum Cmd {
     Quit,
 }
 
-fn run_final(
-    session: &mut Session<Backend>,
-    js: &JobSettings,
-    sh: &Shared,
-) -> Result<Frame, String> {
+#[cfg(target_os = "macos")]
+struct AerionState {
+    ctx: verion_gpu_metal::MetalContext,
+    rscene: aerion_metal::MetalRenderScene,
+    renderer: aerion_metal::AerionRenderer,
+}
+
+struct ThreadState {
+    scene: Arc<Mutex<verion_scene::Scene>>,
+    session: Session<Backend>,
+    verion_pending: verion_scene::Changes,
+    #[cfg(target_os = "macos")]
+    aerion: Option<AerionState>,
+    #[cfg(target_os = "macos")]
+    aerion_pending: verion_scene::Changes,
+}
+
+impl ThreadState {
+    fn drain_changes(&mut self) {
+        let changes = lock(&self.scene).take_changes();
+        if !changes.is_empty() {
+            self.verion_pending.merge(&changes);
+            #[cfg(target_os = "macos")]
+            if self.aerion.is_some() {
+                self.aerion_pending.merge(&changes);
+            }
+        }
+    }
+
+    fn sync_verion(&mut self) -> Result<(), String> {
+        self.drain_changes();
+        let changes = std::mem::take(&mut self.verion_pending);
+        self.session.apply_changes(&changes)?;
+        Ok(())
+    }
+
+    fn verion_stale(&mut self) -> bool {
+        self.drain_changes();
+        !self.verion_pending.is_empty() || self.session.stale()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ensure_aerion(&mut self) -> Result<&mut AerionState, String> {
+        if self.aerion.is_none() {
+            let ctx = verion_gpu_metal::MetalContext::new()
+                .map_err(|e| format!("aerion metal context: {e}"))?;
+            let renderer = aerion_metal::AerionRenderer::new(&ctx)
+                .map_err(|e| format!("aerion renderer: {e:?}"))?;
+            self.drain_changes();
+            let scene = lock(&self.scene);
+            let (rscene, _) = aerion_metal::MetalRenderScene::from_scene(&ctx, &scene)
+                .map_err(|e| format!("aerion scene: {e:?}"))?;
+            drop(scene);
+            self.aerion_pending = verion_scene::Changes::default();
+            self.aerion = Some(AerionState {
+                ctx,
+                rscene,
+                renderer,
+            });
+        }
+        Ok(self.aerion.as_mut().expect("initialized above"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_aerion(&mut self) -> Result<bool, String> {
+        self.drain_changes();
+        let changes = std::mem::take(&mut self.aerion_pending);
+        if changes.is_empty() {
+            return Ok(false);
+        }
+        let scene = lock(&self.scene);
+        if let Some(ae) = self.aerion.as_mut()
+            && ae.rscene.update(&scene, &changes).is_err()
+        {
+            let (rs, _) = aerion_metal::MetalRenderScene::from_scene(&ae.ctx, &scene)
+                .map_err(|e| format!("aerion scene rebuild: {e:?}"))?;
+            ae.rscene = rs;
+            ae.renderer.reset_temporal_history();
+        }
+        Ok(true)
+    }
+}
+
+fn run_final(state: &mut ThreadState, js: &JobSettings, sh: &Shared) -> Result<Frame, String> {
     let t = Instant::now();
-    session.update()?;
+    state.sync_verion()?;
     lock(&sh.stats).update_s = t.elapsed().as_secs_f64();
     let s = &js.render;
-    let mut run = session.begin(s)?;
+    let mut run = state.session.begin(s)?;
     let mut last = Instant::now();
     while run.samples() < s.spp && !sh.cancelled() {
         let n = 8.min(s.spp - run.samples());
-        session.step(&mut run, n)?;
+        state.session.step(&mut run, n)?;
         sh.ctl.samples.store(run.samples(), Ordering::Relaxed);
         if !run.active() {
             break; // adaptive sampling: every pixel converged
         }
         if last.elapsed() >= PARTIAL_EVERY {
-            sh.publish(&session.frame(&mut run, false, false)?);
+            sh.publish(&state.session.frame(&mut run, false, false)?);
             last = Instant::now();
         }
     }
-    session.frame(&mut run, true, true)
+    state.session.frame(&mut run, true, true)
 }
 
 /// Accumulates until cancelled, starting over on every scene edit.
 fn run_interactive(
-    session: &mut Session<Backend>,
+    state: &mut ThreadState,
     js: &JobSettings,
     sh: &Shared,
 ) -> Result<Frame, String> {
     let s = &js.render;
-    session.update()?;
-    let mut run = session.begin(s)?;
+    state.sync_verion()?;
+    let mut run = state.session.begin(s)?;
     let (mut edit_at, mut last) = (Instant::now(), Instant::now());
     let (mut got_first, mut got_clean, mut dirty) = (false, false, false);
     while !sh.cancelled() {
-        if session.stale() {
+        if state.verion_stale() {
             let t = Instant::now();
-            session.update()?;
-            run = session.begin(s)?;
+            state.sync_verion()?;
+            run = state.session.begin(s)?;
             edit_at = Instant::now();
             (got_first, got_clean) = (false, false);
             let mut st = lock(&sh.stats);
@@ -156,13 +244,13 @@ fn run_interactive(
         if run.samples() < s.spp && run.active() {
             // Early frames are 1 sample each so the first image appears at once; later ones double.
             let n = run.samples().clamp(1, 8).min(s.spp - run.samples());
-            session.step(&mut run, n)?;
+            state.session.step(&mut run, n)?;
             sh.ctl.samples.store(run.samples(), Ordering::Relaxed);
             dirty = true;
             let clean = run.samples() >= js.clean_spp && !got_clean;
             if last.elapsed() >= PUBLISH_EVERY || !got_first || clean {
                 // The GPU work is finished (`accumulate` waits), so this is the image on screen.
-                sh.publish(&session.frame(&mut run, false, true)?);
+                sh.publish(&state.session.frame(&mut run, false, true)?);
                 last = Instant::now();
                 dirty = false;
                 let mut st = lock(&sh.stats);
@@ -177,13 +265,195 @@ fn run_interactive(
             }
         } else {
             if dirty {
-                sh.publish(&session.frame(&mut run, false, true)?);
+                sh.publish(&state.session.frame(&mut run, false, true)?);
                 dirty = false;
             }
             thread::sleep(Duration::from_millis(5));
         }
     }
-    session.frame(&mut run, true, true)
+    state.session.frame(&mut run, true, true)
+}
+
+#[cfg(target_os = "macos")]
+fn aerion_render_options(js: &JobSettings) -> aerion_metal::RenderOptions {
+    let s = &js.render;
+    let mut opts = aerion_metal::RenderOptions::new(s.width, s.height);
+    opts.stylized = s.mode == verion_render::Mode::Stylized;
+    opts.multiscatter = s.multiscatter;
+    opts.temporal = js.aerion.temporal;
+    opts.gi = js.aerion.gi;
+    opts.grade = verion_gpu::PostGrade {
+        exposure: s.grade.exposure,
+        saturation: s.grade.saturation,
+        white_balance: s.grade.white_balance,
+        bloom_intensity: s.grade.bloom_intensity,
+        bloom_threshold: s.grade.bloom_threshold,
+        bloom_radius: s.grade.bloom_radius,
+        chromatic_aberration: s.grade.chromatic_aberration,
+    };
+    opts
+}
+
+#[cfg(target_os = "macos")]
+fn aerion_build_frame(
+    renderer: &aerion_metal::AerionRenderer,
+    width: u32,
+    height: u32,
+    samples: u32,
+) -> Frame {
+    let pixels = (width as usize) * (height as usize);
+    let mut beauty = renderer.read_beauty();
+    if beauty.len() != pixels {
+        beauty = vec![[0.0; 3]; pixels];
+    }
+    let (normal, albedo, depth, object_id, material_id, coverage, motion) =
+        match renderer.read_aovs() {
+            Some((n, a)) if n.len() == pixels => (
+                n,
+                a.albedo,
+                a.depth,
+                a.object_id,
+                a.material_id,
+                a.coverage,
+                a.motion,
+            ),
+            _ => Default::default(),
+        };
+    Frame {
+        width,
+        height,
+        samples,
+        beauty,
+        normal,
+        albedo,
+        depth,
+        object_id,
+        material_id,
+        coverage,
+        motion,
+        sample_count: None,
+        lighting: None,
+        physical: false,
+        times: Default::default(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_aerion_final(
+    state: &mut ThreadState,
+    js: &JobSettings,
+    sh: &Shared,
+) -> Result<Frame, String> {
+    let t = Instant::now();
+    state.ensure_aerion()?;
+    state.sync_aerion()?;
+    lock(&sh.stats).update_s = t.elapsed().as_secs_f64();
+    let opts = aerion_render_options(js);
+    let settle = if opts.temporal.enabled || opts.gi.enabled {
+        js.aerion.settle_frames.min(js.render.spp.max(1)).max(1)
+    } else {
+        1
+    };
+    let mut done = 0u32;
+    while done < settle && !sh.cancelled() {
+        let scene = lock(&state.scene);
+        let ae = state.aerion.as_mut().expect("aerion initialized");
+        let timings = ae
+            .renderer
+            .render(&ae.rscene, &scene, opts)
+            .map_err(|e| format!("aerion render: {e:?}"))?;
+        drop(scene);
+        done += 1;
+        sh.ctl.samples.store(done, Ordering::Relaxed);
+        lock(&sh.stats).gpu_ms = Some(timings.total_gpu_ms);
+    }
+    let ae = state.aerion.as_ref().expect("aerion initialized");
+    Ok(aerion_build_frame(
+        &ae.renderer,
+        js.render.width,
+        js.render.height,
+        done,
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn run_aerion_interactive(
+    state: &mut ThreadState,
+    js: &JobSettings,
+    sh: &Shared,
+) -> Result<Frame, String> {
+    let t = Instant::now();
+    state.ensure_aerion()?;
+    state.sync_aerion()?;
+    lock(&sh.stats).update_s = t.elapsed().as_secs_f64();
+    let opts = aerion_render_options(js);
+    let settle = if opts.temporal.enabled || opts.gi.enabled {
+        js.aerion.settle_frames.max(1)
+    } else {
+        1
+    };
+    let clean_target = js.clean_spp.min(settle).max(1);
+    let (mut edit_at, mut last_pub) = (Instant::now(), Instant::now());
+    let (mut done, mut got_first, mut got_clean, mut dirty) = (0u32, false, false, false);
+
+    while !sh.cancelled() {
+        let t_upd = Instant::now();
+        if state.sync_aerion()? {
+            done = 0;
+            edit_at = Instant::now();
+            (got_first, got_clean) = (false, false);
+            let mut st = lock(&sh.stats);
+            st.edits += 1;
+            st.update_s = t_upd.elapsed().as_secs_f64();
+            st.first_frame_s = None;
+            st.clean_s = None;
+        }
+        if done < settle {
+            let scene = lock(&state.scene);
+            let ae = state.aerion.as_mut().expect("aerion initialized");
+            let timings = ae
+                .renderer
+                .render(&ae.rscene, &scene, opts)
+                .map_err(|e| format!("aerion render: {e:?}"))?;
+            drop(scene);
+            done += 1;
+            sh.ctl.samples.store(done, Ordering::Relaxed);
+            dirty = true;
+            let clean = done >= clean_target && !got_clean;
+            if last_pub.elapsed() >= PUBLISH_EVERY_AERION || !got_first || clean || done == settle {
+                let ae = state.aerion.as_ref().expect("aerion initialized");
+                let beauty = ae.renderer.read_beauty();
+                sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
+                last_pub = Instant::now();
+                dirty = false;
+                let mut st = lock(&sh.stats);
+                st.gpu_ms = Some(timings.total_gpu_ms);
+                if !got_first {
+                    got_first = true;
+                    st.first_frame_s = Some(edit_at.elapsed().as_secs_f64());
+                }
+                if clean {
+                    got_clean = true;
+                    st.clean_s = Some(edit_at.elapsed().as_secs_f64());
+                }
+            }
+        } else {
+            if dirty {
+                let ae = state.aerion.as_ref().expect("aerion initialized");
+                let beauty = ae.renderer.read_beauty();
+                sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
+                dirty = false;
+            }
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+    let ae = state.aerion.as_ref().expect("aerion initialized");
+    Ok(aerion_build_frame(
+        &ae.renderer,
+        js.render.width,
+        js.render.height,
+        done,
+    ))
 }
 
 fn engine_thread(
@@ -191,7 +461,7 @@ fn engine_thread(
     rx: mpsc::Receiver<Cmd>,
     init: mpsc::Sender<Result<(), String>>,
 ) {
-    let mut session = match Session::<Backend>::new(scene) {
+    let session = match Session::<Backend>::new(scene.clone()) {
         Ok(s) => {
             let _ = init.send(Ok(()));
             s
@@ -200,6 +470,15 @@ fn engine_thread(
             let _ = init.send(Err(e));
             return;
         }
+    };
+    let mut state = ThreadState {
+        scene,
+        session,
+        verion_pending: verion_scene::Changes::default(),
+        #[cfg(target_os = "macos")]
+        aerion: None,
+        #[cfg(target_os = "macos")]
+        aerion_pending: verion_scene::Changes::default(),
     };
     for cmd in rx {
         match cmd {
@@ -210,10 +489,28 @@ fn engine_thread(
                 shared,
             } => {
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if interactive {
-                        run_interactive(&mut session, &settings, &shared)
-                    } else {
-                        run_final(&mut session, &settings, &shared)
+                    match settings.engine {
+                        BackendEngine::Verion => {
+                            if interactive {
+                                run_interactive(&mut state, &settings, &shared)
+                            } else {
+                                run_final(&mut state, &settings, &shared)
+                            }
+                        }
+                        BackendEngine::Aerion => {
+                            #[cfg(target_os = "macos")]
+                            {
+                                if interactive {
+                                    run_aerion_interactive(&mut state, &settings, &shared)
+                                } else {
+                                    run_aerion_final(&mut state, &settings, &shared)
+                                }
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                Err("aerion engine is currently macOS Metal only".into())
+                            }
+                        }
                     }
                 }))
                 .unwrap_or_else(|_| Err("the render thread panicked".into()));
@@ -392,6 +689,7 @@ impl Job {
         d.set_item("clean_s", st.clean_s)?;
         d.set_item("edits", st.edits)?;
         d.set_item("update_s", st.update_s)?;
+        d.set_item("gpu_ms", st.gpu_ms)?;
         Ok(d)
     }
 

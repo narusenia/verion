@@ -59,9 +59,11 @@ def settings_key(settings):
     """What restarts the job when it changes."""
     return tuple(
         getattr(settings, k) for k in (
-            "mode", "viewport_samples", "viewport_restir", "integrator", "multiscatter", "restir",
-            "restir_gi", "restir_candidates", "restir_history", "nrc", "clean_samples", "viewport_scale",
-            "viewport_denoise", "denoise_device", "denoise_stage", "temporal", "temporal_alpha",
+            "mode", "viewport_engine", "aerion_gi", "aerion_temporal", "aerion_render_scale",
+            "aerion_atrous_iterations", "viewport_samples", "viewport_restir", "integrator",
+            "multiscatter", "restir", "restir_gi", "restir_candidates", "restir_history",
+            "nrc", "clean_samples", "viewport_scale", "viewport_denoise", "denoise_device",
+            "denoise_stage", "temporal", "temporal_alpha",
         )
     )
 
@@ -77,11 +79,32 @@ class Viewport:
         self.size = None        # the full render size; the job renders smaller while the camera moves
         self.moving = False
         self.last_move = 0.0
+        self.last_edit = 0.0
+        self.active_engine = "verion"
+        self.handed_off = False
         self.view = None
         self.image = None       # latest (version, samples, rgba array)
         self.stats = {}
         self.failed = False
         self.last_frame = None
+
+    def _can_aerion(self):
+        fn = getattr(self.native, "aerion_available", None)
+        return bool(fn()) if callable(fn) else False
+
+    def _initial_engine(self, settings):
+        ve = getattr(settings, "viewport_engine", "VERION")
+        if ve in ("AUTO", "AERION") and self._can_aerion():
+            return "aerion"
+        return "verion"
+
+    def awaiting_handoff(self, settings):
+        return (
+            getattr(settings, "viewport_engine", "VERION") == "AUTO"
+            and self._can_aerion()
+            and self.active_engine == "aerion"
+            and not self.handed_off
+        )
 
     # -- lifecycle --------------------------------------------------------------------------------
 
@@ -108,11 +131,17 @@ class Viewport:
         self.last_frame = f
         self._apply_view(view)
         self.engine = self.native.Engine(scene)
-        self._start(settings, w, h)
+        self.last_edit = time.monotonic()
+        self.handed_off = False
+        self._start(settings, w, h, engine=self._initial_engine(settings))
 
-    def _start(self, settings, w, h, scale=1.0):
-        cfg = settings.native_settings(max(1, int(w * scale)), max(1, int(h * scale)), final=False)
+    def _start(self, settings, w, h, scale=1.0, engine=None):
+        eng = engine or self._initial_engine(settings)
+        cfg = settings.native_settings(
+            max(1, int(w * scale)), max(1, int(h * scale)), final=False, engine_override=eng
+        )
         self.job = self.engine.start(cfg, interactive=True)  # replaces a running job
+        self.active_engine = eng
         self.failed = False
         self.key = settings_key(settings)
         self.size = (w, h)
@@ -145,20 +174,41 @@ class Viewport:
             self._build(depsgraph, view, settings)  # the structure changed: rebuild (no removal in the IR)
             return True
         self._apply_view(view)
+        self.last_edit = time.monotonic()
+        if getattr(settings, "viewport_engine", "VERION") == "AUTO" and self._can_aerion():
+            self.handed_off = False
+            if self.active_engine != "aerion":
+                self._start(settings, *self.size, engine="aerion")
         return True
 
     def set_view(self, view, settings):
         """`view_draw` saw the user move the view: only the camera changes."""
         if self.engine is not None and self._view_changed(view):
             self._apply_view(view)
-            self.last_move = time.monotonic()
-            if settings.viewport_fast_move and not self.moving:
-                self._start(settings, *self.size, scale=MOVE_SCALE)
+            now = time.monotonic()
+            self.last_move = now
+            self.last_edit = now
+            ve = getattr(settings, "viewport_engine", "VERION")
+            if ve == "AUTO" and self._can_aerion():
+                self.handed_off = False
+                if self.active_engine != "aerion":
+                    self._start(settings, *self.size, engine="aerion")
+            elif ve == "AERION" and self._can_aerion():
+                pass  # Aerion stays real-time at full viewport resolution
+            elif settings.viewport_fast_move and not self.moving:
+                self._start(settings, *self.size, scale=MOVE_SCALE, engine="verion")
 
     def settle(self, settings):
-        """True when the view has been still long enough: the job is restarted at full size."""
-        if self.moving and time.monotonic() - self.last_move > SETTLE_S:
-            self._start(settings, *self.size)
+        """True when the view has been still long enough: hands off Aerion->Verion (Auto) or full size."""
+        now = time.monotonic()
+        if self.awaiting_handoff(settings):
+            delay = float(getattr(settings, "aerion_handoff_delay", 1.0))
+            if now - self.last_edit >= delay:
+                self.handed_off = True
+                self._start(settings, *self.size, engine="verion")
+                return True
+        if self.moving and now - self.last_move > SETTLE_S:
+            self._start(settings, *self.size, engine="verion")
             return True
         return False
 
@@ -190,8 +240,14 @@ class Viewport:
         if self.job is None:
             return ""
         s = self.job.samples()
+        if self.active_engine == "aerion":
+            gpu_ms = self.stats.get("gpu_ms")
+            if gpu_ms is not None and gpu_ms > 0.0:
+                fps = 1000.0 / gpu_ms
+                return f"Aerion {fps:.0f} fps ({gpu_ms:.1f} ms) | frame {s}"
+            return f"Aerion frame {s}"
         clean = self.stats.get("clean_s")
-        text = f"{s} spp"
+        text = f"Verion {s} spp"
         if clean is not None:
             text += f" | clean preview {clean:.2f} s"
         return text
