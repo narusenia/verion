@@ -77,6 +77,9 @@ const AERION_KEYS: &[&str] = &[
     "screen_space_trace",
     "specular_reflections",
     "hash_cache",
+    "ambient_occlusion",
+    "ao_radius",
+    "ao_strength",
     "temporal",
     "jitter",
     "max_history",
@@ -153,6 +156,14 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
         aerion.gi.specular_reflections =
             get(&a, "specular_reflections")?.unwrap_or(aerion.gi.specular_reflections);
         aerion.gi.hash_cache = get(&a, "hash_cache")?.unwrap_or(aerion.gi.hash_cache);
+        aerion.gi.ambient_occlusion =
+            get(&a, "ambient_occlusion")?.unwrap_or(aerion.gi.ambient_occlusion);
+        aerion.gi.ao_radius = get(&a, "ao_radius")?
+            .unwrap_or(aerion.gi.ao_radius)
+            .clamp(0.05, 8.0);
+        aerion.gi.ao_strength = get(&a, "ao_strength")?
+            .unwrap_or(aerion.gi.ao_strength)
+            .clamp(0.0, 2.0);
         aerion.temporal.enabled = get(&a, "temporal")?.unwrap_or(aerion.temporal.enabled);
         aerion.temporal.jitter = get(&a, "jitter")?.unwrap_or(aerion.temporal.jitter);
         aerion.temporal.max_history = get::<u32>(&a, "max_history")?

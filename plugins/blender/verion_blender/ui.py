@@ -68,6 +68,10 @@ class VERION_PT_viewport(VerionPanel, bpy.types.Panel):
             box = col.box()
             box.label(text="Aerion Real-Time GI")
             box.prop(s, "aerion_gi")
+            if s.aerion_gi:
+                box.prop(s, "aerion_ao")
+                if s.aerion_ao:
+                    box.prop(s, "aerion_ao_strength")
             box.prop(s, "aerion_temporal")
             box.prop(s, "aerion_render_scale")
             if s.aerion_temporal:

@@ -130,6 +130,9 @@ typedef struct VerionRenderSettings {
     bool aerion_screen_space_trace;
     bool aerion_specular_reflections;
     bool aerion_hash_cache;
+    bool aerion_ao;
+    float aerion_ao_radius;
+    float aerion_ao_strength;
     bool aerion_temporal;
     bool aerion_jitter;
     uint32_t aerion_max_history;

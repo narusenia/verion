@@ -67,6 +67,12 @@ pub struct GiOptions {
     pub max_radiance: f32,
     /// Temporal retention factor `[0.0, 0.98]` for the Spatial Hash Grid across frames (default `0.90`).
     pub cache_decay: f32,
+    /// Enable short-range Ground-Truth Ambient Occlusion (GTAO) + Jimenez multi-bounce AO + specular occlusion.
+    pub ambient_occlusion: bool,
+    /// World-space GTAO horizon search radius in meters (default `0.45`).
+    pub ao_radius: f32,
+    /// GTAO darkening intensity in `[0.0, 2.0]` (default `0.85`).
+    pub ao_strength: f32,
 }
 
 impl Default for GiOptions {
@@ -79,6 +85,9 @@ impl Default for GiOptions {
             cell_size: 0.0,
             max_radiance: 8.0,
             cache_decay: 0.90,
+            ambient_occlusion: true,
+            ao_radius: 0.45,
+            ao_strength: 0.85,
         }
     }
 }

@@ -75,7 +75,8 @@ def settings_key(settings):
     """What restarts the job when it changes."""
     return tuple(
         getattr(settings, k) for k in (
-            "mode", "viewport_engine", "aerion_gi", "aerion_temporal", "aerion_render_scale",
+            "mode", "viewport_engine", "aerion_gi", "aerion_ao", "aerion_ao_strength",
+            "aerion_temporal", "aerion_render_scale",
             "aerion_atrous_iterations", "viewport_samples", "viewport_restir", "integrator",
             "multiscatter", "restir", "restir_gi", "restir_candidates", "restir_history",
             "nrc", "clean_samples", "viewport_scale", "viewport_denoise", "denoise_device",

@@ -1638,6 +1638,21 @@ impl App {
                     "Glossy reflections",
                 );
                 ui.checkbox(&mut self.aerion.gi.hash_cache, "Multi-bounce hash cache");
+                ui.checkbox(&mut self.aerion.gi.ambient_occlusion, "Micro-crevice GTAO");
+                ui.add_enabled_ui(self.aerion.gi.ambient_occlusion, |ui| {
+                    widgets::slider(
+                        ui,
+                        &mut self.aerion.gi.ao_radius,
+                        0.05..=2.0,
+                        "AO radius (m)",
+                    );
+                    widgets::slider(
+                        ui,
+                        &mut self.aerion.gi.ao_strength,
+                        0.0..=2.0,
+                        "AO strength",
+                    );
+                });
             });
             ui.separator();
             ui.checkbox(&mut self.aerion.temporal.enabled, "SVGF temporal stabilizer")

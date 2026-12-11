@@ -366,3 +366,107 @@ fn aerion_fxaa_smooths_high_contrast_diagonal_silhouettes() {
         "FXAA should produce smooth transition pixels along diagonal silhouette: off={m_off} on={m_on}"
     );
 }
+
+#[test]
+fn aerion_gtao_darkens_concave_corner_while_keeping_open_flat_surface_bright() {
+    let Some(ctx) = metal_ctx() else { return };
+    let mut scene = Scene::default();
+    let mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.65; 3],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    // Back wall at z = -3.0 and perpendicular right wall at x = 0.0 (forming a 90-degree concave corner).
+    let back_wall = scene.add_mesh(quad_mesh(3.0, 3.0));
+    let side_wall = scene.add_mesh(
+        Mesh::new(
+            vec![
+                [0.0, -3.0, -3.0],
+                [0.0, -3.0, 0.0],
+                [0.0, 3.0, 0.0],
+                [0.0, 3.0, -3.0],
+            ],
+            Some(vec![[-1.0, 0.0, 0.0]; 4]),
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap(),
+    );
+    scene
+        .add_instance(Instance {
+            mesh: back_wall,
+            material: mat,
+            transform: translate(-1.5, 0.0, -3.0),
+        })
+        .unwrap();
+    scene
+        .add_instance(Instance {
+            mesh: side_wall,
+            material: mat,
+            transform: translate(0.0, 0.0, 0.0),
+        })
+        .unwrap();
+    scene.add_light(Light::Environment { color: [1.0; 3] });
+    let mut cam = Camera {
+        vertical_fov: 0.85,
+        ..Camera::default()
+    };
+    cam.transform[0][3] = -0.75;
+    scene.set_camera(cam);
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let (w, h) = (128u32, 128u32);
+
+    let mut opts_no_ao = RenderOptions::new(w, h);
+    opts_no_ao.gi.enabled = true;
+    opts_no_ao.gi.ambient_occlusion = false;
+    opts_no_ao.temporal.enabled = true;
+    for _ in 0..8 {
+        renderer.render(&rscene, &scene, opts_no_ao).expect("no ao");
+    }
+    let img_no_ao = renderer.read_beauty();
+
+    let mut renderer_ao = AerionRenderer::new(&ctx).expect("renderer ao");
+    let mut opts_ao = opts_no_ao;
+    opts_ao.gi.ambient_occlusion = true;
+    opts_ao.gi.ao_radius = 0.8;
+    opts_ao.gi.ao_strength = 1.5;
+    for _ in 0..8 {
+        renderer_ao.render(&rscene, &scene, opts_ao).expect("ao");
+    }
+    let img_ao = renderer_ao.read_beauty();
+
+    // Sample near the concave 90-degree crease (x ~ 82..90, just left of x=0 wall) vs open wall (x ~ 20..30).
+    let avg_roi = |img: &[[f32; 3]], x0: usize, x1: usize| -> f32 {
+        let mut s = 0.0f32;
+        let mut n = 0usize;
+        for y in 48..80 {
+            for x in x0..x1 {
+                s += lum(img[y * w as usize + x]);
+                n += 1;
+            }
+        }
+        s / n.max(1) as f32
+    };
+    let crease_no_ao = avg_roi(&img_no_ao, 80, 92);
+    let crease_ao = avg_roi(&img_ao, 80, 92);
+    let open_no_ao = avg_roi(&img_no_ao, 16, 32);
+    let open_ao = avg_roi(&img_ao, 16, 32);
+    eprintln!(
+        "[aerion GTAO] crease: no_ao={crease_no_ao:.4} ao={crease_ao:.4} (ratio={:.3}) | open: no_ao={open_no_ao:.4} ao={open_ao:.4} (ratio={:.3})",
+        crease_ao / crease_no_ao.max(1e-5),
+        open_ao / open_no_ao.max(1e-5),
+    );
+    assert!(
+        crease_ao < crease_no_ao * 0.92,
+        "GTAO should noticeably darken concave corner: no_ao={crease_no_ao} ao={crease_ao}"
+    );
+    assert!(
+        open_ao > open_no_ao * 0.90,
+        "GTAO should leave open flat wall nearly unchanged: no_ao={open_no_ao} ao={open_ao}"
+    );
+}

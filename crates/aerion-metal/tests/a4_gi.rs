@@ -90,6 +90,7 @@ fn cornell_box_multi_bounce_gi_approaches_verion_reference_and_bleeds_color() {
         cell_size: 0.0,
         max_radiance: 8.0,
         cache_decay: 0.88,
+        ..GiOptions::default()
     };
     for _ in 0..16 {
         renderer.render(&rscene, &scene, opts_gi).expect("gi");

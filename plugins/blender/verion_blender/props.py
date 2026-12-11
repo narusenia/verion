@@ -37,6 +37,18 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         description="Screen-Space Trace + Hardware RayQuery + Spatial Hash Grid multi-bounce GI",
         default=True,
     )
+    aerion_ao: BoolProperty(
+        name="Micro-Crevice GTAO",
+        description="Short-range Ground-Truth Ambient Occlusion + multi-bounce AO on Aerion GI",
+        default=True,
+    )
+    aerion_ao_strength: FloatProperty(
+        name="AO Strength",
+        description="Darkening intensity of Aerion short-range GTAO",
+        default=0.85,
+        min=0.0,
+        max=2.0,
+    )
     aerion_temporal: BoolProperty(
         name="SVGF Stabilizer",
         description="Motion-vector temporal reprojection + edge-avoiding A-Trous on Aerion lighting",
@@ -213,6 +225,8 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         if use_aerion:
             d["aerion"] = {
                 "gi": self.aerion_gi,
+                "ambient_occlusion": self.aerion_ao,
+                "ao_strength": float(self.aerion_ao_strength),
                 "temporal": self.aerion_temporal,
                 "render_scale": float(self.aerion_render_scale),
                 "atrous_iterations": int(self.aerion_atrous_iterations),

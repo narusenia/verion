@@ -47,7 +47,7 @@ const POSTPROCESS_MSL: &str = include_str!("../../verion-gpu-metal/shaders/postp
 
 const CULL_PARAM_WORDS: usize = 48;
 const RESOLVE_PARAM_WORDS: usize = 52;
-const GI_PARAM_WORDS: usize = 56;
+const GI_PARAM_WORDS: usize = 60;
 const GI_HASH_CAPACITY: u32 = 262_144;
 const LIGHTING_STRIDE: usize = 65;
 
@@ -2304,10 +2304,15 @@ fn build_gi_params(
     if opts.gi.hash_cache {
         flags |= 4u32;
     }
+    if opts.gi.ambient_occlusion {
+        flags |= 8u32;
+    }
     p[52] = flags;
     p[53] = base_cell.to_bits();
     p[54] = opts.gi.max_radiance.to_bits();
     p[55] = u32::from(has_prev_screen);
+    p[56] = opts.gi.ao_radius.clamp(0.05, 8.0).to_bits();
+    p[57] = opts.gi.ao_strength.clamp(0.0, 2.0).to_bits();
     p
 }
 
