@@ -4,12 +4,13 @@ Supported: Principled BSDF (color, metallic, roughness, transmission, IOR, emiss
 normal map, image textures), plus Diffuse, Glossy, Glass, Emission and a constant-factor Mix Shader
 of those. Anything else is reported through `warn` and replaced by its default value.
 """
+import math
 import os
 
 import bpy
 import numpy as np
 
-from . import bake_material, images, nodes, stylization, surface
+from . import bake_material, images, node_eval, nodes, stylization, surface
 
 IMAGE_NODES = {"ShaderNodeTexImage", nodes.IMAGE}
 
@@ -41,7 +42,10 @@ class Converter:
         self._quiet = set()     # socket names being baked: no "not supported" warning for them
         self.index = {}     # material key -> IR material index
         self.images = {}    # (image key, channels) -> IR image index
+        self._img_px = {}   # image name -> cached float32 RGBA pixels for fast node_eval
         self._baked = {}
+        self._eval = {}     # socket key -> fast NumPy-evaluated RGBA image
+        self._normal_px = None  # last normal map pixel array for displacement RNM blending
         self.tree_sigs = {}  # material key -> signature of its Verion node tree (None: it has none)
 
     def key(self, material):
@@ -100,15 +104,113 @@ class Converter:
         if not material.use_nodes or material.node_tree is None:
             return dict(base_color=list(material.diffuse_color[:3]), metallic=material.metallic, roughness=material.roughness)
         out = _active_output(material.node_tree)
-        if out is None or not out.inputs["Surface"].is_linked:
+        if out is None:
             self.warn(f"Material '{material.name}': no shader connected to the output; using grey")
             return dict(DEFAULT)
+        vol = None
+        if "Volume" in out.inputs and out.inputs["Volume"].is_linked:
+            vol = node_eval.extract_volume(out.inputs["Volume"].links[0].from_node)
+        if not out.inputs["Surface"].is_linked:
+            if vol is not None:
+                return self._volume_only_params(vol)
+            self.warn(f"Material '{material.name}': no shader connected to the output; using grey")
+            return dict(DEFAULT)
+        self._normal_px = None
         p = self.closure(out.inputs["Surface"].links[0].from_node, material)
-        return p if p is not None else dict(DEFAULT)
+        p = p if p is not None else dict(DEFAULT)
+        self._apply_displacement_bump(out, p)
+        if vol is not None:
+            self._apply_surface_volume(p, vol)
+        return p
 
-    def closure(self, node, material):
+    @staticmethod
+    def _volume_only_params(vol):
+        """Approximates a Volume-only material so it never collapses into an opaque grey box."""
+        dens = float(vol["density"])
+        if dens <= 0.5:
+            # Thin atmospheric / underwater noise volume: keep clear so underlying surfaces remain visible.
+            return dict(
+                base_color=np.clip(vol["scatter"], 0.0, 1.0).tolist(),
+                metallic=0.0,
+                roughness=1.0,
+                opacity=0.0,
+                _clear=True,
+            )
+        op = float(np.clip(1.0 - math.exp(-dens * 0.15), 0.05, 0.92))
+        col = np.clip(vol["scatter"] * 0.6 + vol["absorption"] * 0.4, 0.0, 1.0)
+        return dict(
+            base_color=col.tolist(),
+            metallic=0.0,
+            roughness=0.9,
+            opacity=op,
+            emission=(vol["emission"] * 0.35).tolist(),
+        )
+
+    @staticmethod
+    def _apply_surface_volume(p, vol):
+        """Blends a dense interior Volume (e.g. ocean water absorption/scatter) under a translucent
+        or reflective surface so deep water keeps its rich absorbed body color and crisp ripples."""
+        dens = float(vol["density"])
+        op = float(p.get("opacity", 1.0))
+        trans = float(p.get("transmission", 0.0))
+        if dens <= 0.5 or (op >= 0.99 and trans <= 0.01):
+            return
+        body = np.clip(vol["absorption"] * 0.72 + vol["scatter"] * 0.28, 0.0, 1.0)
+        surf_col = np.array(p.get("base_color", [0.8, 0.8, 0.8]), np.float32)
+        # Beer-Lambert optical body tint underneath the glossy water reflection.
+        body_tinted = np.clip(body * 0.22 + surf_col * 0.04, 0.0, 1.0)
+        p["base_color"] = body_tinted.tolist()
+        # Preserve mirror/glossy surface reflections via clearcoat + low roughness while letting the
+        # emerald/tinted body respond to Sun and underwater lights.
+        p["clearcoat"] = max(float(p.get("clearcoat", 0.0)), 0.95)
+        p["clearcoat_roughness"] = min(float(p.get("roughness", 0.05)), 0.02)
+        p["roughness"] = max(min(float(p.get("roughness", 0.05)), 0.10), 0.03)
+        p["metallic"] = min(float(p.get("metallic", 0.0)), 0.15)
+        em = np.array(p.get("emission", [0.0, 0.0, 0.0]), np.float32) + vol["emission"] * 0.16
+        p["emission"] = np.clip(em, 0.0, 10.0).tolist()
+        # High density absorbs deep background light while letting shallow submerged ice show through.
+        vol_op = 1.0 - math.exp(-dens * 0.08)
+        p["opacity"] = float(np.clip(max(op, vol_op), 0.55, 0.92))
+
+    def _apply_displacement_bump(self, out_node, p):
+        """Applies `Material Output.Displacement` (height-driven bump) on top of any Normal Map."""
+        if "Displacement" not in out_node.inputs or not out_node.inputs["Displacement"].is_linked:
+            return
+        dn = out_node.inputs["Displacement"].links[0].from_node
+        if dn.bl_idname != "ShaderNodeDisplacement" or not dn.inputs["Height"].is_linked:
+            return
+        h = node_eval.eval_socket(dn.inputs["Height"], self._img_px)
+        if h is None or np.ndim(h) < 2:
+            return
+        scale = float(dn.inputs["Scale"].default_value) if "Scale" in dn.inputs else 0.1
+        if abs(scale) <= 1e-6:
+            return
+        disp_nm = node_eval.height_to_normal(h, strength=0.92, distance=max(abs(scale) * 4.0, 0.08), invert=scale < 0.0)
+        if self._normal_px is not None:
+            base_str = float(p.get("normal_scale", 1.0))
+            merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=min(base_str, 4.5), detail_strength=1.0)
+            self._normal_px = merged
+            p["normal_texture"] = self.scene.add_image(merged)
+            p["normal_scale"] = 1.0
+        else:
+            self._normal_px = disp_nm
+            p["normal_texture"] = self.scene.add_image(disp_nm)
+            p["normal_scale"] = 1.0
+
+    def closure(self, node, material, depth=0):
+        if depth > 8:
+            return dict(DEFAULT)
         t = node.bl_idname
         name = material.name
+        if t == "ShaderNodeGroup" and node.node_tree is not None:
+            gout = next((n for n in node.node_tree.nodes if n.bl_idname == "NodeGroupOutput" and n.is_active_output), None)
+            if gout is None:
+                gout = next((n for n in node.node_tree.nodes if n.bl_idname == "NodeGroupOutput"), None)
+            if gout is not None:
+                for inp in gout.inputs:
+                    if inp.is_linked:
+                        return self.closure(inp.links[0].from_node, material, depth + 1)
+            return dict(DEFAULT)
         if t == "ShaderNodeBsdfPrincipled":
             return self.principled(node, material)
         if t == "ShaderNodeBsdfDiffuse":
@@ -127,7 +229,7 @@ class Converter:
         if t == "ShaderNodeBsdfTransparent":
             return dict(CLEAR)
         if t == "ShaderNodeMixShader":
-            return self.mix(node, material)
+            return self.mix(node, material, depth + 1)
         self.warn(f"Material '{name}': shader node {node.bl_idname} is not supported; using grey")
         return dict(DEFAULT)
 
@@ -167,7 +269,7 @@ class Converter:
             p = blend_clear(p, 1.0 - v("Opacity"))
         return p
 
-    def mix(self, node, material):
+    def mix(self, node, material, depth=0):
         fac = node.inputs["Fac"]
         if fac.is_linked:
             self.warn(f"Material '{material.name}': a Mix Shader with a linked factor is not supported; using the first shader")
@@ -177,7 +279,7 @@ class Converter:
         ins = [node.inputs[1], node.inputs[2]]
         subs = []
         for s in ins:
-            subs.append(self.closure(s.links[0].from_node, material) if s.is_linked else None)
+            subs.append(self.closure(s.links[0].from_node, material, depth + 1) if s.is_linked else None)
         a, b = subs
         if a is None and b is None:
             return dict(DEFAULT)
@@ -203,8 +305,12 @@ class Converter:
 
     def principled(self, node, material):
         i = node.inputs
+        self._eval = self.eval_fast_sockets(node, material)
         self._baked = self.bake_sockets(node, material)
-        self._quiet = {self._socket_of(node, k).name for k in self._baked}
+        self._quiet = {self._socket_of(node, k).name for k in (set(self._baked) | set(self._eval))}
+        for sname in ("Metallic", "Roughness"):
+            if sname in i and self.texture_of(i[sname], material, quiet=True) is not None:
+                self._quiet.add(sname)
         get = lambda *names: next((i[n] for n in names if n in i), None)
         v = lambda *names: self.value(get(*names), material) if get(*names) is not None else 0.0
         p = dict(
@@ -242,28 +348,64 @@ class Converter:
         p.update(self.normal_params(node, material))
         if alpha_tex is not None:
             p["opacity_texture"] = alpha_tex
+        elif "alpha" in self._eval:
+            p["opacity_texture"] = self.scene.add_image(self._eval["alpha"])
+        elif "alpha" in self._baked:
+            a_rgb = self._baked["alpha"]
+            lum = np.clip(0.2126 * a_rgb[..., 0] + 0.7152 * a_rgb[..., 1] + 0.0722 * a_rgb[..., 2], 0.0, 1.0)
+            p["opacity_texture"] = self.scene.add_image(np.repeat(lum[..., None], 3, axis=2))
         elif alpha is not None and alpha.is_linked:
             self.warn(f"Material '{material.name}': only an image texture's Alpha can drive Alpha; rendering opaque")
         elif alpha is not None and alpha.default_value < 1.0:
             p = blend_clear(p, 1.0 - float(alpha.default_value))
         return p
 
-    # -- baked procedural inputs ---------------------------------------------------------------
+    # -- fast NumPy & baked procedural inputs --------------------------------------------------
 
     BAKED = {"base_color": ("Base Color",), "roughness": ("Roughness",), "metallic": ("Metallic",),
-             "emission": ("Emission Color", "Emission")}
+             "emission": ("Emission Color", "Emission"), "alpha": ("Alpha",)}
 
     def _socket_of(self, node, key):
         return next(node.inputs[n] for n in self.BAKED[key] if n in node.inputs)
+
+    def eval_fast_sockets(self, node, material):
+        """Evaluates image-driven node chains (ColorRamp, Mix, Math, Invert, ...) directly in NumPy."""
+        out = {}
+        for key in self.BAKED:
+            if not any(n in node.inputs for n in self.BAKED[key]):
+                continue
+            sock = self._socket_of(node, key)
+            if not sock.is_linked:
+                continue
+            if key == "alpha":
+                if self.alpha_of(sock, material) is not None:
+                    continue
+                img = node_eval.eval_scalar_image(sock, self._img_px)
+                if img is not None:
+                    out["alpha"] = img
+                continue
+            if self.texture_of(sock, material, quiet=True) is not None:
+                continue
+            if key in {"roughness", "metallic"}:
+                img = node_eval.eval_scalar_image(sock, self._img_px)
+            else:
+                img = node_eval.eval_color_image(sock, self._img_px)
+            if img is not None:
+                out[key] = img
+        return out
 
     def bake_sockets(self, node, material):
         """{key: the baked (H, W, 3) image} for the sockets of `node` fed by something other than an image
         texture. Empty (with a warning) when there is no object with UVs to bake over or the bake fails."""
         todo = []
         for key in self.BAKED:
-            if not any(n in node.inputs for n in self.BAKED[key]):
+            if key in self._eval or not any(n in node.inputs for n in self.BAKED[key]):
                 continue
             sock = self._socket_of(node, key)
+            if key == "alpha":
+                if sock.is_linked and self.alpha_of(sock, material) is None:
+                    todo.append((key, node.name, sock.identifier))
+                continue
             if sock.is_linked and self.texture_of(sock, material, quiet=True) is None:
                 todo.append((key, node.name, sock.identifier))
         if not todo:
@@ -279,23 +421,31 @@ class Converter:
             return {}
 
     def baked_params(self, node, material, p):
-        """Textures for the baked sockets (a roughness and metallic bake share one packed image)."""
+        """Textures for the fast-evaluated and Cycles-baked sockets (roughness & metallic share one image)."""
         out = {}
-        baked = self._baked
+        combined = {k: v[..., :3] for k, v in self._eval.items()}
+        combined.update(self._baked)
         rgba = lambda a: np.concatenate([a, np.ones(a.shape[:2] + (1,), np.float32)], axis=2)
-        if "base_color" in baked:
+        if "base_color" in combined:
             out["base_color"] = [1.0, 1.0, 1.0]
-            out["base_color_texture"] = self.scene.add_image(rgba(baked["base_color"]))
-        if "emission" in baked:
+            out["base_color_texture"] = self.scene.add_image(rgba(combined["base_color"]))
+        if "emission" in combined:
             strength = node.inputs["Emission Strength"].default_value if "Emission Strength" in node.inputs else 1.0
             out["emission"] = [float(strength)] * 3
-            out["emission_texture"] = self.scene.add_image(rgba(baked["emission"]))
-        if "roughness" in baked or "metallic" in baked:
-            size = next(baked[k].shape[0] for k in ("roughness", "metallic") if k in baked)
-            packed = np.ones((size, size, 4), np.float32)
+            out["emission_texture"] = self.scene.add_image(rgba(combined["emission"]))
+        if "roughness" in combined or "metallic" in combined:
+            size = next(combined[k].shape[:2] for k in ("roughness", "metallic") if k in combined)
+            packed = np.ones((size[0], size[1], 4), np.float32)
             for key, ch in (("roughness", 1), ("metallic", 2)):
-                # A channel that was not baked keeps its constant, since the factor becomes 1.
-                packed[..., ch] = baked[key][..., 0] if key in baked else p[key]
+                if key in combined:
+                    arr = combined[key]
+                    if arr.shape[:2] != size:
+                        yy = (np.arange(size[0]) * arr.shape[0] // size[0])[:, None]
+                        xx = (np.arange(size[1]) * arr.shape[1] // size[1])[None, :]
+                        arr = arr[yy, xx]
+                    packed[..., ch] = arr[..., 0]
+                else:
+                    packed[..., ch] = p[key]
             out.update(roughness=1.0, metallic=1.0, metallic_roughness_texture=self.scene.add_image(packed))
         return out
 
@@ -449,17 +599,66 @@ class Converter:
                 packed[..., ch] = float(sock.default_value)
         return dict(metallic=1.0, roughness=1.0, metallic_roughness_texture=self.scene.add_image(packed))
 
+    def _eval_normal_node(self, n, material, depth=0):
+        """Returns `(rgba_pixels_or_None, image_index_or_None, scale)` for NormalMap / Bump chains."""
+        if depth > 6 or n is None:
+            return None, None, 1.0
+        if n.bl_idname == "ShaderNodeNormalMap" and n.space == "TANGENT":
+            col = n.inputs["Color"]
+            strength = float(n.inputs["Strength"].default_value)
+            if col.is_linked and col.links[0].from_node.bl_idname == "ShaderNodeTexImage" and col.links[0].from_node.image is not None:
+                im = col.links[0].from_node.image
+                idx = self.image_index(im)
+                px = self._img_px.get(im.name_full)
+                if px is None:
+                    px = images.pixels(im)
+                    if px is not None:
+                        self._img_px[im.name_full] = px
+                return px, idx, strength
+            px = node_eval.eval_color_image(col, self._img_px)
+            if px is not None:
+                return px, self.scene.add_image(px), strength
+            return None, None, 1.0
+
+        if n.bl_idname == "ShaderNodeBump":
+            strength = float(n.inputs["Strength"].default_value)
+            distance = float(n.inputs["Distance"].default_value)
+            invert = bool(getattr(n, "invert", False))
+            base_px, base_idx, base_str = (None, None, 1.0)
+            if "Normal" in n.inputs and n.inputs["Normal"].is_linked:
+                base_px, base_idx, base_str = self._eval_normal_node(n.inputs["Normal"].links[0].from_node, material, depth + 1)
+            bump_px = None
+            h_sock = n.inputs["Height"]
+            if h_sock.is_linked:
+                src = h_sock.links[0].from_node
+                if src.bl_idname == "ShaderNodeTexNoise":
+                    detail = float(src.inputs["Detail"].default_value) if "Detail" in src.inputs else 2.0
+                    rough = float(src.inputs["Roughness"].default_value) if "Roughness" in src.inputs else 0.5
+                    distort = float(src.inputs["Distortion"].default_value) if "Distortion" in src.inputs else 0.0
+                    h = node_eval.tileable_noise_height(512, freq=32, detail=detail, roughness=rough, distortion=distort)
+                    bump_px = node_eval.height_to_normal(h, strength=strength, distance=distance, invert=invert)
+                else:
+                    h = node_eval.eval_socket(h_sock, self._img_px)
+                    if h is not None and np.ndim(h) >= 2:
+                        bump_px = node_eval.height_to_normal(h, strength=strength, distance=distance, invert=invert)
+            if bump_px is not None and base_px is not None:
+                merged = node_eval.blend_normals_rnm(base_px, bump_px, base_strength=base_str, detail_strength=1.0)
+                return merged, self.scene.add_image(merged), 1.0
+            if bump_px is not None:
+                return bump_px, self.scene.add_image(bump_px), 1.0
+            if base_idx is not None:
+                return base_px, base_idx, base_str
+            return None, None, 1.0
+        return None, None, 1.0
+
     def normal_params(self, node, material):
         if "Normal" not in node.inputs or not node.inputs["Normal"].is_linked:
             return {}
-        n = node.inputs["Normal"].links[0].from_node
-        if n.bl_idname == "ShaderNodeNormalMap" and n.space == "TANGENT":
-            col = n.inputs["Color"]
-            if col.is_linked and col.links[0].from_node.bl_idname == "ShaderNodeTexImage" and col.links[0].from_node.image is not None:
-                idx = self.image_index(col.links[0].from_node.image)
-                if idx is not None:
-                    return dict(normal_texture=idx, normal_scale=float(n.inputs["Strength"].default_value))
-        self.warn(f"Material '{material.name}': only a tangent-space Normal Map fed by an image texture is supported")
+        px, idx, scale = self._eval_normal_node(node.inputs["Normal"].links[0].from_node, material)
+        if idx is not None:
+            self._normal_px = px
+            return dict(normal_texture=idx, normal_scale=scale)
+        self.warn(f"Material '{material.name}': only a tangent-space Normal Map or Bump node is supported")
         return {}
 
 

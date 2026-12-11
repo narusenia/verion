@@ -249,7 +249,8 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
 
     float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
     uint texBase = uint(materials[mi + 10u]);
-    if (texBase > 0u)
+    uint texNm = uint(materials[mi + 13u]);
+    if (texBase > 0u || texNm > 0u)
     {
         float3 camDirX, camDirY;
         float3 rayDirX = pixelRayDir(pxRay + float2(1.0, 0.0), w, h, tanHalf, aspect, camDirX);
@@ -264,9 +265,31 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
         if (lx > 0.5) dUVdx *= (0.5 / lx);
         float ly = length(dUVdy);
         if (ly > 0.5) dUVdy *= (0.5 / ly);
-        albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
-            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
-            .rgb;
+        if (texBase > 0u)
+        {
+            albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
+                .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                .rgb;
+        }
+        if (texNm > 0u)
+        {
+            float det = d1.x * d2.y - d2.x * d1.y;
+            float3 dPdu = (e1 * d2.y - e2 * d1.y) / det;
+            float3 dPdv = (e2 * d1.x - e1 * d2.x) / det;
+            float3 tg = dPdu - ns * dot(ns, dPdu);
+            if (abs(det) > 1.0e-20 && dot(tg, tg) > 1.0e-20)
+            {
+                tg = normalize(tg);
+                float3 bt = cross(ns, tg);
+                if (dot(bt, dPdv) > 0.0)
+                    bt = -bt;
+                float3 nt = texHeap.textures[NonUniformResourceIndex(texNm - 1u)]
+                    .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                    .rgb * 2.0 - 1.0;
+                ns = normalize(nt.x * materials[mi + 14u] * tg + nt.y * materials[mi + 14u] * bt + nt.z * ns);
+                gbufNormal = outside ? ns : -ns;
+            }
+        }
     }
 
     float faceSdf = -1.0;

@@ -300,17 +300,59 @@ void hashDeposit(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad
     }
 }
 
-bool occludedShadow(float3 o, float3 d, float tmax)
+float opacityAtGi(uint instIdx, uint prim, float2 bary)
 {
-    RayDesc ray;
-    ray.Origin = o;
-    ray.Direction = d;
-    ray.TMin = 0.0;
-    ray.TMax = tmax;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(scene, 0, 0xFF, ray);
-    while (q.Proceed()) { }
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    uint inst = instIdx * 16u;
+    uint mi = instances[inst + 2u] * 24u;
+    float op = materials[mi + 22u];
+    uint tex = uint(materials[mi + 23u]);
+    if (tex > 0u && op > 0.0)
+    {
+        uint tri = instances[inst + 1u] + 3u * prim;
+        uint vo = instances[inst];
+        uint i0 = indices[tri] + vo;
+        uint i1 = indices[tri + 1u] + vo;
+        uint i2 = indices[tri + 2u] + vo;
+        float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
+        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
+        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        float2 uv = uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0);
+        op *= texHeap.textures[NonUniformResourceIndex(tex - 1u)]
+            .SampleLevel(texHeap.linearSampler, uv, 1.0)
+            .x;
+    }
+    return clamp(op, 0.0, 1.0);
+}
+
+float shadowTransmittanceGi(float3 o, float3 d, float tmax)
+{
+    bool noTranslucent = (params[9u] == 0u);
+    float trans = 1.0;
+    for (uint layer = 0u; layer < 6u; layer++)
+    {
+        RayDesc ray;
+        ray.Origin = o;
+        ray.Direction = d;
+        ray.TMin = 0.0;
+        ray.TMax = tmax;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, 0, 0xFF, ray);
+        while (q.Proceed()) { }
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            return trans;
+        if (noTranslucent)
+            return 0.0;
+        float op = opacityAtGi(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+        trans *= (1.0 - op);
+        if (trans < 0.01)
+            return 0.0;
+        float adv = q.CommittedRayT() + 1.0e-4;
+        o += d * adv;
+        tmax -= adv;
+        if (tmax <= 0.0)
+            return trans;
+    }
+    return 0.0;
 }
 
 // Fast 8-step screen-space depth trace against current internal G-Buffer, reading previous
@@ -415,8 +457,12 @@ float3 shadeOpaqueHitIndirect(
             }
         }
         float c = dot(hitN, wi);
-        if (c > 0.0 && !occludedShadow(shOrg, wi, dist * (1.0 - 1.0e-3)))
-            directIrrOverPi += liRad * (c / PI);
+        if (c > 0.0)
+        {
+            float tr = shadowTransmittanceGi(shOrg, wi, dist * (1.0 - 1.0e-3));
+            if (tr > 0.0)
+                directIrrOverPi += liRad * (c * tr / PI);
+        }
     }
 
     // 2. 1-sample alias importance-sampled emissive area light at secondary hit.
@@ -445,8 +491,12 @@ float3 shadeOpaqueHitIndirect(
             float3 wi = toL / dist;
             float cosi = dot(hitN, wi);
             float cosl = abs(dot(en, wi));
-            if (cosi > 0.0 && cosl > 1.0e-5 && !occludedShadow(shOrg, wi, dist * (1.0 - 1.0e-3)))
-                directIrrOverPi += le * (area * cosl * cosi / (d2 * selPdf * PI));
+            if (cosi > 0.0 && cosl > 1.0e-5)
+            {
+                float tr = shadowTransmittanceGi(shOrg, wi, dist * (1.0 - 1.0e-3));
+                if (tr > 0.0)
+                    directIrrOverPi += le * (area * cosl * cosi * tr / (d2 * selPdf * PI));
+            }
         }
     }
 
@@ -488,24 +538,45 @@ float3 traceRtBounce(
     bool includeEmission,
     uint seed)
 {
-    RayDesc ray;
-    ray.Origin = origin;
-    ray.Direction = dir;
-    ray.TMin = 0.0;
-    ray.TMax = 1.0e30;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(scene, 0, 0xFF, ray);
-    while (q.Proceed()) { }
+    bool hasTranslucent = (params[9u] != 0u);
+    float3 curO = origin;
+    uint instIdx = 0u;
+    uint prim = 0u;
+    float2 bary = float2(0.0);
+    bool hit = false;
+    for (uint skip = 0u; skip < 6u; skip++)
+    {
+        RayDesc ray;
+        ray.Origin = curO;
+        ray.Direction = dir;
+        ray.TMin = 0.0;
+        ray.TMax = 1.0e30;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, 0, 0xFF, ray);
+        while (q.Proceed()) { }
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            break;
+        instIdx = q.CommittedInstanceIndex();
+        prim = q.CommittedPrimitiveIndex();
+        bary = q.CommittedTriangleBarycentrics();
+        if (hasTranslucent)
+        {
+            float op = opacityAtGi(instIdx, prim, bary);
+            if (op < 0.05 || (op < 0.99 && hash01(seed + 311u + skip * 37u) > op))
+            {
+                curO += dir * (q.CommittedRayT() + 1.0e-3);
+                continue;
+            }
+        }
+        hit = true;
+        break;
+    }
 
-    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    if (!hit)
     {
         bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
         return hasEnv ? envRadiance(dir) : float3(pf(14u), pf(15u), pf(16u));
     }
-
-    uint instIdx = q.CommittedInstanceIndex();
-    uint prim = q.CommittedPrimitiveIndex();
-    float2 bary = q.CommittedTriangleBarycentrics();
     uint inst = instIdx * 16u;
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
@@ -569,6 +640,7 @@ float3 traceSpecularChain(
     bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
     float3 sky = float3(pf(14u), pf(15u), pf(16u));
 
+    bool hasTranslucent = (params[9u] != 0u);
     for (uint bounce = 0u; bounce < 8u; bounce++)
     {
         RayDesc ray;
@@ -586,6 +658,15 @@ float3 traceSpecularChain(
         uint instIdx = q.CommittedInstanceIndex();
         uint prim = q.CommittedPrimitiveIndex();
         float2 bary = q.CommittedTriangleBarycentrics();
+        if (hasTranslucent)
+        {
+            float op = opacityAtGi(instIdx, prim, bary);
+            if (op < 0.05 || (op < 0.99 && hash01(seed + 401u + bounce * 53u) > op))
+            {
+                curOrg += curDir * (q.CommittedRayT() + 1.0e-3);
+                continue;
+            }
+        }
         uint inst = instIdx * 16u;
         uint vo = instances[inst];
         uint tri = instances[inst + 1u] + 3u * prim;
@@ -831,12 +912,14 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     }
     texIndirectOut[tid.xy] = float4(indirectDiffuse, 0.0);
 
-    // 2. Glossy / Metallic / Glass Specular Reflections.
+    // 2. Glossy / Metallic / Clearcoat / Glass Specular Reflections.
     float3 addedSpec = float3(0.0);
-    float alpha = max(rough * rough, 1.0e-3);
+    float coatRough = materials[mi + 16u];
+    float effRough = (coat > 0.35) ? min(rough, coatRough) : rough;
+    float alpha = max(effRough * effRough, 1.0e-3);
     if (useSpec && (rough < 0.45 || metallic > 0.25 || coat > 0.1 || transmission > 0.01))
     {
-        float3 wiSpec = (rough < 0.02)
+        float3 wiSpec = (effRough < 0.025)
             ? normalize(reflect(-wo, n))
             : sampleGgxReflection(wo, n, alpha, hash01(seed + 41u), hash01(seed + 73u));
         if (dot(wiSpec, n) > 0.0)
@@ -854,8 +937,10 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
                     giOrigin, wiSpec, float3(1.0), camOrg, baseCell, useCache, seed + 89u);
             }
             specRad = clampFirefly(max(specRad, float3(0.0)), maxRad);
-            float3 F = lerp(float3(fSel), schlick(albedo, woN), metallic);
-            addedSpec += F * specRad * (1.0 - rough * 0.45);
+            float coatF = coat * fresnelDielectric(woN, 1.5);
+            float3 baseF = lerp(float3(fSel), schlick(albedo, woN), metallic) * (1.0 - rough * 0.45);
+            float3 F = clamp(baseF + float3(coatF * (1.0 - coatRough * 0.45)), float3(0.0), float3(1.0));
+            addedSpec += F * specRad;
         }
     }
 

@@ -74,7 +74,7 @@ uint2 fsMain(VsOut inp, uint primId : SV_PrimitiveID) : SV_Target0
                 .Sample(texHeap.linearSampler, inp.uv)
                 .x;
         }
-        if (op < 0.5)
+        if (op < 0.005)
             discard;
     }
     return uint2(inp.instanceId, primId);

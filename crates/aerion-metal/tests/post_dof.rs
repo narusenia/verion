@@ -239,3 +239,61 @@ fn aerion_physical_postprocess_applies_vignette_contrast_and_bloom_without_outli
         "vignette should darken corners in physical Aerion: center={center} corner={corner}"
     );
 }
+
+#[test]
+fn aerion_multi_layer_alpha_composites_semitransparent_cards_without_cutoff() {
+    let Some(ctx) = metal_ctx() else { return };
+    let mut scene = Scene::default();
+    let quad = scene.add_mesh(quad_mesh(4.0, 4.0));
+    let back_red = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.9, 0.05, 0.05],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let front_green = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.05, 0.9, 0.1],
+            roughness: 0.9,
+            opacity: 0.4, // below old 0.5 binary cutoff!
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh: quad,
+            material: back_red,
+            transform: translate(0.0, 0.0, -4.0),
+        })
+        .unwrap();
+    scene
+        .add_instance(Instance {
+            mesh: quad,
+            material: front_green,
+            transform: translate(0.0, 0.0, -2.0),
+        })
+        .unwrap();
+    scene.add_light(Light::Directional {
+        color: [1.0; 3],
+        intensity: 3.0,
+        direction: [0.0, 0.0, -1.0],
+    });
+    scene.set_camera(Camera::default());
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let (w, h) = (64u32, 64u32);
+    renderer
+        .render(&rscene, &scene, RenderOptions::new(w, h))
+        .expect("render");
+    let img = renderer.read_beauty();
+    let px = img[(h as usize / 2) * w as usize + (w as usize / 2)];
+    eprintln!("[aerion alpha composite] center rgb={px:?}");
+    assert!(
+        px[0] > 0.2 && px[1] > 0.15,
+        "opacity=0.4 green card over red backdrop must composite both colors: {px:?}"
+    );
+}

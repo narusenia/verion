@@ -395,9 +395,10 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
     return op;
 }
 
-bool occluded(float3 o, float3 d, float tmax)
+float shadowTransmittance(float3 o, float3 d, float tmax)
 {
     bool noTranslucent = (params[9u] == 0u);
+    float trans = 1.0;
     for (uint layer = 0u; layer < 8u; layer++)
     {
         RayDesc ray;
@@ -409,19 +410,20 @@ bool occluded(float3 o, float3 d, float tmax)
         q.TraceRayInline(scene, 0, 0xFF, ray);
         while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-            return false;
+            return trans;
         if (noTranslucent)
-            return true;
+            return 0.0;
         float op = opacityAt(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
-        if (op >= 0.5)
-            return true;
+        trans *= (1.0 - clamp(op, 0.0, 1.0));
+        if (trans < 0.005)
+            return 0.0;
         float adv = q.CommittedRayT() + 1.0e-4;
         o += d * adv;
         tmax -= adv;
         if (tmax <= 0.0)
-            return false;
+            return trans;
     }
-    return true;
+    return 0.0;
 }
 
 struct SlotAccum
@@ -695,8 +697,19 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 .rgb * 2.0 - 1.0;
             ns = normalize(nt.x * materials[mi + 14u] * tg + nt.y * materials[mi + 14u] * bt + nt.z * ns);
             n = outside ? ns : -ns;
+            gbufNormal = n;
         }
     }
+
+    float primOp = materials[mi + 22u];
+    uint texOp = uint(materials[mi + 23u]);
+    if (texOp > 0u && primOp > 0.0)
+    {
+        primOp *= texHeap.textures[NonUniformResourceIndex(texOp - 1u)]
+            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .x;
+    }
+    primOp = clamp(primOp, 0.0, 1.0);
 
     float3 wo = -rayDir;
     float woN = dot(n, wo);
@@ -854,22 +867,22 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         float c = dot(n, wi);
         if (c > 0.0)
         {
-            bool occ = occluded(shadowOrg, wi, dist * (1.0 - 1.0e-3));
+            float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
             float3 wiL = float3(dot(wi, T), dot(wi, B), c);
             Lobes l = evalLobes(surf, woL, wiL);
             float3 cd = l.diffuse * liRad;
             float3 cs = l.specular * liRad;
-            if (!occ && !virt)
+            if (tr > 0.0 && !virt)
             {
-                directDiffuse += cd;
-                specular += cs;
+                directDiffuse += cd * tr;
+                specular += cs * tr;
             }
             if (writeLighting)
             {
                 float vv = virt ? 0.0 : lum(cd + cs);
                 visTotal += vv;
-                visLit += occ ? 0.0 : vv;
-                accumSlot(slots, lights[o + 13u], cd / c, cs / c, wi, occ ? 0.0 : 1.0, occ ? 0.0 : c);
+                visLit += tr * vv;
+                accumSlot(slots, lights[o + 13u], cd / c, cs / c, wi, tr, tr * c);
             }
         }
     }
@@ -910,23 +923,23 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                     float cosl = abs(dot(en, wi));
                     if (cosi > 0.0 && cosl > 1.0e-5)
                     {
-                        bool occ = occluded(shadowOrg, wi, dist * (1.0 - 1.0e-3));
+                        float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
                         float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
                         Lobes l = evalLobes(surf, woL, wiL);
                         float g = (area * cosl / d2) * invS;
                         float3 cd = l.diffuse * le * g;
                         float3 cs = l.specular * le * g;
-                        if (!occ)
+                        if (tr > 0.0)
                         {
-                            directDiffuse += cd;
-                            specular += cs;
+                            directDiffuse += cd * tr;
+                            specular += cs * tr;
                         }
                         if (writeLighting)
                         {
                             float vv = lum(cd + cs);
                             visTotal += vv;
-                            visLit += occ ? 0.0 : vv;
-                            accumSlot(slots, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                            visLit += tr * vv;
+                            accumSlot(slots, 3u, cd / cosi, cs / cosi, wi, tr, tr * cosi);
                         }
                     }
                 }
@@ -963,23 +976,23 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 float cosl = abs(dot(en, wi));
                 if (cosi > 0.0 && cosl > 1.0e-5)
                 {
-                    bool occ = occluded(shadowOrg, wi, dist * (1.0 - 1.0e-3));
+                    float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
                     float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
                     Lobes l = evalLobes(surf, woL, wiL);
                     float g = (area * cosl / (d2 * selPdf)) * invN;
                     float3 cd = l.diffuse * le * g;
                     float3 cs = l.specular * le * g;
-                    if (!occ)
+                    if (tr > 0.0)
                     {
-                        directDiffuse += cd;
-                        specular += cs;
+                        directDiffuse += cd * tr;
+                        specular += cs * tr;
                     }
                     if (writeLighting)
                     {
                         float vv = lum(cd + cs);
                         visTotal += vv;
-                        visLit += occ ? 0.0 : vv;
-                        accumSlot(slots, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                        visLit += tr * vv;
+                        accumSlot(slots, 3u, cd / cosi, cs / cosi, wi, tr, tr * cosi);
                     }
                 }
             }
@@ -996,10 +1009,272 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         float3 reflDir = reflect(-wo, n);
         float3 envSpec = hasEnv ? envRadiance(reflDir) : sky;
         float3 f0 = lerp(float3(fSel), albedo, metallic);
-        float3 kS = schlick(f0, woL.z) * (1.0 - rough * 0.65);
+        float3 kS = clamp(schlick(f0, woL.z) * (1.0 - rough * 0.65) + float3(surf.coatP), float3(0.0), float3(1.0));
         float3 kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSel);
         indirectDiffuse += envScale * kD * albedo * envDiff;
         specular += envScale * kS * envSpec;
+    }
+
+    // 4. Noise-free multi-layer alpha compositing via hardware RayQuery for translucent primary hits
+    // (soft clouds, ship wakes, feathered foliage, semi-transparent water). Zero cost on opaque pixels.
+    if (primOp < 0.995)
+    {
+        directDiffuse *= primOp;
+        indirectDiffuse *= primOp;
+        specular *= primOp;
+        emission *= primOp;
+        float remain = 1.0 - primOp;
+        float3 curOrg = p + rayDir * max(1.0e-3, hitT * 1.0e-4);
+        float curT = hitT;
+        bool promotedGuide = (primOp >= 0.45);
+
+        for (uint layer = 0u; layer < 4u && remain > 0.02; layer++)
+        {
+            RayDesc cRay;
+            cRay.Origin = curOrg;
+            cRay.Direction = rayDir;
+            cRay.TMin = 0.0;
+            cRay.TMax = 1.0e30;
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> cq;
+            cq.TraceRayInline(scene, 0, 0xFF, cRay);
+            while (cq.Proceed()) { }
+            if (cq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            {
+                if (params[11u] == 0u)
+                    emission += remain * (hasEnv ? envRadiance(rayDir) : sky);
+                if (!promotedGuide)
+                {
+                    texIdsOut[tid.xy] = uint2(0u, 0u);
+                    texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+                }
+                break;
+            }
+
+            uint lInstIdx = cq.CommittedInstanceIndex();
+            uint lPrim = cq.CommittedPrimitiveIndex();
+            float2 lBary = cq.CommittedTriangleBarycentrics();
+            float stepT = cq.CommittedRayT();
+            curT += stepT;
+            float3 lP = curOrg + rayDir * stepT;
+            curOrg = lP + rayDir * max(1.0e-3, stepT * 1.0e-4);
+
+            uint lInst = lInstIdx * 16u;
+            uint lVo = instances[lInst];
+            uint lTri = instances[lInst + 1u] + 3u * lPrim;
+            uint lMatIdx = instances[lInst + 2u];
+            uint lMi = lMatIdx * 24u;
+            uint li0 = indices[lTri] + lVo;
+            uint li1 = indices[lTri + 1u] + lVo;
+            uint li2 = indices[lTri + 2u] + lVo;
+            float lb1 = lBary.x;
+            float lb2 = lBary.y;
+            float lb0 = 1.0 - lb1 - lb2;
+
+            float2 luv0 = float2(uvs[2u * li0], uvs[2u * li0 + 1u]);
+            float2 luv1 = float2(uvs[2u * li1], uvs[2u * li1 + 1u]);
+            float2 luv2 = float2(uvs[2u * li2], uvs[2u * li2 + 1u]);
+            float2 ld1 = luv1 - luv0;
+            float2 ld2 = luv2 - luv0;
+            float2 luv = luv0 + lb1 * ld1 + lb2 * ld2;
+
+            float opL = materials[lMi + 22u];
+            uint lTexOp = uint(materials[lMi + 23u]);
+            if (lTexOp > 0u && opL > 0.0)
+            {
+                opL *= texHeap.textures[NonUniformResourceIndex(lTexOp - 1u)]
+                    .SampleLevel(texHeap.linearSampler, luv, 0.0)
+                    .x;
+            }
+            opL = clamp(opL, 0.0, 1.0);
+            if (opL < 0.005)
+                continue;
+
+            float3 lp0 = transformPoint(lInst + 4u, vertexPos(li0));
+            float3 lp1 = transformPoint(lInst + 4u, vertexPos(li1));
+            float3 lp2 = transformPoint(lInst + 4u, vertexPos(li2));
+            float3 le1 = lp1 - lp0;
+            float3 le2 = lp2 - lp0;
+
+            float ltX, ltY;
+            float2 lbX, lbY;
+            bool lokX = intersectTriPlane(org, rayDirX, lp0, le1, le2, ltX, lbX);
+            bool lokY = intersectTriPlane(org, rayDirY, lp0, le1, le2, ltY, lbY);
+            float2 ldUVdx = lokX ? ((luv0 + lbX.x * ld1 + lbX.y * ld2) - luv) : float2(0.0);
+            float2 ldUVdy = lokY ? ((luv0 + lbY.x * ld1 + lbY.y * ld2) - luv) : float2(0.0);
+            float llx = length(ldUVdx);
+            if (llx > maxGrad) ldUVdx *= (maxGrad / llx);
+            float lly = length(ldUVdy);
+            if (lly > maxGrad) ldUVdy *= (maxGrad / lly);
+
+            float3 lNg = normalize(cross(le1, le2));
+            bool lOut = dot(lNg, rayDir) <= 0.0;
+            float3 lNout = lOut ? lNg : -lNg;
+            float3 lNs = lNg;
+            float3 lNsObj = lb0 * vertexNormal(li0) + lb1 * vertexNormal(li1) + lb2 * vertexNormal(li2);
+            if (dot(lNsObj, lNsObj) > 1.0e-12)
+            {
+                lNs = normalize(transformNormal(lInst + 4u, lNsObj));
+                if (dot(lNs, lNg) < 0.0)
+                    lNs = -lNs;
+            }
+            float3 lN = lOut ? lNs : -lNs;
+
+            float3 lAlb = float3(materials[lMi], materials[lMi + 1u], materials[lMi + 2u]);
+            uint lTexBase = uint(materials[lMi + 10u]);
+            uint lTexMR = uint(materials[lMi + 11u]);
+            uint lTexEm = uint(materials[lMi + 12u]);
+            uint lTexNm = uint(materials[lMi + 13u]);
+            float2 lTexRM = float2(1.0);
+            float3 lTexEmCol = float3(1.0);
+            if (lTexBase > 0u)
+                lAlb *= texHeap.textures[NonUniformResourceIndex(lTexBase - 1u)].SampleGrad(texHeap.linearSampler, luv, ldUVdx, ldUVdy).rgb;
+            if (lTexMR > 0u)
+                lTexRM = texHeap.textures[NonUniformResourceIndex(lTexMR - 1u)].SampleGrad(texHeap.linearSampler, luv, ldUVdx, ldUVdy).yz;
+            if (lTexEm > 0u)
+                lTexEmCol = texHeap.textures[NonUniformResourceIndex(lTexEm - 1u)].SampleGrad(texHeap.linearSampler, luv, ldUVdx, ldUVdy).rgb;
+            if (lTexNm > 0u)
+            {
+                float detL = ld1.x * ld2.y - ld2.x * ld1.y;
+                float3 dPduL = (le1 * ld2.y - le2 * ld1.y) / detL;
+                float3 dPdvL = (le2 * ld1.x - le1 * ld2.x) / detL;
+                float3 tgL = dPduL - lNs * dot(lNs, dPduL);
+                if (abs(detL) > 1.0e-20 && dot(tgL, tgL) > 1.0e-20)
+                {
+                    tgL = normalize(tgL);
+                    float3 btL = cross(lNs, tgL);
+                    if (dot(btL, dPdvL) > 0.0)
+                        btL = -btL;
+                    float3 ntL = texHeap.textures[NonUniformResourceIndex(lTexNm - 1u)].SampleGrad(texHeap.linearSampler, luv, ldUVdx, ldUVdy).rgb * 2.0 - 1.0;
+                    lNs = normalize(ntL.x * materials[lMi + 14u] * tgL + ntL.y * materials[lMi + 14u] * btL + ntL.z * lNs);
+                    lN = lOut ? lNs : -lNs;
+                }
+            }
+            float lWoN = dot(lN, wo);
+            if (lWoN < 0.05)
+                lN = normalize(lN + wo * (0.05 - lWoN));
+
+            float3 lT, lB;
+            basis(lN, lT, lB);
+            float3 lWoL = float3(dot(wo, lT), dot(wo, lB), max(dot(wo, lN), 1.0e-4));
+            float lMetal = materials[lMi + 6u] * lTexRM.y;
+            float lRough = materials[lMi + 7u] * lTexRM.x;
+            float lTrans = materials[lMi + 8u];
+            float lIor = materials[lMi + 9u];
+            float lEta = lOut ? lIor : 1.0 / lIor;
+            float lFSel = fresnelDielectric(lWoL.z, lEta);
+
+            Surface lSurf;
+            lSurf.albedo = lAlb;
+            lSurf.metallic = lMetal;
+            lSurf.alpha = max(lRough * lRough, 1.0e-3);
+            lSurf.transmission = lTrans;
+            lSurf.ior = lIor;
+            lSurf.eta = lEta;
+            lSurf.fSel = lFSel;
+            lSurf.coat = lOut ? materials[lMi + 15u] : 0.0;
+            lSurf.coatAlpha = max(materials[lMi + 16u] * materials[lMi + 16u], 1.0e-3);
+            lSurf.coatP = lSurf.coat * fresnelDielectric(lWoL.z, 1.5);
+            lSurf.sheenColor = lOut ? float3(materials[lMi + 18u], materials[lMi + 19u], materials[lMi + 20u]) : float3(0.0);
+            float lSheenMax = max(lSurf.sheenColor.x, max(lSurf.sheenColor.y, lSurf.sheenColor.z));
+            float lSheenR = max(materials[lMi + 17u], 0.07);
+            lSurf.sheenAlpha = lSheenR * lSheenR;
+            lSurf.sheenP = lSheenMax > 0.0 ? lSheenMax * sheenAlbedo(lWoL.z, lSheenR) : 0.0;
+
+            float3 lDirect = float3(0.0);
+            float3 lIndirect = float3(0.0);
+            float3 lSpec = float3(0.0);
+            float3 lEmit = float3(materials[lMi + 3u], materials[lMi + 4u], materials[lMi + 5u]) * lTexEmCol;
+            float3 lShOrg = lP + lNout * 1.0e-4;
+            uint lMask = recvMask(lInstIdx);
+
+            for (uint li = 0u; li < lightCount; li++)
+            {
+                uint o = li * 16u;
+                uint kind = lights[o];
+                if (kind == 3u || (lights[o + 14u] & lMask) == 0u)
+                    continue;
+                float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+                float3 wi;
+                float dist;
+                float3 liRad;
+                if (kind == 1u)
+                {
+                    wi = -normalize(vec);
+                    dist = 1.0e30;
+                    liRad = col;
+                }
+                else
+                {
+                    float3 toL = vec - lP;
+                    float d2 = max(dot(toL, toL), 1.0e-8);
+                    dist = sqrt(d2);
+                    wi = toL / dist;
+                    liRad = col / d2;
+                    if (lights[o + 15u] != 0u)
+                        liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
+                    if (kind == 2u)
+                    {
+                        float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                        float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                        liRad *= att * att;
+                    }
+                }
+                float c = dot(lN, wi);
+                if (c > 0.0)
+                {
+                    float tr = shadowTransmittance(lShOrg, wi, dist * (1.0 - 1.0e-3));
+                    if (tr > 0.0)
+                    {
+                        float3 wiL = float3(dot(wi, lT), dot(wi, lB), c);
+                        Lobes l = evalLobes(lSurf, lWoL, wiL);
+                        lDirect += l.diffuse * liRad * tr;
+                        lSpec += l.specular * liRad * tr;
+                    }
+                }
+            }
+            if (envScale > 0.0 && (hasEnv || any(sky > 0.0)))
+            {
+                float3 envDiff = hasEnv
+                    ? (0.5 * envRadiance(lN) + 0.25 * envRadiance(normalize(lN + lT)) + 0.25 * envRadiance(normalize(lN + lB)))
+                    : sky;
+                float3 envSpec = hasEnv ? envRadiance(reflect(-wo, lN)) : sky;
+                float3 lf0 = lerp(float3(lFSel), lAlb, lMetal);
+                float3 lkS = clamp(schlick(lf0, lWoL.z) * (1.0 - lRough * 0.65) + float3(lSurf.coatP), float3(0.0), float3(1.0));
+                float3 lkD = (1.0 - lMetal) * (1.0 - lTrans) * (1.0 - lFSel);
+                lIndirect += envScale * lkD * lAlb * envDiff;
+                lSpec += envScale * lkS * envSpec;
+            }
+
+            float wL = remain * opL;
+            directDiffuse += wL * lDirect;
+            indirectDiffuse += wL * lIndirect;
+            specular += wL * lSpec;
+            emission += wL * lEmit;
+            remain *= (1.0 - opL);
+
+            if (!promotedGuide && opL >= 0.45)
+            {
+                float lDepth = max(curT, 0.0) * (-camDir.z);
+                albedoDepth[4u * pixel] = lAlb.x;
+                albedoDepth[4u * pixel + 1u] = lAlb.y;
+                albedoDepth[4u * pixel + 2u] = lAlb.z;
+                albedoDepth[4u * pixel + 3u] = lDepth;
+                texGuideOut[tid.xy] = float4(lN, lDepth);
+                texIdsOut[tid.xy] = uint2(lInstIdx + 1u, lMatIdx + 1u);
+                if (fullGbuf)
+                {
+                    normalsOut[3u * pixel] = lN.x;
+                    normalsOut[3u * pixel + 1u] = lN.y;
+                    normalsOut[3u * pixel + 2u] = lN.z;
+                    objectIds[pixel] = lInstIdx + 1u;
+                    materialIds[pixel] = lMatIdx + 1u;
+                }
+                promotedGuide = true;
+            }
+            if (opL >= 0.995)
+                break;
+        }
     }
 
     float3 total = directDiffuse + indirectDiffuse + specular + emission;

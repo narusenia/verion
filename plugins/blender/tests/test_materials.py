@@ -201,6 +201,70 @@ class MaterialTests(unittest.TestCase):
         img = common.render("VERION", os.path.join(TMP, "mat.exr"), 64, 48, 8)
         self.assertTrue(np.isfinite(img).all())
 
+    def test_colorramp_alpha_bump_and_volume_conversion(self):
+        from verion_blender import materials, native
+
+        common.reset_scene()
+        nat = native.load()
+        sc = nat.Scene("rec709")
+        warns = []
+        conv = materials.Converter(sc, warns.append)
+
+        # 1. Image -> ColorRamp -> Principled.Alpha (e.g. cloud / bird / ship-wake card)
+        m_alpha = bpy.data.materials.new("ramp_alpha")
+        m_alpha.use_nodes = True
+        nt = m_alpha.node_tree
+        p = nt.nodes["Principled BSDF"]
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        img = bpy.data.images.new("cloud_grad", 32, 32)
+        px = np.ones((32, 32, 4), np.float32)
+        px[:, :16, :3] = 0.0
+        px[:, 16:, :3] = 1.0
+        img.pixels.foreach_set(px.ravel())
+        tex.image = img
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        nt.links.new(tex.outputs["Color"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], p.inputs["Alpha"])
+        params_a = conv.params(m_alpha)
+        self.assertIn("opacity_texture", params_a)
+
+        # 2. Procedural Noise -> Bump -> Principled.Normal + dense VolumeAbsorption (water pattern)
+        m_water = bpy.data.materials.new("water_test")
+        m_water.use_nodes = True
+        wnt = m_water.node_tree
+        wp = wnt.nodes["Principled BSDF"]
+        wp.inputs["Alpha"].default_value = 0.4
+        wp.inputs["Roughness"].default_value = 0.0
+        noise = wnt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 200.0
+        bump = wnt.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.2
+        bump.inputs["Distance"].default_value = 2.0
+        wnt.links.new(noise.outputs["Fac"], bump.inputs["Height"])
+        wnt.links.new(bump.outputs["Normal"], wp.inputs["Normal"])
+        vabs = wnt.nodes.new("ShaderNodeVolumeAbsorption")
+        vabs.inputs["Color"].default_value = (0.0, 0.8, 0.25, 1.0)
+        vabs.inputs["Density"].default_value = 25.0
+        wnt.links.new(vabs.outputs["Volume"], wnt.nodes["Material Output"].inputs["Volume"])
+        params_w = conv.params(m_water)
+        self.assertIn("normal_texture", params_w)
+        self.assertGreater(params_w["clearcoat"], 0.8)
+        self.assertGreater(params_w["base_color"][1], params_w["base_color"][0])
+
+        # 3. Volume-only material must stay transparent instead of becoming opaque grey
+        m_vol = bpy.data.materials.new("vol_only")
+        m_vol.use_nodes = True
+        vnt = m_vol.node_tree
+        out = vnt.nodes["Material Output"]
+        for l in list(out.inputs["Surface"].links):
+            vnt.links.remove(l)
+        pv = vnt.nodes.new("ShaderNodeVolumePrincipled")
+        pv.inputs["Density"].default_value = 0.1
+        vnt.links.new(pv.outputs["Volume"], out.inputs["Volume"])
+        params_v = conv.params(m_vol)
+        self.assertLess(params_v.get("opacity", 1.0), 0.01)
+        self.assertEqual(warns, [], f"unexpected warnings: {warns}")
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

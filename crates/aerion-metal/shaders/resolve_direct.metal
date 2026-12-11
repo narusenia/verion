@@ -262,63 +262,63 @@ float3 envRadiance_0(float3 d_0, KernelContext_0 thread* kernelContext_4)
 }
 
 
-#line 452
+#line 454
 void writeLightingZero_0(uint pixel_0, float3 emission_0, KernelContext_0 thread* kernelContext_5)
 {
     uint lo_0 = 65U * pixel_0;
 
-#line 454
+#line 456
     uint i_2 = 0U;
     for(;;)
     {
 
-#line 455
+#line 457
         if(i_2 < 12U)
         {
         }
         else
         {
 
-#line 455
+#line 457
             break;
         }
 
-#line 456
+#line 458
         *(kernelContext_5->lightingOut_0+(lo_0 + i_2)) = 0.0f;
 
-#line 455
+#line 457
         i_2 = i_2 + 1U;
 
-#line 455
+#line 457
     }
 
     *(kernelContext_5->lightingOut_0+(lo_0 + 12U)) = emission_0.x;
     *(kernelContext_5->lightingOut_0+(lo_0 + 13U)) = emission_0.y;
     *(kernelContext_5->lightingOut_0+(lo_0 + 14U)) = emission_0.z;
 
-#line 459
+#line 461
     i_2 = 15U;
     for(;;)
     {
 
-#line 460
+#line 462
         if(i_2 < 65U)
         {
         }
         else
         {
 
-#line 460
+#line 462
             break;
         }
 
-#line 461
+#line 463
         *(kernelContext_5->lightingOut_0+(lo_0 + i_2)) = 0.0f;
 
-#line 460
+#line 462
         i_2 = i_2 + 1U;
 
-#line 460
+#line 462
     }
 
     return;
@@ -810,7 +810,7 @@ struct RayDesc_0
 
 
 #line 398 "shaders/aerion/resolve_direct.slang"
-bool occluded_0(float3 o_7, float3 d_2, float tmax_0, KernelContext_0 thread* kernelContext_18)
+float shadowTransmittance_0(float3 o_7, float3 d_2, float tmax_0, KernelContext_0 thread* kernelContext_18)
 {
     bool _S60 = kernelContext_18->params_0[9U] == 0U;
 
@@ -822,17 +822,21 @@ bool occluded_0(float3 o_7, float3 d_2, float tmax_0, KernelContext_0 thread* ke
 
 #line 400
     float _S62 = tmax_0;
+
+#line 400
+    float trans_0 = 1.0f;
+
     for(;;)
     {
 
-#line 401
+#line 402
         if(layer_0 < 8U)
         {
         }
         else
         {
 
-#line 401
+#line 402
             break;
         }
         thread RayDesc_0 ray_0;
@@ -845,86 +849,90 @@ bool occluded_0(float3 o_7, float3 d_2, float tmax_0, KernelContext_0 thread* ke
         for(;;)
         {
 
-#line 410
+#line 411
             bool _S63 = ((&q_1)->next());
 
-#line 410
+#line 411
             if(_S63)
             {
             }
             else
             {
 
-#line 410
+#line 411
                 break;
             }
 
-#line 410
+#line 411
         }
         uint _S64 = (_slang_committed_intersection_type_to_uint((&q_1)->get_committed_intersection_type()));
 
-#line 411
+#line 412
         if(_S64 != 1U)
         {
 
-#line 412
-            return false;
+#line 413
+            return trans_0;
         }
 
-#line 413
+#line 414
         if(_S60)
         {
 
-#line 414
-            return true;
+#line 415
+            return 0.0f;
         }
 
-#line 415
+#line 416
         uint _S65 = ((&q_1)->get_committed_instance_id());
 
-#line 415
+#line 416
         uint _S66 = ((&q_1)->get_committed_primitive_id());
 
-#line 415
+#line 416
         float2 _S67 = ((&q_1)->get_committed_triangle_barycentric_coord());
 
-#line 415
+#line 416
         float _S68 = opacityAt_0(_S65, _S66, _S67, kernelContext_18);
-        if(_S68 >= 0.5f)
+        float trans_1 = trans_0 * (1.0f - clamp(_S68, 0.0f, 1.0f));
+        if(trans_1 < 0.004999999888241291f)
         {
 
-#line 417
-            return true;
+#line 419
+            return 0.0f;
         }
 
-#line 418
+#line 420
         float _S69 = ((&q_1)->get_committed_distance());
 
-#line 418
+#line 420
         float adv_0 = _S69 + 9.9999997473787516e-05f;
         float3 _S70 = _S61 + d_2 * float3(adv_0) ;
         float _S71 = _S62 - adv_0;
         if(_S71 <= 0.0f)
         {
 
-#line 422
-            return false;
+#line 424
+            return trans_1;
         }
 
-#line 401
+#line 402
         layer_0 = layer_0 + 1U;
 
-#line 401
+#line 402
         _S61 = _S70;
 
-#line 401
+#line 402
         _S62 = _S71;
 
-#line 401
+#line 402
+        trans_0 = trans_1;
+
+#line 402
     }
 
-#line 424
-    return true;
+#line 426
+    return 0.0f;
 }
 
 
@@ -1126,7 +1134,7 @@ float lum_0(float3 c_1)
 }
 
 
-#line 427
+#line 429
 struct SlotAccum_0
 {
     float3 u_2;
@@ -1140,71 +1148,71 @@ struct SlotAccum_0
 void accumSlot_0(array<SlotAccum_0, int(4)> thread* slots_0, uint slot_0, float3 u_3, float3 s_6, float3 wi_0, float lit_0, float r_6)
 {
 
-#line 437
+#line 439
     bool _S97;
 
     if(any(isnan(u_3)))
     {
 
-#line 439
+#line 441
         _S97 = true;
 
-#line 439
+#line 441
     }
     else
     {
 
-#line 439
+#line 441
         _S97 = any(isinf(u_3));
 
-#line 439
-    }
-
-#line 439
-    if(_S97)
-    {
-
-#line 439
-        _S97 = true;
-
-#line 439
-    }
-    else
-    {
-
-#line 439
-        _S97 = any(isnan(s_6));
-
-#line 439
-    }
-
-#line 439
-    if(_S97)
-    {
-
-#line 439
-        _S97 = true;
-
-#line 439
-    }
-    else
-    {
-
-#line 439
-        _S97 = any(isinf(s_6));
-
-#line 439
-    }
-
-#line 439
-    if(_S97)
-    {
-
-#line 440
-        return;
+#line 441
     }
 
 #line 441
+    if(_S97)
+    {
+
+#line 441
+        _S97 = true;
+
+#line 441
+    }
+    else
+    {
+
+#line 441
+        _S97 = any(isnan(s_6));
+
+#line 441
+    }
+
+#line 441
+    if(_S97)
+    {
+
+#line 441
+        _S97 = true;
+
+#line 441
+    }
+    else
+    {
+
+#line 441
+        _S97 = any(isinf(s_6));
+
+#line 441
+    }
+
+#line 441
+    if(_S97)
+    {
+
+#line 442
+        return;
+    }
+
+#line 443
     uint _S98 = min(slot_0, 3U);
     float w_5 = lum_0(u_3);
     float wd_0 = w_5 + lum_0(s_6);
@@ -1266,11 +1274,11 @@ uint sampleAlias_0(float device* table_0, uint base_2, uint n_3, float u_4)
 }
 
 
-#line 464
+#line 466
 void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDiffuse_0, float3 specular_1, float3 emission_1, float visLit_0, float visTotal_0, const array<SlotAccum_0, int(4)> thread* slots_1, KernelContext_0 thread* kernelContext_22)
 {
 
-#line 474
+#line 476
     uint lo_1 = 65U * pixel_1;
     *(kernelContext_22->lightingOut_0+lo_1) = directDiffuse_0.x;
     *(kernelContext_22->lightingOut_0+(lo_1 + 1U)) = directDiffuse_0.y;
@@ -1290,27 +1298,27 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
     *(kernelContext_22->lightingOut_0+(lo_1 + 15U)) = visLit_0;
     *(kernelContext_22->lightingOut_0+(lo_1 + 16U)) = visTotal_0;
 
-#line 491
+#line 493
     uint slot_1 = 0U;
     for(;;)
     {
 
-#line 492
+#line 494
         if(slot_1 < 4U)
         {
         }
         else
         {
 
-#line 492
+#line 494
             break;
         }
         uint o_9 = lo_1 + 17U + 12U * slot_1;
 
-#line 494
+#line 496
         uint _S102 = slot_1;
 
-#line 494
+#line 496
         float3 _S103 = (&(*slots_1)[_S102])->u_2;
         *(kernelContext_22->lightingOut_0+o_9) = (&(*slots_1)[_S102])->u_2.x;
         *(kernelContext_22->lightingOut_0+(o_9 + 1U)) = _S103.y;
@@ -1318,26 +1326,26 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
         *(kernelContext_22->lightingOut_0+(o_9 + 3U)) = (&(*slots_1)[_S102])->w_4;
         *(kernelContext_22->lightingOut_0+(o_9 + 4U)) = (&(*slots_1)[_S102])->wr_0;
 
-#line 499
+#line 501
         float3 _S104 = (&(*slots_1)[_S102])->s_5;
         *(kernelContext_22->lightingOut_0+(o_9 + 5U)) = (&(*slots_1)[_S102])->s_5.x;
         *(kernelContext_22->lightingOut_0+(o_9 + 6U)) = _S104.y;
         *(kernelContext_22->lightingOut_0+(o_9 + 7U)) = _S104.z;
 
-#line 502
+#line 504
         float3 _S105 = (&(*slots_1)[_S102])->wdWi_0;
         *(kernelContext_22->lightingOut_0+(o_9 + 8U)) = (&(*slots_1)[_S102])->wdWi_0.x;
         *(kernelContext_22->lightingOut_0+(o_9 + 9U)) = _S105.y;
         *(kernelContext_22->lightingOut_0+(o_9 + 10U)) = _S105.z;
         *(kernelContext_22->lightingOut_0+(o_9 + 11U)) = (&(*slots_1)[_S102])->wdLit_0;
 
-#line 492
+#line 494
         slot_1 = slot_1 + 1U;
 
-#line 492
+#line 494
     }
 
-#line 508
+#line 510
     return;
 }
 
@@ -1345,442 +1353,451 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
 [[kernel]] void resolve_direct(uint3 tid_0 [[thread_position_in_grid]], uint device* params_1 [[buffer(15)]], texture2d<uint, access::sample> vbuffer_1 [[texture(0)]], float device* envPixels_1 [[buffer(11)]], float device* beautyOut_1 [[buffer(16)]], texture2d<float, access::read_write> texDirectOut_1 [[texture(1)]], texture2d<float, access::read_write> texIndirectOut_1 [[texture(2)]], texture2d<float, access::read_write> texSpecOut_1 [[texture(3)]], texture2d<float, access::read_write> texEmissiveOut_1 [[texture(4)]], float device* lightingOut_1 [[buffer(17)]], texture2d<float, access::read_write> texGuideOut_1 [[texture(5)]], texture2d<uint, access::read_write> texIdsOut_1 [[texture(6)]], float device* normalsOut_1 [[buffer(18)]], float device* albedoDepth_1 [[buffer(19)]], uint device* objectIds_1 [[buffer(20)]], uint device* materialIds_1 [[buffer(21)]], float device* coverage_1 [[buffer(22)]], float device* motionOut_1 [[buffer(23)]], float device* uvSdfOut_1 [[buffer(24)]], float device* tangentOut_1 [[buffer(25)]], uint device* instances_1 [[buffer(5)]], uint device* indices_1 [[buffer(4)]], float device* positions_1 [[buffer(2)]], float device* uvs_1 [[buffer(12)]], float device* vnormals_1 [[buffer(13)]], float device* materials_1 [[buffer(7)]], TexHeap_default_0 constant* texHeap_1 [[buffer(0)]], float device* prevPositions_1 [[buffer(3)]], float device* prevInstances_1 [[buffer(6)]], float device* vfaceSdf_1 [[buffer(14)]], uint device* lights_1 [[buffer(8)]], metal::raytracing::acceleration_structure<metal::raytracing::instancing> scene_1 [[buffer(1)]], float device* emitters_1 [[buffer(9)]], float device* emitCdf_1 [[buffer(10)]])
 {
 
-#line 512
-    float3 wi_1;
+#line 514
+    bool promotedGuide_0;
 
-#line 512
-    float3 liRad_0;
+#line 514
+    bool _S106;
 
-#line 512
+#line 514
+    bool _S107;
+
+#line 514
     float3 directDiffuse_1;
 
-#line 512
+#line 514
     float3 specular_2;
 
-#line 512
-    float dist_0;
+#line 514
+    float3 wi_1;
 
-#line 512
-    float visLit_1;
+#line 514
+    float3 liRad_0;
 
-#line 512
+#line 514
     float visTotal_1;
 
-#line 512
+#line 514
+    float visLit_1;
+
+#line 514
+    float dist_0;
+
+#line 514
     thread KernelContext_0 kernelContext_23;
 
-#line 512
+#line 514
     (&kernelContext_23)->params_0 = params_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->vbuffer_0 = vbuffer_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->envPixels_0 = envPixels_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->beautyOut_0 = beautyOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->texDirectOut_0 = texDirectOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->texIndirectOut_0 = texIndirectOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->texSpecOut_0 = texSpecOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->texEmissiveOut_0 = texEmissiveOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->lightingOut_0 = lightingOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->texGuideOut_0 = texGuideOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->texIdsOut_0 = texIdsOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->normalsOut_0 = normalsOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->albedoDepth_0 = albedoDepth_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->objectIds_0 = objectIds_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->materialIds_0 = materialIds_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->coverage_0 = coverage_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->motionOut_0 = motionOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->uvSdfOut_0 = uvSdfOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->tangentOut_0 = tangentOut_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->instances_0 = instances_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->indices_0 = indices_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->positions_0 = positions_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->uvs_0 = uvs_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->vnormals_0 = vnormals_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->materials_0 = materials_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->texHeap_0 = texHeap_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->prevPositions_0 = prevPositions_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->prevInstances_0 = prevInstances_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->vfaceSdf_0 = vfaceSdf_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->lights_0 = lights_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->scene_0 = scene_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->emitters_0 = emitters_1;
 
-#line 512
+#line 514
     (&kernelContext_23)->emitCdf_0 = emitCdf_1;
 
     uint w_6 = params_1[0U];
     uint h_5 = params_1[1U];
-    uint _S106 = tid_0.x;
+    uint _S108 = tid_0.x;
 
-#line 516
+#line 518
     bool writeLighting_0;
 
-#line 516
-    if(_S106 >= w_6)
+#line 518
+    if(_S108 >= w_6)
     {
 
-#line 516
+#line 518
         writeLighting_0 = true;
 
-#line 516
+#line 518
     }
     else
     {
 
-#line 516
+#line 518
         writeLighting_0 = (tid_0.y) >= h_5;
 
-#line 516
+#line 518
     }
 
-#line 516
+#line 518
     if(writeLighting_0)
     {
 
-#line 517
+#line 519
         return;
     }
-    uint _S107 = tid_0.y;
-
-#line 519
-    uint pixel_2 = _S107 * w_6 + _S106;
-    bool skipLighting_0 = (&kernelContext_23)->params_0[47U] != 0U;
-    bool _S108 = !skipLighting_0;
+    uint _S109 = tid_0.y;
 
 #line 521
-    if(_S108)
+    uint pixel_2 = _S109 * w_6 + _S108;
+    bool skipLighting_0 = (&kernelContext_23)->params_0[47U] != 0U;
+    bool _S110 = !skipLighting_0;
+
+#line 523
+    if(_S110)
     {
 
-#line 521
+#line 523
         writeLighting_0 = (&kernelContext_23)->params_0[12U] != 0U;
 
-#line 521
+#line 523
     }
     else
     {
 
-#line 521
+#line 523
         writeLighting_0 = false;
 
-#line 521
+#line 523
     }
-    uint _S109 = max((&kernelContext_23)->params_0[48U], 1U);
-    uint _S110 = max((&kernelContext_23)->params_0[49U], 1U);
+    uint _S111 = max((&kernelContext_23)->params_0[48U], 1U);
+    uint _S112 = max((&kernelContext_23)->params_0[49U], 1U);
 
-#line 523
-    float _S111 = pf_0(50U, &kernelContext_23);
+#line 525
+    float _S113 = pf_0(50U, &kernelContext_23);
 
-#line 523
-    float _S112 = pf_0(51U, &kernelContext_23);
+#line 525
+    float _S114 = pf_0(51U, &kernelContext_23);
 
-#line 523
-    float _S113 = pf_0(2U, &kernelContext_23);
+#line 525
+    float _S115 = pf_0(2U, &kernelContext_23);
 
 
 
-    float aspect_3 = float(_S109) / float(_S110);
-    bool _S114 = _S109 == w_6;
+    float aspect_3 = float(_S111) / float(_S112);
+    bool _S116 = _S111 == w_6;
 
-#line 528
+#line 530
     bool hasEnv_0;
 
-#line 528
-    if(_S114)
+#line 530
+    if(_S116)
     {
 
-#line 528
-        hasEnv_0 = _S110 == h_5;
+#line 530
+        hasEnv_0 = _S112 == h_5;
 
-#line 528
+#line 530
     }
     else
     {
 
-#line 528
+#line 530
         hasEnv_0 = false;
 
-#line 528
+#line 530
     }
 
-#line 528
+#line 530
     uint2 vbufCoord_0;
     if(hasEnv_0)
     {
 
-#line 529
+#line 531
         vbufCoord_0 = tid_0.xy;
 
-#line 529
+#line 531
     }
     else
     {
 
-#line 531
-        uint _S115 = (_S106 * 2U + 1U) * _S109 / (2U * w_6);
+#line 533
+        uint _S117 = (_S108 * 2U + 1U) * _S111 / (2U * w_6);
+
+#line 533
+        uint _S118 = min(_S117, _S111 - 1U);
+        uint _S119 = (_S109 * 2U + 1U) * _S112 / (2U * h_5);
+
+#line 534
+        vbufCoord_0 = uint2(_S118, min(_S119, _S112 - 1U));
 
 #line 531
-        uint _S116 = min(_S115, _S109 - 1U);
-        uint _S117 = (_S107 * 2U + 1U) * _S110 / (2U * h_5);
-
-#line 532
-        vbufCoord_0 = uint2(_S116, min(_S117, _S110 - 1U));
-
-#line 529
     }
 
 
 
-    float2 pxNativeRay_0 = float2(float(vbufCoord_0.x) + 0.5f - _S111, float(vbufCoord_0.y) + 0.5f - _S112);
-    float2 pxUnjittered_0 = float2(float(_S106) + 0.5f, float(_S107) + 0.5f);
-
-#line 534
-    float _S118 = pf_0(24U, &kernelContext_23);
-
-#line 534
-    float _S119 = pf_0(28U, &kernelContext_23);
-
-#line 534
-    float _S120 = pf_0(32U, &kernelContext_23);
-    float3 org_1 = float3(_S118, _S119, _S120);
-    thread float3 camDir_1;
+    float2 pxNativeRay_0 = float2(float(vbufCoord_0.x) + 0.5f - _S113, float(vbufCoord_0.y) + 0.5f - _S114);
+    float2 pxUnjittered_0 = float2(float(_S108) + 0.5f, float(_S109) + 0.5f);
 
 #line 536
-    float3 _S121 = pixelRayDir_0(pxNativeRay_0, _S109, _S110, _S113, aspect_3, &camDir_1, &kernelContext_23);
+    float _S120 = pf_0(24U, &kernelContext_23);
+
+#line 536
+    float _S121 = pf_0(28U, &kernelContext_23);
+
+#line 536
+    float _S122 = pf_0(32U, &kernelContext_23);
+    float3 org_1 = float3(_S120, _S121, _S122);
+    thread float3 camDir_1;
+
+#line 538
+    float3 _S123 = pixelRayDir_0(pxNativeRay_0, _S111, _S112, _S115, aspect_3, &camDir_1, &kernelContext_23);
 
     bool hasPrev_0 = (&kernelContext_23)->params_0[3U] != 0U;
     if((&kernelContext_23)->params_0[7U] > 0U)
     {
 
-#line 539
+#line 541
         hasEnv_0 = (&kernelContext_23)->params_0[8U] > 0U;
 
-#line 539
+#line 541
     }
     else
     {
 
-#line 539
+#line 541
         hasEnv_0 = false;
 
-#line 539
+#line 541
     }
 
-#line 539
-    float _S122 = pf_0(14U, &kernelContext_23);
+#line 541
+    float _S124 = pf_0(14U, &kernelContext_23);
 
-#line 539
-    float _S123 = pf_0(15U, &kernelContext_23);
+#line 541
+    float _S125 = pf_0(15U, &kernelContext_23);
 
-#line 539
-    float _S124 = pf_0(16U, &kernelContext_23);
-    float3 sky_0 = float3(_S122, _S123, _S124);
+#line 541
+    float _S126 = pf_0(16U, &kernelContext_23);
+    float3 sky_0 = float3(_S124, _S125, _S126);
 
-    int3 _S125 = int3(int2(vbufCoord_0), int(0));
+    int3 _S127 = int3(int2(vbufCoord_0), int(0));
 
-#line 542
-    uint2 vis_0 = (((&kernelContext_23)->vbuffer_0).read(vec<uint,2>(((_S125)).xy), uint(((_S125)).z)).xy);
+#line 544
+    uint2 vis_0 = (((&kernelContext_23)->vbuffer_0).read(vec<uint,2>(((_S127)).xy), uint(((_S127)).z)).xy);
 
 
-    uint _S126 = vis_0.x;
+    uint _S128 = vis_0.x;
 
-#line 545
+#line 547
     float2 motion_0;
 
-#line 545
+#line 547
     float3 bg_0;
 
-#line 545
-    if(_S126 == 4294967295U)
+#line 547
+    if(_S128 == 4294967295U)
     {
         if(hasPrev_0)
         {
 
-#line 547
-            float2 _S127 = projectPrevDir_0(_S121, float(w_6), float(h_5), aspect_3, pxUnjittered_0, &kernelContext_23);
+#line 549
+            float2 _S129 = projectPrevDir_0(_S123, float(w_6), float(h_5), aspect_3, pxUnjittered_0, &kernelContext_23);
 
-#line 547
-            motion_0 = _S127;
+#line 549
+            motion_0 = _S129;
 
-#line 547
+#line 549
         }
         else
         {
 
-#line 547
+#line 549
             motion_0 = float2(0.0f) ;
 
-#line 547
+#line 549
         }
-        if(_S108)
+        if(_S110)
         {
-            float3 _S128 = float3(0.0f) ;
+            float3 _S130 = float3(0.0f) ;
             if((&kernelContext_23)->params_0[11U] == 0U)
             {
 
-#line 552
+#line 554
                 if(hasEnv_0)
                 {
 
-#line 552
-                    float3 _S129 = envRadiance_0(_S121, &kernelContext_23);
+#line 554
+                    float3 _S131 = envRadiance_0(_S123, &kernelContext_23);
 
-#line 552
-                    bg_0 = _S129;
+#line 554
+                    bg_0 = _S131;
 
-#line 552
+#line 554
                 }
                 else
                 {
 
-#line 552
+#line 554
                     bg_0 = sky_0;
 
-#line 552
+#line 554
                 }
 
-#line 551
+#line 553
             }
             else
             {
 
-#line 551
-                bg_0 = _S128;
-
-#line 551
-            }
-
-            uint _S130 = 3U * pixel_2;
+#line 553
+                bg_0 = _S130;
 
 #line 553
-            *((&kernelContext_23)->beautyOut_0+_S130) = bg_0.x;
-            *((&kernelContext_23)->beautyOut_0+(_S130 + 1U)) = bg_0.y;
-            *((&kernelContext_23)->beautyOut_0+(_S130 + 2U)) = bg_0.z;
-            uint2 _S131 = tid_0.xy;
+            }
 
-#line 556
-            (&kernelContext_23)->texDirectOut_0.write(float4(0.0f, 0.0f, 0.0f, 1.0f),_S131);
-            float4 _S132 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            uint _S132 = 3U * pixel_2;
 
-#line 557
-            (&kernelContext_23)->texIndirectOut_0.write(_S132,_S131);
-            (&kernelContext_23)->texSpecOut_0.write(_S132,_S131);
-            (&kernelContext_23)->texEmissiveOut_0.write(float4(bg_0, 0.0f),_S131);
+#line 555
+            *((&kernelContext_23)->beautyOut_0+_S132) = bg_0.x;
+            *((&kernelContext_23)->beautyOut_0+(_S132 + 1U)) = bg_0.y;
+            *((&kernelContext_23)->beautyOut_0+(_S132 + 2U)) = bg_0.z;
+            uint2 _S133 = tid_0.xy;
+
+#line 558
+            (&kernelContext_23)->texDirectOut_0.write(float4(0.0f, 0.0f, 0.0f, 1.0f),_S133);
+            float4 _S134 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+#line 559
+            (&kernelContext_23)->texIndirectOut_0.write(_S134,_S133);
+            (&kernelContext_23)->texSpecOut_0.write(_S134,_S133);
+            (&kernelContext_23)->texEmissiveOut_0.write(float4(bg_0, 0.0f),_S133);
             if(writeLighting_0)
             {
 
-#line 560
+#line 562
                 writeLightingZero_0(pixel_2, bg_0, &kernelContext_23);
 
-#line 560
+#line 562
             }
 
-#line 548
+#line 550
         }
 
-#line 563
-        uint2 _S133 = tid_0.xy;
-
-#line 563
-        (&kernelContext_23)->texGuideOut_0.write(float4(0.0f, 0.0f, 0.0f, 0.0f),_S133);
-        (&kernelContext_23)->texIdsOut_0.write(uint4(0U, 0U, int(0), int(0)),_S133);
-        uint _S134 = 3U * pixel_2;
+#line 565
+        uint2 _S135 = tid_0.xy;
 
 #line 565
-        *((&kernelContext_23)->normalsOut_0+_S134) = 0.0f;
-        uint _S135 = _S134 + 1U;
-
-#line 566
-        *((&kernelContext_23)->normalsOut_0+_S135) = 0.0f;
-        uint _S136 = _S134 + 2U;
+        (&kernelContext_23)->texGuideOut_0.write(float4(0.0f, 0.0f, 0.0f, 0.0f),_S135);
+        (&kernelContext_23)->texIdsOut_0.write(uint4(0U, 0U, int(0), int(0)),_S135);
+        uint _S136 = 3U * pixel_2;
 
 #line 567
         *((&kernelContext_23)->normalsOut_0+_S136) = 0.0f;
-        uint _S137 = 4U * pixel_2;
+        uint _S137 = _S136 + 1U;
 
 #line 568
-        *((&kernelContext_23)->albedoDepth_0+_S137) = 0.0f;
-        *((&kernelContext_23)->albedoDepth_0+(_S137 + 1U)) = 0.0f;
-        *((&kernelContext_23)->albedoDepth_0+(_S137 + 2U)) = 0.0f;
-        *((&kernelContext_23)->albedoDepth_0+(_S137 + 3U)) = 0.0f;
+        *((&kernelContext_23)->normalsOut_0+_S137) = 0.0f;
+        uint _S138 = _S136 + 2U;
+
+#line 569
+        *((&kernelContext_23)->normalsOut_0+_S138) = 0.0f;
+        uint _S139 = 4U * pixel_2;
+
+#line 570
+        *((&kernelContext_23)->albedoDepth_0+_S139) = 0.0f;
+        *((&kernelContext_23)->albedoDepth_0+(_S139 + 1U)) = 0.0f;
+        *((&kernelContext_23)->albedoDepth_0+(_S139 + 2U)) = 0.0f;
+        *((&kernelContext_23)->albedoDepth_0+(_S139 + 3U)) = 0.0f;
         *((&kernelContext_23)->objectIds_0+pixel_2) = 0U;
         *((&kernelContext_23)->materialIds_0+pixel_2) = 0U;
         *((&kernelContext_23)->coverage_0+pixel_2) = 0.0f;
-        uint _S138 = 2U * pixel_2;
+        uint _S140 = 2U * pixel_2;
 
-#line 575
-        *((&kernelContext_23)->motionOut_0+_S138) = motion_0.x;
-        *((&kernelContext_23)->motionOut_0+(_S138 + 1U)) = motion_0.y;
-        *((&kernelContext_23)->uvSdfOut_0+_S134) = 0.0f;
-        *((&kernelContext_23)->uvSdfOut_0+_S135) = 0.0f;
-        *((&kernelContext_23)->uvSdfOut_0+_S136) = -1.0f;
-        *((&kernelContext_23)->tangentOut_0+_S134) = 0.0f;
-        *((&kernelContext_23)->tangentOut_0+_S135) = 0.0f;
+#line 577
+        *((&kernelContext_23)->motionOut_0+_S140) = motion_0.x;
+        *((&kernelContext_23)->motionOut_0+(_S140 + 1U)) = motion_0.y;
+        *((&kernelContext_23)->uvSdfOut_0+_S136) = 0.0f;
+        *((&kernelContext_23)->uvSdfOut_0+_S137) = 0.0f;
+        *((&kernelContext_23)->uvSdfOut_0+_S138) = -1.0f;
         *((&kernelContext_23)->tangentOut_0+_S136) = 0.0f;
+        *((&kernelContext_23)->tangentOut_0+_S137) = 0.0f;
+        *((&kernelContext_23)->tangentOut_0+_S138) = 0.0f;
         return;
     }
 
-#line 589
-    uint inst_1 = _S126 * 16U;
+#line 591
+    uint inst_1 = _S128 * 16U;
     uint vo_1 = (&kernelContext_23)->instances_0[inst_1];
     uint tri_1 = (&kernelContext_23)->instances_0[inst_1 + 1U] + 3U * vis_0.y;
     uint matIdx_0 = (&kernelContext_23)->instances_0[inst_1 + 2U];
@@ -1790,119 +1807,119 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
     uint i1_0 = (&kernelContext_23)->indices_0[tri_1 + 1U] + vo_1;
     uint i2_0 = (&kernelContext_23)->indices_0[tri_1 + 2U] + vo_1;
 
-    uint _S139 = inst_1 + 4U;
+    uint _S141 = inst_1 + 4U;
 
-#line 599
-    float3 _S140 = vertexPos_0(i0_0, &kernelContext_23);
+#line 601
+    float3 _S142 = vertexPos_0(i0_0, &kernelContext_23);
 
-#line 599
-    float3 _S141 = transformPoint_0(_S139, _S140, &kernelContext_23);
+#line 601
+    float3 _S143 = transformPoint_0(_S141, _S142, &kernelContext_23);
 
-#line 599
-    float3 _S142 = vertexPos_0(i1_0, &kernelContext_23);
+#line 601
+    float3 _S144 = vertexPos_0(i1_0, &kernelContext_23);
 
-#line 599
-    float3 _S143 = transformPoint_0(_S139, _S142, &kernelContext_23);
+#line 601
+    float3 _S145 = transformPoint_0(_S141, _S144, &kernelContext_23);
 
-#line 599
-    float3 _S144 = vertexPos_0(i2_0, &kernelContext_23);
+#line 601
+    float3 _S146 = vertexPos_0(i2_0, &kernelContext_23);
 
-#line 599
-    float3 _S145 = transformPoint_0(_S139, _S144, &kernelContext_23);
+#line 601
+    float3 _S147 = transformPoint_0(_S141, _S146, &kernelContext_23);
 
 
-    float3 e1_1 = _S143 - _S141;
-    float3 e2_1 = _S145 - _S141;
+    float3 e1_1 = _S145 - _S143;
+    float3 e2_1 = _S147 - _S143;
 
     thread float hitT_0;
     thread float2 rawBary_0;
-    bool _S146 = intersectTriPlane_0(org_1, _S121, _S141, e1_1, e2_1, &hitT_0, &rawBary_0);
+    bool _S148 = intersectTriPlane_0(org_1, _S123, _S143, e1_1, e2_1, &hitT_0, &rawBary_0);
     float2 bary_2 = clampBary_0(rawBary_0);
     float b1_1 = bary_2.x;
     float b2_2 = bary_2.y;
     float b0_0 = 1.0f - b1_1 - b2_2;
 
-#line 611
-    float3 _S147 = float3(b0_0) ;
+#line 613
+    float3 _S149 = float3(b0_0) ;
 
-#line 611
-    float3 _S148 = float3(b1_1) ;
+#line 613
+    float3 _S150 = float3(b1_1) ;
 
-#line 611
-    float3 _S149 = float3(b2_2) ;
+#line 613
+    float3 _S151 = float3(b2_2) ;
 
-    float3 p_2 = _S147 * _S141 + _S148 * _S143 + _S149 * _S145;
+    float3 p_2 = _S149 * _S143 + _S150 * _S145 + _S151 * _S147;
     float depth_0 = max(hitT_0, 0.0f) * - camDir_1.z;
 
 
     thread float3 camDirX_0;
 
-#line 617
-    float3 _S150 = pixelRayDir_0(pxNativeRay_0 + float2(1.0f, 0.0f), _S109, _S110, _S113, aspect_3, &camDirX_0, &kernelContext_23);
+#line 619
+    float3 _S152 = pixelRayDir_0(pxNativeRay_0 + float2(1.0f, 0.0f), _S111, _S112, _S115, aspect_3, &camDirX_0, &kernelContext_23);
 
-#line 617
+#line 619
     thread float3 camDirY_0;
 
-#line 617
-    float3 _S151 = pixelRayDir_0(pxNativeRay_0 + float2(0.0f, 1.0f), _S109, _S110, _S113, aspect_3, &camDirY_0, &kernelContext_23);
+#line 619
+    float3 _S153 = pixelRayDir_0(pxNativeRay_0 + float2(0.0f, 1.0f), _S111, _S112, _S115, aspect_3, &camDirY_0, &kernelContext_23);
 
 
     thread float tX_0;
     thread float2 baryX_0;
-    bool okX_0 = intersectTriPlane_0(org_1, _S150, _S141, e1_1, e2_1, &tX_0, &baryX_0);
+    bool okX_0 = intersectTriPlane_0(org_1, _S152, _S143, e1_1, e2_1, &tX_0, &baryX_0);
 
-#line 620
+#line 622
     thread float tY_0;
     thread float2 baryY_0;
 
-    bool okY_0 = intersectTriPlane_0(org_1, _S151, _S141, e1_1, e2_1, &tY_0, &baryY_0);
+    bool okY_0 = intersectTriPlane_0(org_1, _S153, _S143, e1_1, e2_1, &tY_0, &baryY_0);
 
-    uint _S152 = 2U * i0_0;
+    uint _S154 = 2U * i0_0;
 
-#line 625
-    float2 uv0_1 = float2((&kernelContext_23)->uvs_0[_S152], (&kernelContext_23)->uvs_0[_S152 + 1U]);
-    uint _S153 = 2U * i1_0;
-    uint _S154 = 2U * i2_0;
-    float2 d1_0 = float2((&kernelContext_23)->uvs_0[_S153], (&kernelContext_23)->uvs_0[_S153 + 1U]) - uv0_1;
-    float2 d2_0 = float2((&kernelContext_23)->uvs_0[_S154], (&kernelContext_23)->uvs_0[_S154 + 1U]) - uv0_1;
+#line 627
+    float2 uv0_1 = float2((&kernelContext_23)->uvs_0[_S154], (&kernelContext_23)->uvs_0[_S154 + 1U]);
+    uint _S155 = 2U * i1_0;
+    uint _S156 = 2U * i2_0;
+    float2 d1_0 = float2((&kernelContext_23)->uvs_0[_S155], (&kernelContext_23)->uvs_0[_S155 + 1U]) - uv0_1;
+    float2 d2_0 = float2((&kernelContext_23)->uvs_0[_S156], (&kernelContext_23)->uvs_0[_S156 + 1U]) - uv0_1;
     float2 uv_1 = uv0_1 + float2(b1_1)  * d1_0 + float2(b2_2)  * d2_0;
 
-#line 630
+#line 632
     float2 dUVdx_0;
     if(okX_0)
     {
 
-#line 631
+#line 633
         dUVdx_0 = uv0_1 + float2(baryX_0.x)  * d1_0 + float2(baryX_0.y)  * d2_0 - uv_1;
 
-#line 631
+#line 633
     }
     else
     {
 
-#line 631
+#line 633
         dUVdx_0 = float2(0.0f) ;
 
-#line 631
+#line 633
     }
 
-#line 631
+#line 633
     float2 dUVdy_0;
     if(okY_0)
     {
 
-#line 632
+#line 634
         dUVdy_0 = uv0_1 + float2(baryY_0.x)  * d1_0 + float2(baryY_0.y)  * d2_0 - uv_1;
 
-#line 632
+#line 634
     }
     else
     {
 
-#line 632
+#line 634
         dUVdy_0 = float2(0.0f) ;
 
-#line 632
+#line 634
     }
 
 
@@ -1910,114 +1927,114 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
     if(lx_0 > 0.5f)
     {
 
-#line 636
+#line 638
         dUVdx_0 = dUVdx_0 * float2((0.5f / lx_0)) ;
 
-#line 636
+#line 638
     }
     float ly_0 = length(dUVdy_0);
     if(ly_0 > 0.5f)
     {
 
-#line 638
+#line 640
         dUVdy_0 = dUVdy_0 * float2((0.5f / ly_0)) ;
 
-#line 638
+#line 640
     }
 
 
     float3 ng_0 = normalize(cross(e1_1, e2_1));
-    bool outside_0 = (dot(ng_0, _S121)) <= 0.0f;
+    bool outside_0 = (dot(ng_0, _S123)) <= 0.0f;
     if(outside_0)
     {
 
-#line 643
+#line 645
         bg_0 = ng_0;
 
-#line 643
+#line 645
     }
     else
     {
 
-#line 643
+#line 645
         bg_0 = - ng_0;
 
-#line 643
+#line 645
     }
 
-#line 643
-    float3 _S155 = vertexNormal_0(i0_0, &kernelContext_23);
-
-    float3 _S156 = _S147 * _S155;
-
 #line 645
-    float3 _S157 = vertexNormal_0(i1_0, &kernelContext_23);
+    float3 _S157 = vertexNormal_0(i0_0, &kernelContext_23);
 
-#line 645
-    float3 _S158 = _S156 + _S148 * _S157;
+    float3 _S158 = _S149 * _S157;
 
-#line 645
-    float3 _S159 = vertexNormal_0(i2_0, &kernelContext_23);
+#line 647
+    float3 _S159 = vertexNormal_0(i1_0, &kernelContext_23);
 
-#line 645
-    float3 nsObj_0 = _S158 + _S149 * _S159;
+#line 647
+    float3 _S160 = _S158 + _S150 * _S159;
 
-#line 645
+#line 647
+    float3 _S161 = vertexNormal_0(i2_0, &kernelContext_23);
+
+#line 647
+    float3 nsObj_0 = _S160 + _S151 * _S161;
+
+#line 647
     float3 ns_0;
     if((dot(nsObj_0, nsObj_0)) > 9.999999960041972e-13f)
     {
 
-#line 646
-        float3 _S160 = transformNormal_0(_S139, nsObj_0, &kernelContext_23);
+#line 648
+        float3 _S162 = transformNormal_0(_S141, nsObj_0, &kernelContext_23);
 
-        float3 ns_1 = normalize(_S160);
+        float3 ns_1 = normalize(_S162);
         if((dot(ns_1, ng_0)) < 0.0f)
         {
 
-#line 649
+#line 651
             ns_0 = - ns_1;
 
-#line 649
+#line 651
         }
         else
         {
 
-#line 649
+#line 651
             ns_0 = ns_1;
 
-#line 649
+#line 651
         }
 
-#line 646
+#line 648
     }
     else
     {
 
-#line 646
+#line 648
         ns_0 = ng_0;
 
-#line 646
+#line 648
     }
 
-#line 646
+#line 648
     float3 n_4;
 
-#line 652
+#line 654
     if(outside_0)
     {
 
-#line 652
+#line 654
         n_4 = ns_0;
 
-#line 652
+#line 654
     }
     else
     {
 
-#line 652
+#line 654
         n_4 = - ns_0;
 
-#line 652
+#line 654
     }
 
 
@@ -2027,116 +2044,116 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
     uint texMR_0 = uint((&kernelContext_23)->materials_0[mi_1 + 11U]);
     uint texEm_0 = uint((&kernelContext_23)->materials_0[mi_1 + 12U]);
     uint texNm_0 = uint((&kernelContext_23)->materials_0[mi_1 + 13U]);
-    float2 _S161 = float2(1.0f) ;
-    float3 _S162 = float3(1.0f) ;
+    float2 _S163 = float2(1.0f) ;
+    float3 _S164 = float3(1.0f) ;
 
-#line 662
+#line 664
     float3 albedo_2;
     if(texBase_0 > 0U)
     {
 
-#line 663
+#line 665
         albedo_2 = albedo_1 * (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[texBase_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (uv_1), gradient2d((dUVdx_0), (dUVdy_0)))).xyz;
 
-#line 663
+#line 665
     }
     else
     {
 
-#line 663
+#line 665
         albedo_2 = albedo_1;
 
-#line 663
+#line 665
     }
 
-#line 663
+#line 665
     float2 texRM_0;
 
-#line 669
+#line 671
     if(texMR_0 > 0U)
     {
 
-#line 669
+#line 671
         texRM_0 = (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[texMR_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (uv_1), gradient2d((dUVdx_0), (dUVdy_0)))).yz;
 
-#line 669
+#line 671
     }
     else
     {
 
-#line 669
-        texRM_0 = _S161;
+#line 671
+        texRM_0 = _S163;
 
-#line 669
+#line 671
     }
 
-#line 669
+#line 671
     float3 texEmission_0;
 
-#line 675
+#line 677
     if(texEm_0 > 0U)
     {
 
-#line 675
+#line 677
         texEmission_0 = (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[texEm_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (uv_1), gradient2d((dUVdx_0), (dUVdy_0)))).xyz;
 
-#line 675
+#line 677
     }
     else
     {
 
-#line 675
-        texEmission_0 = _S162;
+#line 677
+        texEmission_0 = _S164;
 
-#line 675
+#line 677
     }
 
-#line 675
+#line 677
     bool fullGbuf_0;
 
-#line 675
+#line 677
     float3 n_5;
 
-#line 681
+#line 683
     if(texNm_0 > 0U)
     {
-        float _S163 = d1_0.x;
+        float _S165 = d1_0.x;
 
-#line 683
-        float _S164 = d2_0.y;
+#line 685
+        float _S166 = d2_0.y;
 
-#line 683
-        float _S165 = d2_0.x;
+#line 685
+        float _S167 = d2_0.x;
 
-#line 683
-        float _S166 = d1_0.y;
+#line 685
+        float _S168 = d1_0.y;
 
-#line 683
-        float det_0 = _S163 * _S164 - _S165 * _S166;
+#line 685
+        float det_0 = _S165 * _S166 - _S167 * _S168;
 
-#line 683
-        float3 _S167 = float3(det_0) ;
-        float3 dPdu_0 = (e1_1 * float3(_S164)  - e2_1 * float3(_S166) ) / _S167;
-        float3 dPdv_0 = (e2_1 * float3(_S163)  - e1_1 * float3(_S165) ) / _S167;
+#line 685
+        float3 _S169 = float3(det_0) ;
+        float3 dPdu_0 = (e1_1 * float3(_S166)  - e2_1 * float3(_S168) ) / _S169;
+        float3 dPdv_0 = (e2_1 * float3(_S165)  - e1_1 * float3(_S167) ) / _S169;
         float3 tg_0 = dPdu_0 - ns_0 * float3(dot(ns_0, dPdu_0)) ;
         if((abs(det_0)) > 9.99999968265522539e-21f)
         {
 
-#line 687
+#line 689
             fullGbuf_0 = (dot(tg_0, tg_0)) > 9.99999968265522539e-21f;
 
-#line 687
+#line 689
         }
         else
         {
 
-#line 687
+#line 689
             fullGbuf_0 = false;
 
-#line 687
+#line 689
         }
 
-#line 687
+#line 689
         if(fullGbuf_0)
         {
             float3 tg_1 = normalize(tg_0);
@@ -2144,322 +2161,363 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
             if((dot(bt_0, dPdv_0)) > 0.0f)
             {
 
-#line 691
+#line 693
                 n_5 = - bt_0;
 
-#line 691
+#line 693
             }
             else
             {
 
-#line 691
+#line 693
                 n_5 = bt_0;
 
-#line 691
+#line 693
             }
 
 
 
             float3 nt_0 = (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[texNm_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (uv_1), gradient2d((dUVdx_0), (dUVdy_0)))).xyz * float3(2.0f)  - float3(1.0f) ;
-            uint _S168 = mi_1 + 14U;
+            uint _S170 = mi_1 + 14U;
 
-#line 696
-            float3 ns_2 = normalize(float3((nt_0.x * (&kernelContext_23)->materials_0[_S168]))  * tg_1 + float3((nt_0.y * (&kernelContext_23)->materials_0[_S168]))  * n_5 + float3(nt_0.z)  * ns_0);
+#line 698
+            float3 ns_2 = normalize(float3((nt_0.x * (&kernelContext_23)->materials_0[_S170]))  * tg_1 + float3((nt_0.y * (&kernelContext_23)->materials_0[_S170]))  * n_5 + float3(nt_0.z)  * ns_0);
             if(outside_0)
             {
 
-#line 697
-                ns_0 = ns_2;
+#line 699
+                n_4 = ns_2;
 
-#line 697
+#line 699
             }
             else
             {
 
-#line 697
-                ns_0 = - ns_2;
+#line 699
+                n_4 = - ns_2;
 
-#line 697
+#line 699
             }
 
-#line 697
-            n_5 = ns_0;
-
-#line 687
-        }
-        else
-        {
-
-#line 687
-            n_5 = n_4;
-
-#line 687
+#line 689
         }
 
-#line 681
+#line 683
+    }
+
+#line 704
+    float primOp_0 = (&kernelContext_23)->materials_0[mi_1 + 22U];
+    uint texOp_0 = uint((&kernelContext_23)->materials_0[mi_1 + 23U]);
+    if(texOp_0 > 0U)
+    {
+
+#line 706
+        fullGbuf_0 = primOp_0 > 0.0f;
+
+#line 706
     }
     else
     {
 
-#line 681
-        n_5 = n_4;
+#line 706
+        fullGbuf_0 = false;
 
-#line 681
+#line 706
     }
 
-#line 701
-    float3 wo_0 = - _S121;
-    float woN_0 = dot(n_5, wo_0);
+#line 706
+    float primOp_1;
+
+#line 706
+    if(fullGbuf_0)
+    {
+
+#line 706
+        primOp_1 = primOp_0 * (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[texOp_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (uv_1), gradient2d((dUVdx_0), (dUVdy_0)))).x;
+
+#line 706
+    }
+    else
+    {
+
+#line 706
+        primOp_1 = primOp_0;
+
+#line 706
+    }
+
+#line 712
+    float primOp_2 = clamp(primOp_1, 0.0f, 1.0f);
+
+    float3 wo_0 = - _S123;
+    float woN_0 = dot(n_4, wo_0);
     if(woN_0 < 0.05000000074505806f)
     {
 
-#line 703
-        n_5 = normalize(n_5 + wo_0 * float3((0.05000000074505806f - woN_0)) );
+#line 716
+        n_5 = normalize(n_4 + wo_0 * float3((0.05000000074505806f - woN_0)) );
 
-#line 703
-    }
-
-
-
-    float2 _S169 = float2(0.0f) ;
-    if(hasPrev_0)
-    {
-
-#line 708
-        float3 _S170 = prevVertexPos_0(i0_0, &kernelContext_23);
-
-        float3 _S171 = _S147 * _S170;
-
-#line 710
-        float3 _S172 = prevVertexPos_0(i1_0, &kernelContext_23);
-
-#line 710
-        float3 _S173 = _S171 + _S148 * _S172;
-
-#line 710
-        float3 _S174 = prevVertexPos_0(i2_0, &kernelContext_23);
-
-#line 710
-        float3 _S175 = prevTransformPoint_0(_S126, _S173 + _S149 * _S174, &kernelContext_23);
-
-#line 710
-        float2 _S176 = projectPrevPoint_0(_S175, float(w_6), float(h_5), aspect_3, pxUnjittered_0, &kernelContext_23);
-
-#line 710
-        motion_0 = _S176;
-
-#line 708
+#line 716
     }
     else
     {
 
-#line 708
-        motion_0 = _S169;
+#line 716
+        n_5 = n_4;
 
-#line 708
+#line 716
     }
 
-#line 717
+
+
+    float2 _S171 = float2(0.0f) ;
+    if(hasPrev_0)
+    {
+
+#line 721
+        float3 _S172 = prevVertexPos_0(i0_0, &kernelContext_23);
+
+        float3 _S173 = _S149 * _S172;
+
+#line 723
+        float3 _S174 = prevVertexPos_0(i1_0, &kernelContext_23);
+
+#line 723
+        float3 _S175 = _S173 + _S150 * _S174;
+
+#line 723
+        float3 _S176 = prevVertexPos_0(i2_0, &kernelContext_23);
+
+#line 723
+        float3 _S177 = prevTransformPoint_0(_S128, _S175 + _S151 * _S176, &kernelContext_23);
+
+#line 723
+        float2 _S178 = projectPrevPoint_0(_S177, float(w_6), float(h_5), aspect_3, pxUnjittered_0, &kernelContext_23);
+
+#line 723
+        motion_0 = _S178;
+
+#line 721
+    }
+    else
+    {
+
+#line 721
+        motion_0 = _S171;
+
+#line 721
+    }
+
+#line 730
     float s0_0 = (&kernelContext_23)->vfaceSdf_0[i0_0];
     float s1_0 = (&kernelContext_23)->vfaceSdf_0[i1_0];
     float s2_1 = (&kernelContext_23)->vfaceSdf_0[i2_0];
     if(s0_0 >= 0.0f)
     {
 
-#line 720
+#line 733
         fullGbuf_0 = s1_0 >= 0.0f;
 
-#line 720
+#line 733
     }
     else
     {
 
-#line 720
+#line 733
         fullGbuf_0 = false;
 
-#line 720
+#line 733
     }
 
-#line 720
+#line 733
     if(fullGbuf_0)
     {
 
-#line 720
+#line 733
         fullGbuf_0 = s2_1 >= 0.0f;
 
-#line 720
+#line 733
     }
     else
     {
 
-#line 720
+#line 733
         fullGbuf_0 = false;
 
-#line 720
+#line 733
     }
 
-#line 720
+#line 733
     float faceSdf_0;
 
-#line 720
+#line 733
     if(fullGbuf_0)
     {
 
-#line 720
+#line 733
         faceSdf_0 = b0_0 * s0_0 + b1_1 * s1_0 + b2_2 * s2_1;
 
-#line 720
+#line 733
     }
     else
     {
 
-#line 720
+#line 733
         faceSdf_0 = -1.0f;
 
-#line 720
+#line 733
     }
 
 
-    float _S177 = d1_0.x;
+    float _S179 = d1_0.x;
 
-#line 723
-    float _S178 = d2_0.x;
+#line 736
+    float _S180 = d2_0.x;
 
-#line 723
-    float detT_0 = _S177 * d2_0.y - d1_0.y * _S178;
-    float3 _S179 = float3(0.0f) ;
+#line 736
+    float detT_0 = _S179 * d2_0.y - d1_0.y * _S180;
+    float3 _S181 = float3(0.0f) ;
 
-#line 724
+#line 737
     float3 tCand_0;
     if((abs(detT_0)) > 9.999999960041972e-13f)
     {
 
-#line 725
-        tCand_0 = (float3(_S177)  * e2_1 - float3(_S178)  * e1_1) / float3(detT_0) ;
+#line 738
+        tCand_0 = (float3(_S179)  * e2_1 - float3(_S180)  * e1_1) / float3(detT_0) ;
 
-#line 725
+#line 738
     }
     else
     {
 
-#line 725
-        tCand_0 = _S179;
+#line 738
+        tCand_0 = _S181;
 
-#line 725
+#line 738
     }
 
     float3 tCand_1 = tCand_0 - n_4 * float3(dot(tCand_0, n_4)) ;
 
-#line 727
+#line 740
     float3 directDiffuse_2;
     if((dot(tCand_1, tCand_1)) <= 9.999999960041972e-13f)
     {
         if((abs(n_4.y)) < 0.89999997615814209f)
         {
 
-#line 730
+#line 743
             directDiffuse_2 = float3(0.0f, 1.0f, 0.0f);
 
-#line 730
+#line 743
         }
         else
         {
 
-#line 730
+#line 743
             directDiffuse_2 = float3(1.0f, 0.0f, 0.0f);
 
-#line 730
+#line 743
         }
 
-#line 730
+#line 743
         tCand_0 = directDiffuse_2 - n_4 * float3(dot(directDiffuse_2, n_4)) ;
 
-#line 728
+#line 741
     }
     else
     {
 
-#line 728
+#line 741
         tCand_0 = tCand_1;
 
-#line 728
+#line 741
     }
 
-#line 733
+#line 746
     float3 strandTangent_0 = normalize(tCand_0);
 
-#line 738
-    if(_S114)
+#line 751
+    if(_S116)
     {
 
-#line 738
-        fullGbuf_0 = _S110 == h_5;
+#line 751
+        fullGbuf_0 = _S112 == h_5;
 
-#line 738
+#line 751
     }
     else
     {
 
-#line 738
+#line 751
         fullGbuf_0 = false;
 
-#line 738
+#line 751
     }
-    uint _S180 = 4U * pixel_2;
+    uint _S182 = 4U * pixel_2;
 
-#line 739
-    *((&kernelContext_23)->albedoDepth_0+_S180) = albedo_2.x;
-    *((&kernelContext_23)->albedoDepth_0+(_S180 + 1U)) = albedo_2.y;
-    *((&kernelContext_23)->albedoDepth_0+(_S180 + 2U)) = albedo_2.z;
-    *((&kernelContext_23)->albedoDepth_0+(_S180 + 3U)) = depth_0;
-    uint _S181 = 2U * pixel_2;
+#line 752
+    *((&kernelContext_23)->albedoDepth_0+_S182) = albedo_2.x;
+    uint _S183 = _S182 + 1U;
 
-#line 743
-    *((&kernelContext_23)->motionOut_0+_S181) = motion_0.x;
-    *((&kernelContext_23)->motionOut_0+(_S181 + 1U)) = motion_0.y;
-    uint2 _S182 = tid_0.xy;
+#line 753
+    *((&kernelContext_23)->albedoDepth_0+_S183) = albedo_2.y;
+    uint _S184 = _S182 + 2U;
 
-#line 745
-    (&kernelContext_23)->texGuideOut_0.write(float4(n_4, depth_0),_S182);
-    uint _S183 = _S126 + 1U;
+#line 754
+    *((&kernelContext_23)->albedoDepth_0+_S184) = albedo_2.z;
+    uint _S185 = _S182 + 3U;
 
-#line 746
-    uint _S184 = matIdx_0 + 1U;
+#line 755
+    *((&kernelContext_23)->albedoDepth_0+_S185) = depth_0;
+    uint _S186 = 2U * pixel_2;
 
-#line 746
-    (&kernelContext_23)->texIdsOut_0.write(uint4(_S183, _S184, int(0), int(0)),_S182);
+#line 756
+    *((&kernelContext_23)->motionOut_0+_S186) = motion_0.x;
+    *((&kernelContext_23)->motionOut_0+(_S186 + 1U)) = motion_0.y;
+    uint2 _S187 = tid_0.xy;
+
+#line 758
+    (&kernelContext_23)->texGuideOut_0.write(float4(n_4, depth_0),_S187);
+    uint _S188 = _S128 + 1U;
+
+#line 759
+    uint _S189 = matIdx_0 + 1U;
+
+#line 759
+    (&kernelContext_23)->texIdsOut_0.write(uint4(_S188, _S189, int(0), int(0)),_S187);
     if(fullGbuf_0)
     {
-        uint _S185 = 3U * pixel_2;
+        uint _S190 = 3U * pixel_2;
 
-#line 749
-        *((&kernelContext_23)->normalsOut_0+_S185) = n_4.x;
-        uint _S186 = _S185 + 1U;
-
-#line 750
-        *((&kernelContext_23)->normalsOut_0+_S186) = n_4.y;
-        uint _S187 = _S185 + 2U;
-
-#line 751
-        *((&kernelContext_23)->normalsOut_0+_S187) = n_4.z;
-        *((&kernelContext_23)->objectIds_0+pixel_2) = _S183;
-        *((&kernelContext_23)->materialIds_0+pixel_2) = _S184;
-        *((&kernelContext_23)->coverage_0+pixel_2) = 1.0f;
-        *((&kernelContext_23)->uvSdfOut_0+_S185) = uv_1.x;
-        *((&kernelContext_23)->uvSdfOut_0+_S186) = uv_1.y;
-        *((&kernelContext_23)->uvSdfOut_0+_S187) = faceSdf_0;
-        *((&kernelContext_23)->tangentOut_0+_S185) = strandTangent_0.x;
-        *((&kernelContext_23)->tangentOut_0+_S186) = strandTangent_0.y;
-        *((&kernelContext_23)->tangentOut_0+_S187) = strandTangent_0.z;
-
-#line 747
-    }
+#line 762
+        *((&kernelContext_23)->normalsOut_0+_S190) = n_4.x;
+        uint _S191 = _S190 + 1U;
 
 #line 763
+        *((&kernelContext_23)->normalsOut_0+_S191) = n_4.y;
+        uint _S192 = _S190 + 2U;
+
+#line 764
+        *((&kernelContext_23)->normalsOut_0+_S192) = n_4.z;
+        *((&kernelContext_23)->objectIds_0+pixel_2) = _S188;
+        *((&kernelContext_23)->materialIds_0+pixel_2) = _S189;
+        *((&kernelContext_23)->coverage_0+pixel_2) = 1.0f;
+        *((&kernelContext_23)->uvSdfOut_0+_S190) = uv_1.x;
+        *((&kernelContext_23)->uvSdfOut_0+_S191) = uv_1.y;
+        *((&kernelContext_23)->uvSdfOut_0+_S192) = faceSdf_0;
+        *((&kernelContext_23)->tangentOut_0+_S190) = strandTangent_0.x;
+        *((&kernelContext_23)->tangentOut_0+_S191) = strandTangent_0.y;
+        *((&kernelContext_23)->tangentOut_0+_S192) = strandTangent_0.z;
+
+#line 760
+    }
+
+#line 776
     if(skipLighting_0)
     {
 
-#line 764
+#line 777
         return;
     }
 
@@ -2468,42 +2526,42 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
     float rough_0 = (&kernelContext_23)->materials_0[mi_1 + 7U] * texRM_0.x;
     float transmission_1 = (&kernelContext_23)->materials_0[mi_1 + 8U];
     float ior_1 = (&kernelContext_23)->materials_0[mi_1 + 9U];
-    float _S188 = max(rough_0 * rough_0, 0.0010000000474974513f);
+    float _S193 = max(rough_0 * rough_0, 0.0010000000474974513f);
 
-#line 772
+#line 785
     float eta_2;
     if(outside_0)
     {
 
-#line 773
+#line 786
         eta_2 = ior_1;
 
-#line 773
+#line 786
     }
     else
     {
 
-#line 773
+#line 786
         eta_2 = 1.0f / ior_1;
 
-#line 773
+#line 786
     }
 
     thread float3 T_0;
 
-#line 775
+#line 788
     thread float3 B_0;
     basis_0(n_5, &T_0, &B_0);
-    float _S189 = max(dot(wo_0, n_5), 9.9999997473787516e-05f);
+    float _S194 = max(dot(wo_0, n_5), 9.9999997473787516e-05f);
 
-#line 777
-    float3 woL_1 = float3(dot(wo_0, T_0), dot(wo_0, B_0), _S189);
-    float fSel_1 = fresnelDielectric_0(_S189, ior_1);
+#line 790
+    float3 woL_1 = float3(dot(wo_0, T_0), dot(wo_0, B_0), _S194);
+    float fSel_1 = fresnelDielectric_0(_S194, ior_1);
 
     thread Surface_0 surf_0;
     (&surf_0)->albedo_0 = albedo_2;
     (&surf_0)->metallic_0 = metallic_1;
-    (&surf_0)->alpha_3 = _S188;
+    (&surf_0)->alpha_3 = _S193;
     (&surf_0)->transmission_0 = transmission_1;
     (&surf_0)->ior_0 = ior_1;
     (&surf_0)->eta_1 = eta_2;
@@ -2511,142 +2569,145 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
     if(outside_0)
     {
 
-#line 788
-        faceSdf_0 = (&kernelContext_23)->materials_0[mi_1 + 15U];
+#line 801
+        primOp_1 = (&kernelContext_23)->materials_0[mi_1 + 15U];
 
-#line 788
+#line 801
     }
     else
     {
 
-#line 788
-        faceSdf_0 = 0.0f;
+#line 801
+        primOp_1 = 0.0f;
 
-#line 788
+#line 801
     }
 
-#line 788
-    (&surf_0)->coat_0 = faceSdf_0;
-    uint _S190 = mi_1 + 16U;
+#line 801
+    (&surf_0)->coat_0 = primOp_1;
+    uint _S195 = mi_1 + 16U;
 
-#line 789
-    (&surf_0)->coatAlpha_0 = max((&kernelContext_23)->materials_0[_S190] * (&kernelContext_23)->materials_0[_S190], 0.0010000000474974513f);
-    (&surf_0)->coatP_0 = faceSdf_0 * fresnelDielectric_0(_S189, 1.5f);
+#line 802
+    (&surf_0)->coatAlpha_0 = max((&kernelContext_23)->materials_0[_S195] * (&kernelContext_23)->materials_0[_S195], 0.0010000000474974513f);
+    (&surf_0)->coatP_0 = primOp_1 * fresnelDielectric_0(_S194, 1.5f);
     if(outside_0)
     {
 
-#line 791
+#line 804
         ns_0 = float3((&kernelContext_23)->materials_0[mi_1 + 18U], (&kernelContext_23)->materials_0[mi_1 + 19U], (&kernelContext_23)->materials_0[mi_1 + 20U]);
 
-#line 791
+#line 804
     }
     else
     {
 
-#line 791
-        ns_0 = _S179;
+#line 804
+        ns_0 = _S181;
 
-#line 791
+#line 804
     }
 
-#line 791
+#line 804
     (&surf_0)->sheenColor_0 = ns_0;
-    float _S191 = max(ns_0.x, max(ns_0.y, ns_0.z));
-    float _S192 = max((&kernelContext_23)->materials_0[mi_1 + 17U], 0.070000000298023224f);
-    (&surf_0)->sheenAlpha_0 = _S192 * _S192;
-    if(_S191 > 0.0f)
+    float _S196 = max(ns_0.x, max(ns_0.y, ns_0.z));
+    float _S197 = max((&kernelContext_23)->materials_0[mi_1 + 17U], 0.070000000298023224f);
+    (&surf_0)->sheenAlpha_0 = _S197 * _S197;
+    if(_S196 > 0.0f)
     {
 
-#line 795
-        float _S193 = sheenAlbedo_0(_S189, _S192, &kernelContext_23);
+#line 808
+        float _S198 = sheenAlbedo_0(_S194, _S197, &kernelContext_23);
 
-#line 795
-        faceSdf_0 = _S191 * _S193;
+#line 808
+        primOp_1 = _S196 * _S198;
 
-#line 795
+#line 808
     }
     else
     {
 
-#line 795
-        faceSdf_0 = 0.0f;
+#line 808
+        primOp_1 = 0.0f;
 
-#line 795
+#line 808
     }
 
-#line 795
-    (&surf_0)->sheenP_0 = faceSdf_0;
+#line 808
+    (&surf_0)->sheenP_0 = primOp_1;
 
-#line 802
+#line 815
     thread array<SlotAccum_0, int(4)> slots_2;
 
-#line 802
+#line 815
     uint k_1 = 0U;
     for(;;)
     {
 
-#line 803
+#line 816
         if(k_1 < 4U)
         {
         }
         else
         {
 
-#line 803
+#line 816
             break;
         }
 
-#line 803
-        uint _S194 = k_1;
+#line 816
+        uint _S199 = k_1;
 
-        (&slots_2[_S194])->u_2 = _S179;
-        (&slots_2[_S194])->w_4 = 0.0f;
-        (&slots_2[_S194])->wr_0 = 0.0f;
-        (&slots_2[_S194])->s_5 = _S179;
-        (&slots_2[_S194])->wdWi_0 = _S179;
-        (&slots_2[_S194])->wdLit_0 = 0.0f;
+        (&slots_2[_S199])->u_2 = _S181;
+        (&slots_2[_S199])->w_4 = 0.0f;
+        (&slots_2[_S199])->wr_0 = 0.0f;
+        (&slots_2[_S199])->s_5 = _S181;
+        (&slots_2[_S199])->wdWi_0 = _S181;
+        (&slots_2[_S199])->wdLit_0 = 0.0f;
 
-#line 803
+#line 816
         k_1 = k_1 + 1U;
 
-#line 803
+#line 816
     }
 
-#line 812
-    float3 _S195 = p_2 + bg_0 * float3(9.9999997473787516e-05f) ;
-
-#line 812
-    uint _S196 = recvMask_0(_S126, &kernelContext_23);
-
-
-
-    uint _S197 = (&kernelContext_23)->params_0[5U];
-
 #line 816
+    float3 _S200 = float3(9.9999997473787516e-05f) ;
+
+#line 825
+    float3 _S201 = p_2 + bg_0 * _S200;
+
+#line 825
+    uint _S202 = recvMask_0(_S128, &kernelContext_23);
+
+
+
+    uint _S203 = (&kernelContext_23)->params_0[5U];
+
+#line 829
     uint li_0 = 0U;
 
-#line 816
-    directDiffuse_2 = _S179;
+#line 829
+    directDiffuse_2 = _S181;
 
-#line 816
-    float3 specular_3 = _S179;
+#line 829
+    float3 specular_3 = _S181;
 
-#line 816
+#line 829
     float visTotal_2 = 0.0f;
 
-#line 816
+#line 829
     float visLit_2 = 0.0f;
     for(;;)
     {
 
-#line 817
-        if(li_0 < _S197)
+#line 830
+        if(li_0 < _S203)
         {
         }
         else
         {
 
-#line 817
+#line 830
             break;
         }
         uint o_10 = li_0 * 16U;
@@ -2655,113 +2716,110 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
         if(virt_0)
         {
 
-#line 822
-            fullGbuf_0 = !writeLighting_0;
+#line 835
+            promotedGuide_0 = !writeLighting_0;
 
-#line 822
+#line 835
         }
         else
         {
 
-#line 822
-            fullGbuf_0 = false;
+#line 835
+            promotedGuide_0 = false;
 
-#line 822
+#line 835
         }
 
-#line 822
-        if(fullGbuf_0)
+#line 835
+        if(promotedGuide_0)
         {
 
-#line 823
+#line 836
             li_0 = li_0 + 1U;
 
-#line 817
+#line 830
             continue;
         }
 
-#line 824
-        if(((&kernelContext_23)->lights_0[o_10 + 14U] & _S196) == 0U)
+#line 837
+        if(((&kernelContext_23)->lights_0[o_10 + 14U] & _S202) == 0U)
         {
 
-#line 825
+#line 838
             li_0 = li_0 + 1U;
 
-#line 817
+#line 830
             continue;
         }
 
-#line 827
+#line 840
         float3 col_0 = float3((as_type<float>(((&kernelContext_23)->lights_0[o_10 + 1U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 2U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 3U])))) * float3((as_type<float>(((&kernelContext_23)->lights_0[o_10 + 4U])))) ;
         float3 vec_0 = float3((as_type<float>(((&kernelContext_23)->lights_0[o_10 + 5U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 6U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 7U]))));
-
-#line 828
-        bool _S198;
 
 
 
         if(kind_0 == 1U)
         {
 
-#line 832
-            _S198 = true;
+#line 845
+            _S106 = true;
 
-#line 832
+#line 845
         }
         else
         {
 
-#line 832
-            _S198 = virt_0;
+#line 845
+            _S106 = virt_0;
 
-#line 832
+#line 845
         }
 
-#line 832
-        if(_S198)
+#line 845
+        if(_S106)
         {
 
-#line 832
+#line 845
             wi_1 = - normalize(vec_0);
 
-#line 832
+#line 845
             dist_0 = 1.00000001504746622e+30f;
 
-#line 832
+#line 845
             liRad_0 = col_0;
 
-#line 832
+#line 845
         }
         else
         {
 
-#line 840
+#line 853
             float3 toL_0 = vec_0 - p_2;
-            float _S199 = max(dot(toL_0, toL_0), 9.99999993922529029e-09f);
-            float dist_1 = sqrt(_S199);
+            float _S204 = max(dot(toL_0, toL_0), 9.99999993922529029e-09f);
+            float dist_1 = sqrt(_S204);
             float3 wi_2 = toL_0 / float3(dist_1) ;
-            float3 liRad_1 = col_0 / float3(_S199) ;
-            uint _S200 = o_10 + 15U;
+            float3 liRad_1 = col_0 / float3(_S204) ;
+            uint _S205 = o_10 + 15U;
 
-#line 845
-            if((&kernelContext_23)->lights_0[_S200] != 0U)
+#line 858
+            if((&kernelContext_23)->lights_0[_S205] != 0U)
             {
 
-#line 845
-                float _S201 = iesFactor_0((&kernelContext_23)->lights_0[_S200] - 1U, - wi_2, &kernelContext_23);
+#line 858
+                float _S206 = iesFactor_0((&kernelContext_23)->lights_0[_S205] - 1U, - wi_2, &kernelContext_23);
 
-#line 845
-                wi_1 = liRad_1 * float3(_S201) ;
+#line 858
+                liRad_0 = liRad_1 * float3(_S206) ;
 
-#line 845
+#line 858
             }
             else
             {
 
-#line 845
-                wi_1 = liRad_1;
+#line 858
+                liRad_0 = liRad_1;
 
-#line 845
+#line 858
             }
 
             if(kind_0 == 2U)
@@ -2769,299 +2827,253 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
 
                 float att_0 = saturate(dot(float3((as_type<float>(((&kernelContext_23)->lights_0[o_10 + 8U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 9U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 10U])))), - wi_2) * (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 11U]))) + (as_type<float>(((&kernelContext_23)->lights_0[o_10 + 12U]))));
 
-#line 850
-                liRad_0 = wi_1 * float3((att_0 * att_0)) ;
+#line 863
+                wi_1 = liRad_0 * float3((att_0 * att_0)) ;
 
-#line 847
+#line 860
             }
             else
             {
 
-#line 847
-                liRad_0 = wi_1;
+#line 860
+                wi_1 = liRad_0;
 
-#line 847
+#line 860
             }
 
-#line 847
+#line 844
+            float3 _S207 = wi_1;
+
+#line 844
             wi_1 = wi_2;
 
-#line 847
+#line 844
             dist_0 = dist_1;
 
-#line 832
+#line 844
+            liRad_0 = _S207;
         }
 
-#line 854
+#line 867
         float c_2 = dot(n_5, wi_1);
         if(c_2 > 0.0f)
         {
 
-#line 855
-            bool _S202 = occluded_0(_S195, wi_1, dist_0 * 0.99900001287460327f, &kernelContext_23);
+#line 868
+            float _S208 = shadowTransmittance_0(_S201, wi_1, dist_0 * 0.99900001287460327f, &kernelContext_23);
 
 
             float3 wiL_1 = float3(dot(wi_1, T_0), dot(wi_1, B_0), c_2);
 
-#line 858
-            thread Surface_0 _S203 = surf_0;
+#line 871
+            thread Surface_0 _S209 = surf_0;
 
-#line 858
-            Lobes_0 _S204 = evalLobes_0(&_S203, woL_1, wiL_1, &kernelContext_23);
+#line 871
+            Lobes_0 _S210 = evalLobes_0(&_S209, woL_1, wiL_1, &kernelContext_23);
 
-            float3 cd_0 = _S204.diffuse_0 * liRad_0;
-            float3 cs_0 = _S204.specular_0 * liRad_0;
-
-#line 861
-            bool _S205;
-            if(!_S202)
+            float3 cd_0 = _S210.diffuse_0 * liRad_0;
+            float3 cs_0 = _S210.specular_0 * liRad_0;
+            if(_S208 > 0.0f)
             {
 
-#line 862
-                _S205 = !virt_0;
+#line 875
+                _S107 = !virt_0;
 
-#line 862
+#line 875
             }
             else
             {
 
-#line 862
-                _S205 = false;
+#line 875
+                _S107 = false;
 
-#line 862
+#line 875
             }
 
-#line 862
-            if(_S205)
+#line 875
+            if(_S107)
             {
 
-                float3 specular_4 = specular_3 + cs_0;
+#line 875
+                float3 _S211 = float3(_S208) ;
 
-#line 865
-                directDiffuse_1 = directDiffuse_2 + cd_0;
 
-#line 865
+                float3 specular_4 = specular_3 + cs_0 * _S211;
+
+#line 878
+                directDiffuse_1 = directDiffuse_2 + cd_0 * _S211;
+
+#line 878
                 specular_2 = specular_4;
 
-#line 862
+#line 875
             }
             else
             {
 
-#line 862
+#line 875
                 directDiffuse_1 = directDiffuse_2;
 
-#line 862
+#line 875
                 specular_2 = specular_3;
 
-#line 862
+#line 875
             }
 
-#line 867
+#line 880
             if(writeLighting_0)
             {
                 if(virt_0)
                 {
 
-#line 869
-                    visLit_1 = 0.0f;
-
-#line 869
-                }
-                else
-                {
-
-#line 869
-                    visLit_1 = lum_0(cd_0 + cs_0);
-
-#line 869
-                }
-                float visTotal_3 = visTotal_2 + visLit_1;
-                if(_S202)
-                {
-
-#line 871
-                    faceSdf_0 = 0.0f;
-
-#line 871
-                }
-                else
-                {
-
-#line 871
-                    faceSdf_0 = visLit_1;
-
-#line 871
-                }
-
-#line 871
-                float visLit_3 = visLit_2 + faceSdf_0;
-                uint _S206 = (&kernelContext_23)->lights_0[o_10 + 13U];
-
-#line 872
-                float3 _S207 = float3(c_2) ;
-
-#line 872
-                float3 _S208 = cd_0 / _S207;
-
-#line 872
-                float3 _S209 = cs_0 / _S207;
-
-#line 872
-                if(_S202)
-                {
-
-#line 872
-                    eta_2 = 0.0f;
-
-#line 872
-                }
-                else
-                {
-
-#line 872
-                    eta_2 = 1.0f;
-
-#line 872
-                }
-
-#line 872
-                if(_S202)
-                {
-
-#line 872
+#line 882
                     visTotal_1 = 0.0f;
 
-#line 872
+#line 882
                 }
                 else
                 {
 
-#line 872
-                    visTotal_1 = c_2;
+#line 882
+                    visTotal_1 = lum_0(cd_0 + cs_0);
 
-#line 872
+#line 882
                 }
+                float visTotal_3 = visTotal_2 + visTotal_1;
+                float visLit_3 = visLit_2 + _S208 * visTotal_1;
 
-#line 872
-                accumSlot_0(&slots_2, _S206, _S208, _S209, wi_1, eta_2, visTotal_1);
+#line 884
+                float3 _S212 = float3(c_2) ;
+                accumSlot_0(&slots_2, (&kernelContext_23)->lights_0[o_10 + 13U], cd_0 / _S212, cs_0 / _S212, wi_1, _S208, _S208 * c_2);
 
-#line 872
+#line 885
                 visTotal_1 = visTotal_3;
 
-#line 872
+#line 885
                 visLit_1 = visLit_3;
 
-#line 867
+#line 880
             }
             else
             {
 
-#line 867
+#line 880
                 visTotal_1 = visTotal_2;
 
-#line 867
+#line 880
                 visLit_1 = visLit_2;
 
-#line 867
+#line 880
             }
 
-#line 855
+#line 868
         }
         else
         {
 
-#line 855
+#line 868
             directDiffuse_1 = directDiffuse_2;
 
-#line 855
+#line 868
             specular_2 = specular_3;
 
-#line 855
+#line 868
             visTotal_1 = visTotal_2;
 
-#line 855
+#line 868
             visLit_1 = visLit_2;
 
-#line 855
+#line 868
         }
 
-#line 855
+#line 868
         directDiffuse_2 = directDiffuse_1;
 
-#line 855
+#line 868
         specular_3 = specular_2;
 
-#line 855
+#line 868
         visTotal_2 = visTotal_1;
 
-#line 855
+#line 868
         visLit_2 = visLit_1;
 
-#line 817
+#line 830
         li_0 = li_0 + 1U;
 
-#line 817
+#line 830
     }
 
-#line 878
+#line 891
     uint emitterCount_0 = (&kernelContext_23)->params_0[6U];
+
+#line 891
+    float3 emission_3;
+
+#line 891
+    float3 lNout_0;
+
+#line 891
+    float opL_0;
+
+#line 891
+    float lEta_0;
+
+#line 891
+    uint layer_1;
     if(emitterCount_0 > 0U)
     {
-        uint _S210 = pixel_2 * 1973U + (&kernelContext_23)->params_0[4U] * 9277U + 26699U;
+        uint _S213 = pixel_2 * 1973U + (&kernelContext_23)->params_0[4U] * 9277U + 26699U;
         if(emitterCount_0 <= 8U)
         {
 
-#line 882
-            fullGbuf_0 = emitterCount_0 <= (max((&kernelContext_23)->params_0[45U], 1U));
+#line 895
+            promotedGuide_0 = emitterCount_0 <= (max((&kernelContext_23)->params_0[45U], 1U));
 
-#line 882
+#line 895
         }
         else
         {
 
-#line 882
-            fullGbuf_0 = false;
+#line 895
+            promotedGuide_0 = false;
 
-#line 882
+#line 895
         }
 
-#line 882
-        uint lo_2;
-
-#line 882
-        if(fullGbuf_0)
+#line 895
+        if(promotedGuide_0)
         {
 
-            uint _S211 = (&kernelContext_23)->params_0[45U] / emitterCount_0;
+            uint _S214 = (&kernelContext_23)->params_0[45U] / emitterCount_0;
 
-#line 885
-            uint _S212 = max(_S211, 1U);
-            float _S213 = 1.0f / float(_S212);
+#line 898
+            uint _S215 = max(_S214, 1U);
+            float _S216 = 1.0f / float(_S215);
 
-#line 886
-            lo_2 = 0U;
+#line 899
+            layer_1 = 0U;
             for(;;)
             {
 
-#line 887
-                if(lo_2 < emitterCount_0)
+#line 900
+                if(layer_1 < emitterCount_0)
                 {
                 }
                 else
                 {
 
-#line 887
+#line 900
                     break;
                 }
-                uint e_0 = lo_2 * 16U;
-                if(((as_type<uint>(((&kernelContext_23)->emitters_0[e_0 + 14U]))) & _S196) == 0U)
+                uint e_0 = layer_1 * 16U;
+                if(((as_type<uint>(((&kernelContext_23)->emitters_0[e_0 + 14U]))) & _S202) == 0U)
                 {
 
-#line 891
-                    lo_2 = lo_2 + 1U;
+#line 904
+                    layer_1 = layer_1 + 1U;
 
-#line 887
+#line 900
                     continue;
                 }
 
@@ -3070,657 +3082,1779 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
                 float3 a_4 = float3((&kernelContext_23)->emitters_0[e_0], (&kernelContext_23)->emitters_0[e_0 + 1U], (&kernelContext_23)->emitters_0[e_0 + 2U]);
                 float3 b_2 = float3((&kernelContext_23)->emitters_0[e_0 + 3U], (&kernelContext_23)->emitters_0[e_0 + 4U], (&kernelContext_23)->emitters_0[e_0 + 5U]);
                 float3 cTri_0 = float3((&kernelContext_23)->emitters_0[e_0 + 6U], (&kernelContext_23)->emitters_0[e_0 + 7U], (&kernelContext_23)->emitters_0[e_0 + 8U]);
-                float3 _S214 = float3((&kernelContext_23)->emitters_0[e_0 + 9U], (&kernelContext_23)->emitters_0[e_0 + 10U], (&kernelContext_23)->emitters_0[e_0 + 11U]);
-                float _S215 = (&kernelContext_23)->emitters_0[e_0 + 12U];
-                float3 _S216 = normalize(cross(b_2 - a_4, cTri_0 - a_4));
+                float3 _S217 = float3((&kernelContext_23)->emitters_0[e_0 + 9U], (&kernelContext_23)->emitters_0[e_0 + 10U], (&kernelContext_23)->emitters_0[e_0 + 11U]);
+                float _S218 = (&kernelContext_23)->emitters_0[e_0 + 12U];
+                float3 _S219 = normalize(cross(b_2 - a_4, cTri_0 - a_4));
 
-#line 897
+#line 910
                 uint s_7 = 0U;
 
-#line 897
-                wi_1 = directDiffuse_2;
+#line 910
+                directDiffuse_1 = directDiffuse_2;
 
-#line 897
-                liRad_0 = specular_3;
+#line 910
+                specular_2 = specular_3;
 
-#line 897
-                dist_0 = visTotal_2;
+#line 910
+                visTotal_1 = visTotal_2;
 
-#line 897
+#line 910
                 visLit_1 = visLit_2;
 
                 for(;;)
                 {
 
-#line 899
-                    if(s_7 < _S212)
+#line 912
+                    if(s_7 < _S215)
                     {
                     }
                     else
                     {
 
-#line 899
+#line 912
                         break;
                     }
 
-                    float u2_0 = hash01_0(_S210 + lo_2 * 67U + s_7 * 257U);
-                    float su_0 = sqrt(hash01_0(_S210 + lo_2 * 31U + s_7 * 131U));
+                    float u2_0 = hash01_0(_S213 + layer_1 * 67U + s_7 * 257U);
+                    float su_0 = sqrt(hash01_0(_S213 + layer_1 * 31U + s_7 * 131U));
 
                     float3 toL_1 = a_4 * float3((1.0f - su_0))  + b_2 * float3((su_0 * (1.0f - u2_0)))  + cTri_0 * float3((su_0 * u2_0))  - p_2;
-                    float _S217 = max(dot(toL_1, toL_1), 9.99999997475242708e-07f);
-                    float dist_2 = sqrt(_S217);
+                    float _S220 = max(dot(toL_1, toL_1), 9.99999997475242708e-07f);
+                    float dist_2 = sqrt(_S220);
                     float3 wi_3 = toL_1 / float3(dist_2) ;
                     float cosi_1 = dot(n_5, wi_3);
-                    float cosl_0 = abs(dot(_S216, wi_3));
+                    float cosl_0 = abs(dot(_S219, wi_3));
                     if(cosi_1 > 0.0f)
                     {
 
-#line 911
-                        fullGbuf_0 = cosl_0 > 9.9999997473787516e-06f;
+#line 924
+                        promotedGuide_0 = cosl_0 > 9.9999997473787516e-06f;
 
-#line 911
+#line 924
                     }
                     else
                     {
 
-#line 911
-                        fullGbuf_0 = false;
+#line 924
+                        promotedGuide_0 = false;
 
-#line 911
+#line 924
                     }
 
-#line 911
-                    if(fullGbuf_0)
+#line 924
+                    if(promotedGuide_0)
                     {
 
-#line 911
-                        bool _S218 = occluded_0(_S195, wi_3, dist_2 * 0.99900001287460327f, &kernelContext_23);
+#line 924
+                        float _S221 = shadowTransmittance_0(_S201, wi_3, dist_2 * 0.99900001287460327f, &kernelContext_23);
 
 
                         float3 wiL_2 = float3(dot(wi_3, T_0), dot(wi_3, B_0), cosi_1);
 
-#line 914
-                        thread Surface_0 _S219 = surf_0;
+#line 927
+                        thread Surface_0 _S222 = surf_0;
 
-#line 914
-                        Lobes_0 _S220 = evalLobes_0(&_S219, woL_1, wiL_2, &kernelContext_23);
+#line 927
+                        Lobes_0 _S223 = evalLobes_0(&_S222, woL_1, wiL_2, &kernelContext_23);
 
-#line 914
-                        float3 _S221 = float3((_S215 * cosl_0 / _S217 * _S213)) ;
+#line 927
+                        float3 _S224 = float3((_S218 * cosl_0 / _S220 * _S216)) ;
 
 
-                        float3 cd_1 = _S220.diffuse_0 * _S214 * _S221;
-                        float3 cs_1 = _S220.specular_0 * _S214 * _S221;
-                        if(!_S218)
+                        float3 cd_1 = _S223.diffuse_0 * _S217 * _S224;
+                        float3 cs_1 = _S223.specular_0 * _S217 * _S224;
+                        if(_S221 > 0.0f)
                         {
 
-                            float3 specular_5 = liRad_0 + cs_1;
+#line 932
+                            float3 _S225 = float3(_S221) ;
 
-#line 922
-                            directDiffuse_1 = wi_1 + cd_1;
 
-#line 922
-                            specular_2 = specular_5;
+                            float3 specular_5 = specular_2 + cs_1 * _S225;
 
-#line 919
+#line 935
+                            emission_3 = directDiffuse_1 + cd_1 * _S225;
+
+#line 935
+                            lNout_0 = specular_5;
+
+#line 932
                         }
                         else
                         {
 
-#line 919
-                            directDiffuse_1 = wi_1;
+#line 932
+                            emission_3 = directDiffuse_1;
 
-#line 919
-                            specular_2 = liRad_0;
+#line 932
+                            lNout_0 = specular_2;
 
-#line 919
+#line 932
                         }
 
-#line 919
-                        float visLit_4;
-
-#line 924
+#line 937
                         if(writeLighting_0)
                         {
                             float vv_0 = lum_0(cd_1 + cs_1);
-                            float visTotal_4 = dist_0 + vv_0;
-                            if(_S218)
-                            {
+                            float visTotal_4 = visTotal_1 + vv_0;
+                            float visLit_4 = visLit_1 + _S221 * vv_0;
 
-#line 928
-                                faceSdf_0 = 0.0f;
+#line 941
+                            float3 _S226 = float3(cosi_1) ;
+                            accumSlot_0(&slots_2, 3U, cd_1 / _S226, cs_1 / _S226, wi_3, _S221, _S221 * cosi_1);
 
-#line 928
-                            }
-                            else
-                            {
+#line 942
+                            opL_0 = visTotal_4;
 
-#line 928
-                                faceSdf_0 = vv_0;
+#line 942
+                            lEta_0 = visLit_4;
 
-#line 928
-                            }
-
-#line 928
-                            float visLit_5 = visLit_1 + faceSdf_0;
-
-#line 928
-                            float3 _S222 = float3(cosi_1) ;
-                            float3 _S223 = cd_1 / _S222;
-
-#line 929
-                            float3 _S224 = cs_1 / _S222;
-
-#line 929
-                            if(_S218)
-                            {
-
-#line 929
-                                eta_2 = 0.0f;
-
-#line 929
-                            }
-                            else
-                            {
-
-#line 929
-                                eta_2 = 1.0f;
-
-#line 929
-                            }
-
-#line 929
-                            if(_S218)
-                            {
-
-#line 929
-                                visTotal_1 = 0.0f;
-
-#line 929
-                            }
-                            else
-                            {
-
-#line 929
-                                visTotal_1 = cosi_1;
-
-#line 929
-                            }
-
-#line 929
-                            accumSlot_0(&slots_2, 3U, _S223, _S224, wi_3, eta_2, visTotal_1);
-
-#line 929
-                            visTotal_1 = visTotal_4;
-
-#line 929
-                            visLit_4 = visLit_5;
-
-#line 924
+#line 937
                         }
                         else
                         {
 
-#line 924
-                            visTotal_1 = dist_0;
+#line 937
+                            opL_0 = visTotal_1;
 
-#line 924
-                            visLit_4 = visLit_1;
+#line 937
+                            lEta_0 = visLit_1;
 
-#line 924
+#line 937
                         }
 
-#line 924
-                        wi_1 = directDiffuse_1;
+#line 937
+                        directDiffuse_1 = emission_3;
+
+#line 937
+                        specular_2 = lNout_0;
+
+#line 937
+                        visTotal_1 = opL_0;
+
+#line 937
+                        visLit_1 = lEta_0;
 
 #line 924
-                        liRad_0 = specular_2;
-
-#line 924
-                        dist_0 = visTotal_1;
-
-#line 924
-                        visLit_1 = visLit_4;
-
-#line 911
                     }
 
-#line 899
+#line 912
                     s_7 = s_7 + 1U;
 
-#line 899
+#line 912
                 }
 
-#line 899
-                directDiffuse_2 = wi_1;
+#line 912
+                directDiffuse_2 = directDiffuse_1;
 
-#line 899
-                specular_3 = liRad_0;
+#line 912
+                specular_3 = specular_2;
 
-#line 899
-                visTotal_2 = dist_0;
+#line 912
+                visTotal_2 = visTotal_1;
 
-#line 899
+#line 912
                 visLit_2 = visLit_1;
 
-#line 887
-                lo_2 = lo_2 + 1U;
+#line 900
+                layer_1 = layer_1 + 1U;
 
-#line 887
+#line 900
             }
 
-#line 882
+#line 895
         }
         else
         {
 
-#line 938
-            uint _S225 = max((&kernelContext_23)->params_0[45U], 1U);
-            float _S226 = 1.0f / float(_S225);
+#line 951
+            uint _S227 = max((&kernelContext_23)->params_0[45U], 1U);
+            float _S228 = 1.0f / float(_S227);
 
-#line 939
-            lo_2 = 0U;
+#line 952
+            layer_1 = 0U;
             for(;;)
             {
 
-#line 940
-                if(lo_2 < _S225)
+#line 953
+                if(layer_1 < _S227)
                 {
                 }
                 else
                 {
 
-#line 940
+#line 953
                     break;
                 }
 
-                float u1_0 = hash01_0(_S210 + lo_2 * 193U + 17U);
-                float u2_1 = hash01_0(_S210 + lo_2 * 389U + 53U);
+                float u1_0 = hash01_0(_S213 + layer_1 * 193U + 17U);
+                float u2_1 = hash01_0(_S213 + layer_1 * 389U + 53U);
 
-                uint e_1 = sampleAlias_0((&kernelContext_23)->emitCdf_0, 0U, emitterCount_0, hash01_0(_S210 + lo_2 * 97U)) * 16U;
-                if(((as_type<uint>(((&kernelContext_23)->emitters_0[e_1 + 14U]))) & _S196) == 0U)
+                uint e_1 = sampleAlias_0((&kernelContext_23)->emitCdf_0, 0U, emitterCount_0, hash01_0(_S213 + layer_1 * 97U)) * 16U;
+                if(((as_type<uint>(((&kernelContext_23)->emitters_0[e_1 + 14U]))) & _S202) == 0U)
                 {
 
-#line 948
-                    lo_2 = lo_2 + 1U;
+#line 961
+                    layer_1 = layer_1 + 1U;
 
-#line 940
+#line 953
                     continue;
                 }
 
-#line 949
+#line 962
                 float3 a_5 = float3((&kernelContext_23)->emitters_0[e_1], (&kernelContext_23)->emitters_0[e_1 + 1U], (&kernelContext_23)->emitters_0[e_1 + 2U]);
                 float3 b_3 = float3((&kernelContext_23)->emitters_0[e_1 + 3U], (&kernelContext_23)->emitters_0[e_1 + 4U], (&kernelContext_23)->emitters_0[e_1 + 5U]);
                 float3 cTri_1 = float3((&kernelContext_23)->emitters_0[e_1 + 6U], (&kernelContext_23)->emitters_0[e_1 + 7U], (&kernelContext_23)->emitters_0[e_1 + 8U]);
                 float3 le_0 = float3((&kernelContext_23)->emitters_0[e_1 + 9U], (&kernelContext_23)->emitters_0[e_1 + 10U], (&kernelContext_23)->emitters_0[e_1 + 11U]);
                 float area_0 = (&kernelContext_23)->emitters_0[e_1 + 12U];
-                float _S227 = max((&kernelContext_23)->emitters_0[e_1 + 13U], 9.99999993922529029e-09f);
+                float _S229 = max((&kernelContext_23)->emitters_0[e_1 + 13U], 9.99999993922529029e-09f);
 
                 float su_1 = sqrt(u1_0);
 
                 float3 toL_2 = a_5 * float3((1.0f - su_1))  + b_3 * float3((su_1 * (1.0f - u2_1)))  + cTri_1 * float3((su_1 * u2_1))  - p_2;
-                float _S228 = max(dot(toL_2, toL_2), 9.99999997475242708e-07f);
-                float dist_3 = sqrt(_S228);
+                float _S230 = max(dot(toL_2, toL_2), 9.99999997475242708e-07f);
+                float dist_3 = sqrt(_S230);
                 float3 wi_4 = toL_2 / float3(dist_3) ;
                 float cosi_2 = dot(n_5, wi_4);
                 float cosl_1 = abs(dot(normalize(cross(b_3 - a_5, cTri_1 - a_5)), wi_4));
                 if(cosi_2 > 0.0f)
                 {
 
-#line 964
-                    fullGbuf_0 = cosl_1 > 9.9999997473787516e-06f;
+#line 977
+                    promotedGuide_0 = cosl_1 > 9.9999997473787516e-06f;
 
-#line 964
+#line 977
                 }
                 else
                 {
 
-#line 964
-                    fullGbuf_0 = false;
+#line 977
+                    promotedGuide_0 = false;
 
-#line 964
+#line 977
                 }
 
-#line 964
-                if(fullGbuf_0)
+#line 977
+                if(promotedGuide_0)
                 {
 
-#line 964
-                    bool _S229 = occluded_0(_S195, wi_4, dist_3 * 0.99900001287460327f, &kernelContext_23);
+#line 977
+                    float _S231 = shadowTransmittance_0(_S201, wi_4, dist_3 * 0.99900001287460327f, &kernelContext_23);
 
 
                     float3 wiL_3 = float3(dot(wi_4, T_0), dot(wi_4, B_0), cosi_2);
 
-#line 967
-                    thread Surface_0 _S230 = surf_0;
+#line 980
+                    thread Surface_0 _S232 = surf_0;
 
-#line 967
-                    Lobes_0 _S231 = evalLobes_0(&_S230, woL_1, wiL_3, &kernelContext_23);
+#line 980
+                    Lobes_0 _S233 = evalLobes_0(&_S232, woL_1, wiL_3, &kernelContext_23);
 
-#line 967
-                    float3 _S232 = float3((area_0 * cosl_1 / (_S228 * _S227) * _S226)) ;
+#line 980
+                    float3 _S234 = float3((area_0 * cosl_1 / (_S230 * _S229) * _S228)) ;
 
 
-                    float3 cd_2 = _S231.diffuse_0 * le_0 * _S232;
-                    float3 cs_2 = _S231.specular_0 * le_0 * _S232;
-                    if(!_S229)
+                    float3 cd_2 = _S233.diffuse_0 * le_0 * _S234;
+                    float3 cs_2 = _S233.specular_0 * le_0 * _S234;
+                    if(_S231 > 0.0f)
                     {
 
-                        float3 specular_6 = specular_3 + cs_2;
+#line 985
+                        float3 _S235 = float3(_S231) ;
 
-#line 975
-                        wi_1 = directDiffuse_2 + cd_2;
 
-#line 975
-                        liRad_0 = specular_6;
+                        float3 specular_6 = specular_3 + cs_2 * _S235;
 
-#line 972
+#line 988
+                        directDiffuse_1 = directDiffuse_2 + cd_2 * _S235;
+
+#line 988
+                        specular_2 = specular_6;
+
+#line 985
                     }
                     else
                     {
 
-#line 972
-                        wi_1 = directDiffuse_2;
+#line 985
+                        directDiffuse_1 = directDiffuse_2;
 
-#line 972
-                        liRad_0 = specular_3;
+#line 985
+                        specular_2 = specular_3;
 
-#line 972
+#line 985
                     }
 
-#line 977
+#line 990
                     if(writeLighting_0)
                     {
                         float vv_1 = lum_0(cd_2 + cs_2);
                         float visTotal_5 = visTotal_2 + vv_1;
-                        if(_S229)
-                        {
+                        float visLit_5 = visLit_2 + _S231 * vv_1;
 
-#line 981
-                            faceSdf_0 = 0.0f;
+#line 994
+                        float3 _S236 = float3(cosi_2) ;
+                        accumSlot_0(&slots_2, 3U, cd_2 / _S236, cs_2 / _S236, wi_4, _S231, _S231 * cosi_2);
 
-#line 981
-                        }
-                        else
-                        {
+#line 995
+                        visTotal_1 = visTotal_5;
 
-#line 981
-                            faceSdf_0 = vv_1;
+#line 995
+                        visLit_1 = visLit_5;
 
-#line 981
-                        }
-
-#line 981
-                        float visLit_6 = visLit_2 + faceSdf_0;
-
-#line 981
-                        float3 _S233 = float3(cosi_2) ;
-                        float3 _S234 = cd_2 / _S233;
-
-#line 982
-                        float3 _S235 = cs_2 / _S233;
-
-#line 982
-                        if(_S229)
-                        {
-
-#line 982
-                            eta_2 = 0.0f;
-
-#line 982
-                        }
-                        else
-                        {
-
-#line 982
-                            eta_2 = 1.0f;
-
-#line 982
-                        }
-
-#line 982
-                        if(_S229)
-                        {
-
-#line 982
-                            dist_0 = 0.0f;
-
-#line 982
-                        }
-                        else
-                        {
-
-#line 982
-                            dist_0 = cosi_2;
-
-#line 982
-                        }
-
-#line 982
-                        accumSlot_0(&slots_2, 3U, _S234, _S235, wi_4, eta_2, dist_0);
-
-#line 982
-                        dist_0 = visTotal_5;
-
-#line 982
-                        visLit_1 = visLit_6;
-
-#line 977
+#line 990
                     }
                     else
                     {
 
-#line 977
-                        dist_0 = visTotal_2;
+#line 990
+                        visTotal_1 = visTotal_2;
 
-#line 977
+#line 990
                         visLit_1 = visLit_2;
 
-#line 977
+#line 990
                     }
 
-#line 964
+#line 977
                 }
                 else
                 {
 
-#line 964
-                    wi_1 = directDiffuse_2;
+#line 977
+                    directDiffuse_1 = directDiffuse_2;
 
-#line 964
-                    liRad_0 = specular_3;
+#line 977
+                    specular_2 = specular_3;
 
-#line 964
-                    dist_0 = visTotal_2;
+#line 977
+                    visTotal_1 = visTotal_2;
 
-#line 964
+#line 977
                     visLit_1 = visLit_2;
 
-#line 964
+#line 977
                 }
 
-#line 964
-                directDiffuse_2 = wi_1;
+#line 977
+                directDiffuse_2 = directDiffuse_1;
 
-#line 964
-                specular_3 = liRad_0;
+#line 977
+                specular_3 = specular_2;
 
-#line 964
-                visTotal_2 = dist_0;
+#line 977
+                visTotal_2 = visTotal_1;
 
-#line 964
+#line 977
                 visLit_2 = visLit_1;
 
-#line 940
-                lo_2 = lo_2 + 1U;
+#line 953
+                layer_1 = layer_1 + 1U;
 
-#line 940
+#line 953
             }
 
-#line 882
+#line 895
         }
 
-#line 879
+#line 892
     }
 
-#line 879
-    float _S236 = pf_0(46U, &kernelContext_23);
+#line 892
+    float _S237 = pf_0(46U, &kernelContext_23);
 
-#line 991
-    if(_S236 > 0.0f)
+#line 1004
+    bool _S238 = _S237 > 0.0f;
+
+#line 1004
+    if(_S238)
     {
 
-#line 991
+#line 1004
         if(hasEnv_0)
         {
 
-#line 991
-            fullGbuf_0 = true;
+#line 1004
+            promotedGuide_0 = true;
 
-#line 991
+#line 1004
         }
         else
         {
 
-#line 991
-            fullGbuf_0 = any(sky_0 > (float3(0.0f) ));
+#line 1004
+            promotedGuide_0 = any(sky_0 > (float3(0.0f) ));
 
-#line 991
+#line 1004
         }
 
-#line 991
+#line 1004
     }
     else
     {
 
-#line 991
-        fullGbuf_0 = false;
+#line 1004
+        promotedGuide_0 = false;
 
-#line 991
+#line 1004
     }
 
-#line 991
-    if(fullGbuf_0)
+#line 1004
+    if(promotedGuide_0)
     {
 
         if(hasEnv_0)
         {
 
-#line 994
-            float3 _S237 = envRadiance_0(n_5, &kernelContext_23);
+#line 1007
+            float3 _S239 = envRadiance_0(n_5, &kernelContext_23);
 
-#line 994
-            float3 _S238 = float3(0.5f)  * _S237;
+#line 1007
+            float3 _S240 = float3(0.5f)  * _S239;
 
-#line 994
-            float3 _S239 = envRadiance_0(normalize(n_5 + T_0), &kernelContext_23);
+#line 1007
+            float3 _S241 = envRadiance_0(normalize(n_5 + T_0), &kernelContext_23);
 
-#line 994
-            float3 _S240 = float3(0.25f) ;
+#line 1007
+            float3 _S242 = float3(0.25f) ;
 
-#line 994
-            float3 _S241 = _S238 + _S240 * _S239;
+#line 1007
+            float3 _S243 = _S240 + _S242 * _S241;
 
-#line 994
-            float3 _S242 = envRadiance_0(normalize(n_5 + B_0), &kernelContext_23);
+#line 1007
+            float3 _S244 = envRadiance_0(normalize(n_5 + B_0), &kernelContext_23);
 
-#line 994
-            wi_1 = _S241 + _S240 * _S242;
+#line 1007
+            directDiffuse_1 = _S243 + _S242 * _S244;
 
-#line 994
+#line 1007
         }
         else
         {
 
-#line 994
-            wi_1 = sky_0;
+#line 1007
+            directDiffuse_1 = sky_0;
 
-#line 994
+#line 1007
         }
 
         float3 reflDir_0 = reflect(- wo_0, n_5);
         if(hasEnv_0)
         {
 
-#line 997
-            float3 _S243 = envRadiance_0(reflDir_0, &kernelContext_23);
+#line 1010
+            float3 _S245 = envRadiance_0(reflDir_0, &kernelContext_23);
 
-#line 997
-            liRad_0 = _S243;
+#line 1010
+            specular_2 = _S245;
 
-#line 997
+#line 1010
         }
         else
         {
 
-#line 997
-            liRad_0 = sky_0;
+#line 1010
+            specular_2 = sky_0;
 
-#line 997
+#line 1010
         }
 
-#line 997
-        float3 _S244 = float3(_S236) ;
+#line 1010
+        float3 _S246 = float3(_S237) ;
 
-#line 1002
-        float3 specular_7 = specular_3 + _S244 * (schlick_0(mix(float3(fSel_1) , albedo_2, float3(metallic_1) ), _S189) * float3((1.0f - rough_0 * 0.64999997615814209f)) ) * liRad_0;
+#line 1015
+        float3 specular_7 = specular_3 + _S246 * clamp(schlick_0(mix(float3(fSel_1) , albedo_2, float3(metallic_1) ), _S194) * float3((1.0f - rough_0 * 0.64999997615814209f))  + float3((&surf_0)->coatP_0) , _S181, _S164) * specular_2;
 
-#line 1002
-        wi_1 = _S244 * float3(((1.0f - metallic_1) * (1.0f - transmission_1) * (1.0f - fSel_1)))  * albedo_2 * wi_1;
+#line 1015
+        directDiffuse_1 = _S246 * float3(((1.0f - metallic_1) * (1.0f - transmission_1) * (1.0f - fSel_1)))  * albedo_2 * directDiffuse_1;
 
-#line 1002
+#line 1015
         specular_3 = specular_7;
 
-#line 991
+#line 1004
     }
     else
     {
 
-#line 991
-        wi_1 = _S179;
+#line 1004
+        directDiffuse_1 = _S181;
 
-#line 991
+#line 1004
     }
 
-#line 1005
-    float3 total_0 = directDiffuse_2 + wi_1 + specular_3 + emission_2;
-    uint _S245 = 3U * pixel_2;
+#line 1020
+    if(primOp_2 < 0.99500000476837158f)
+    {
 
-#line 1006
-    *((&kernelContext_23)->beautyOut_0+_S245) = total_0.x;
-    *((&kernelContext_23)->beautyOut_0+(_S245 + 1U)) = total_0.y;
-    *((&kernelContext_23)->beautyOut_0+(_S245 + 2U)) = total_0.z;
+#line 1020
+        float3 _S247 = float3(primOp_2) ;
+
+        float3 directDiffuse_3 = directDiffuse_2 * _S247;
+        float3 indirectDiffuse_1 = directDiffuse_1 * _S247;
+        float3 specular_8 = specular_3 * _S247;
+        float3 emission_4 = emission_2 * _S247;
+        float _S248 = 1.0f - primOp_2;
+
+
+        bool _S249 = primOp_2 >= 0.44999998807907104f;
+
+#line 1029
+        specular_2 = p_2 + _S123 * float3(max(0.0010000000474974513f, hitT_0 * 9.9999997473787516e-05f)) ;
+
+#line 1029
+        promotedGuide_0 = _S249;
+
+#line 1029
+        layer_1 = 0U;
+
+#line 1029
+        visTotal_1 = _S248;
+
+#line 1029
+        emission_3 = emission_4;
+
+#line 1029
+        visLit_1 = hitT_0;
+
+#line 1029
+        directDiffuse_2 = directDiffuse_3;
+
+#line 1029
+        directDiffuse_1 = indirectDiffuse_1;
+
+#line 1029
+        specular_3 = specular_8;
+
+        for(;;)
+        {
+
+#line 1031
+            if(layer_1 < 4U)
+            {
+
+#line 1031
+                _S106 = visTotal_1 > 0.019999999552965164f;
+
+#line 1031
+            }
+            else
+            {
+
+#line 1031
+                _S106 = false;
+
+#line 1031
+            }
+
+#line 1031
+            if(_S106)
+            {
+            }
+            else
+            {
+
+#line 1031
+                break;
+            }
+            thread RayDesc_0 cRay_0;
+            (&cRay_0)->Origin_0 = specular_2;
+            (&cRay_0)->Direction_0 = _S123;
+            (&cRay_0)->TMin_0 = 0.0f;
+            (&cRay_0)->TMax_0 = 1.00000001504746622e+30f;
+            thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> cq_0;
+            (&cq_0)->reset({ (cRay_0.Origin_0), (cRay_0.Direction_0), (cRay_0.TMin_0), (cRay_0.TMax_0) }, ((&kernelContext_23)->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+            for(;;)
+            {
+
+#line 1040
+                bool _S250 = ((&cq_0)->next());
+
+#line 1040
+                if(_S250)
+                {
+                }
+                else
+                {
+
+#line 1040
+                    break;
+                }
+
+#line 1040
+            }
+            uint _S251 = (_slang_committed_intersection_type_to_uint((&cq_0)->get_committed_intersection_type()));
+
+#line 1041
+            if(_S251 != 1U)
+            {
+                if((&kernelContext_23)->params_0[11U] == 0U)
+                {
+
+#line 1044
+                    if(hasEnv_0)
+                    {
+
+#line 1044
+                        float3 _S252 = envRadiance_0(_S123, &kernelContext_23);
+
+#line 1044
+                        bg_0 = _S252;
+
+#line 1044
+                    }
+                    else
+                    {
+
+#line 1044
+                        bg_0 = sky_0;
+
+#line 1044
+                    }
+
+#line 1044
+                    emission_3 = emission_3 + float3(visTotal_1)  * bg_0;
+
+#line 1043
+                }
+
+                if(!promotedGuide_0)
+                {
+                    (&kernelContext_23)->texIdsOut_0.write(uint4(0U, 0U, int(0), int(0)),_S187);
+                    (&kernelContext_23)->texGuideOut_0.write(float4(0.0f, 0.0f, 0.0f, 0.0f),_S187);
+
+#line 1045
+                }
+
+#line 1050
+                break;
+            }
+
+            uint lInstIdx_0 = ((&cq_0)->get_committed_instance_id());
+            uint lPrim_0 = ((&cq_0)->get_committed_primitive_id());
+            float2 lBary_0 = ((&cq_0)->get_committed_triangle_barycentric_coord());
+            float stepT_0 = ((&cq_0)->get_committed_distance());
+            float curT_0 = visLit_1 + stepT_0;
+            float3 lP_0 = specular_2 + _S123 * float3(stepT_0) ;
+            float3 _S253 = lP_0 + _S123 * float3(max(0.0010000000474974513f, stepT_0 * 9.9999997473787516e-05f)) ;
+
+            uint lInst_0 = lInstIdx_0 * 16U;
+            uint lVo_0 = (&kernelContext_23)->instances_0[lInst_0];
+            uint lTri_0 = (&kernelContext_23)->instances_0[lInst_0 + 1U] + 3U * lPrim_0;
+            uint lMatIdx_0 = (&kernelContext_23)->instances_0[lInst_0 + 2U];
+            uint lMi_0 = lMatIdx_0 * 24U;
+            uint li0_0 = (&kernelContext_23)->indices_0[lTri_0] + lVo_0;
+            uint li1_0 = (&kernelContext_23)->indices_0[lTri_0 + 1U] + lVo_0;
+            uint li2_0 = (&kernelContext_23)->indices_0[lTri_0 + 2U] + lVo_0;
+            float lb1_0 = lBary_0.x;
+            float lb2_0 = lBary_0.y;
+            float lb0_0 = 1.0f - lb1_0 - lb2_0;
+
+            uint _S254 = 2U * li0_0;
+
+#line 1073
+            float2 luv0_0 = float2((&kernelContext_23)->uvs_0[_S254], (&kernelContext_23)->uvs_0[_S254 + 1U]);
+            uint _S255 = 2U * li1_0;
+            uint _S256 = 2U * li2_0;
+            float2 ld1_0 = float2((&kernelContext_23)->uvs_0[_S255], (&kernelContext_23)->uvs_0[_S255 + 1U]) - luv0_0;
+            float2 ld2_0 = float2((&kernelContext_23)->uvs_0[_S256], (&kernelContext_23)->uvs_0[_S256 + 1U]) - luv0_0;
+            float2 luv_0 = luv0_0 + float2(lb1_0)  * ld1_0 + float2(lb2_0)  * ld2_0;
+
+            float opL_1 = (&kernelContext_23)->materials_0[lMi_0 + 22U];
+            uint lTexOp_0 = uint((&kernelContext_23)->materials_0[lMi_0 + 23U]);
+            if(lTexOp_0 > 0U)
+            {
+
+#line 1082
+                _S107 = opL_1 > 0.0f;
+
+#line 1082
+            }
+            else
+            {
+
+#line 1082
+                _S107 = false;
+
+#line 1082
+            }
+
+#line 1082
+            if(_S107)
+            {
+
+#line 1082
+                opL_0 = opL_1 * (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[lTexOp_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (luv_0), level((0.0f)))).x;
+
+#line 1082
+            }
+            else
+            {
+
+#line 1082
+                opL_0 = opL_1;
+
+#line 1082
+            }
+
+#line 1088
+            float opL_2 = clamp(opL_0, 0.0f, 1.0f);
+            if(opL_2 < 0.004999999888241291f)
+            {
+
+#line 1031
+                uint _S257 = layer_1 + 1U;
+
+#line 1031
+                specular_2 = _S253;
+
+#line 1031
+                layer_1 = _S257;
+
+#line 1031
+                visLit_1 = curT_0;
+
+#line 1031
+                continue;
+            }
+
+#line 1092
+            uint _S258 = lInst_0 + 4U;
+
+#line 1092
+            float3 _S259 = vertexPos_0(li0_0, &kernelContext_23);
+
+#line 1092
+            float3 _S260 = transformPoint_0(_S258, _S259, &kernelContext_23);
+
+#line 1092
+            float3 _S261 = vertexPos_0(li1_0, &kernelContext_23);
+
+#line 1092
+            float3 _S262 = transformPoint_0(_S258, _S261, &kernelContext_23);
+
+#line 1092
+            float3 _S263 = vertexPos_0(li2_0, &kernelContext_23);
+
+#line 1092
+            float3 _S264 = transformPoint_0(_S258, _S263, &kernelContext_23);
+
+
+            float3 le1_0 = _S262 - _S260;
+            float3 le2_0 = _S264 - _S260;
+
+            thread float ltX_0;
+            thread float2 lbX_0;
+            bool lokX_0 = intersectTriPlane_0(org_1, _S152, _S260, le1_0, le2_0, &ltX_0, &lbX_0);
+
+#line 1098
+            thread float ltY_0;
+            thread float2 lbY_0;
+
+            bool lokY_0 = intersectTriPlane_0(org_1, _S153, _S260, le1_0, le2_0, &ltY_0, &lbY_0);
+
+#line 1101
+            float2 ldUVdx_0;
+            if(lokX_0)
+            {
+
+#line 1102
+                ldUVdx_0 = luv0_0 + float2(lbX_0.x)  * ld1_0 + float2(lbX_0.y)  * ld2_0 - luv_0;
+
+#line 1102
+            }
+            else
+            {
+
+#line 1102
+                ldUVdx_0 = _S171;
+
+#line 1102
+            }
+
+#line 1102
+            float2 ldUVdy_0;
+            if(lokY_0)
+            {
+
+#line 1103
+                ldUVdy_0 = luv0_0 + float2(lbY_0.x)  * ld1_0 + float2(lbY_0.y)  * ld2_0 - luv_0;
+
+#line 1103
+            }
+            else
+            {
+
+#line 1103
+                ldUVdy_0 = _S171;
+
+#line 1103
+            }
+            float llx_0 = length(ldUVdx_0);
+
+#line 1104
+            float2 ldUVdx_1;
+            if(llx_0 > 0.5f)
+            {
+
+#line 1105
+                ldUVdx_1 = ldUVdx_0 * float2((0.5f / llx_0)) ;
+
+#line 1105
+            }
+            else
+            {
+
+#line 1105
+                ldUVdx_1 = ldUVdx_0;
+
+#line 1105
+            }
+            float lly_0 = length(ldUVdy_0);
+
+#line 1106
+            float2 ldUVdy_1;
+            if(lly_0 > 0.5f)
+            {
+
+#line 1107
+                ldUVdy_1 = ldUVdy_0 * float2((0.5f / lly_0)) ;
+
+#line 1107
+            }
+            else
+            {
+
+#line 1107
+                ldUVdy_1 = ldUVdy_0;
+
+#line 1107
+            }
+
+            float3 lNg_0 = normalize(cross(le1_0, le2_0));
+            bool lOut_0 = (dot(lNg_0, _S123)) <= 0.0f;
+            if(lOut_0)
+            {
+
+#line 1111
+                lNout_0 = lNg_0;
+
+#line 1111
+            }
+            else
+            {
+
+#line 1111
+                lNout_0 = - lNg_0;
+
+#line 1111
+            }
+
+#line 1111
+            float3 _S265 = vertexNormal_0(li0_0, &kernelContext_23);
+
+            float3 _S266 = float3(lb0_0)  * _S265;
+
+#line 1113
+            float3 _S267 = vertexNormal_0(li1_0, &kernelContext_23);
+
+#line 1113
+            float3 _S268 = _S266 + float3(lb1_0)  * _S267;
+
+#line 1113
+            float3 _S269 = vertexNormal_0(li2_0, &kernelContext_23);
+
+#line 1113
+            float3 lNsObj_0 = _S268 + float3(lb2_0)  * _S269;
+
+#line 1113
+            float3 lNs_0;
+            if((dot(lNsObj_0, lNsObj_0)) > 9.999999960041972e-13f)
+            {
+
+#line 1114
+                float3 _S270 = transformNormal_0(_S258, lNsObj_0, &kernelContext_23);
+
+                float3 lNs_1 = normalize(_S270);
+                if((dot(lNs_1, lNg_0)) < 0.0f)
+                {
+
+#line 1117
+                    lNs_0 = - lNs_1;
+
+#line 1117
+                }
+                else
+                {
+
+#line 1117
+                    lNs_0 = lNs_1;
+
+#line 1117
+                }
+
+#line 1114
+            }
+            else
+            {
+
+#line 1114
+                lNs_0 = lNg_0;
+
+#line 1114
+            }
+
+#line 1120
+            if(lOut_0)
+            {
+
+#line 1120
+                bg_0 = lNs_0;
+
+#line 1120
+            }
+            else
+            {
+
+#line 1120
+                bg_0 = - lNs_0;
+
+#line 1120
+            }
+
+            float3 lAlb_0 = float3((&kernelContext_23)->materials_0[lMi_0], (&kernelContext_23)->materials_0[lMi_0 + 1U], (&kernelContext_23)->materials_0[lMi_0 + 2U]);
+            uint lTexBase_0 = uint((&kernelContext_23)->materials_0[lMi_0 + 10U]);
+            uint lTexMR_0 = uint((&kernelContext_23)->materials_0[lMi_0 + 11U]);
+            uint lTexEm_0 = uint((&kernelContext_23)->materials_0[lMi_0 + 12U]);
+            uint lTexNm_0 = uint((&kernelContext_23)->materials_0[lMi_0 + 13U]);
+
+#line 1126
+            float3 lAlb_1;
+
+
+            if(lTexBase_0 > 0U)
+            {
+
+#line 1129
+                lAlb_1 = lAlb_0 * (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[lTexBase_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (luv_0), gradient2d((ldUVdx_1), (ldUVdy_1)))).xyz;
+
+#line 1129
+            }
+            else
+            {
+
+#line 1129
+                lAlb_1 = lAlb_0;
+
+#line 1129
+            }
+
+#line 1129
+            float2 lTexRM_0;
+
+            if(lTexMR_0 > 0U)
+            {
+
+#line 1131
+                lTexRM_0 = (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[lTexMR_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (luv_0), gradient2d((ldUVdx_1), (ldUVdy_1)))).yz;
+
+#line 1131
+            }
+            else
+            {
+
+#line 1131
+                lTexRM_0 = _S163;
+
+#line 1131
+            }
+
+#line 1131
+            float3 lTexEmCol_0;
+
+            if(lTexEm_0 > 0U)
+            {
+
+#line 1133
+                lTexEmCol_0 = (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[lTexEm_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (luv_0), gradient2d((ldUVdx_1), (ldUVdy_1)))).xyz;
+
+#line 1133
+            }
+            else
+            {
+
+#line 1133
+                lTexEmCol_0 = _S164;
+
+#line 1133
+            }
+
+#line 1133
+            bool _S271;
+
+#line 1133
+            float3 lN_0;
+
+            if(lTexNm_0 > 0U)
+            {
+                float _S272 = ld1_0.x;
+
+#line 1137
+                float _S273 = ld2_0.y;
+
+#line 1137
+                float _S274 = ld2_0.x;
+
+#line 1137
+                float _S275 = ld1_0.y;
+
+#line 1137
+                float detL_0 = _S272 * _S273 - _S274 * _S275;
+
+#line 1137
+                float3 _S276 = float3(detL_0) ;
+                float3 dPduL_0 = (le1_0 * float3(_S273)  - le2_0 * float3(_S275) ) / _S276;
+                float3 dPdvL_0 = (le2_0 * float3(_S272)  - le1_0 * float3(_S274) ) / _S276;
+                float3 tgL_0 = dPduL_0 - lNs_0 * float3(dot(lNs_0, dPduL_0)) ;
+                if((abs(detL_0)) > 9.99999968265522539e-21f)
+                {
+
+#line 1141
+                    _S271 = (dot(tgL_0, tgL_0)) > 9.99999968265522539e-21f;
+
+#line 1141
+                }
+                else
+                {
+
+#line 1141
+                    _S271 = false;
+
+#line 1141
+                }
+
+#line 1141
+                if(_S271)
+                {
+                    float3 tgL_1 = normalize(tgL_0);
+                    float3 btL_0 = cross(lNs_0, tgL_1);
+                    if((dot(btL_0, dPdvL_0)) > 0.0f)
+                    {
+
+#line 1145
+                        lN_0 = - btL_0;
+
+#line 1145
+                    }
+                    else
+                    {
+
+#line 1145
+                        lN_0 = btL_0;
+
+#line 1145
+                    }
+
+                    float3 ntL_0 = (((&(&kernelContext_23)->texHeap_0->textures_0)->data_0[lTexNm_0 - 1U]).sample(((&kernelContext_23)->texHeap_0->linearSampler_0), (luv_0), gradient2d((ldUVdx_1), (ldUVdy_1)))).xyz * float3(2.0f)  - float3(1.0f) ;
+                    uint _S277 = lMi_0 + 14U;
+
+#line 1148
+                    float3 lNs_2 = normalize(float3((ntL_0.x * (&kernelContext_23)->materials_0[_S277]))  * tgL_1 + float3((ntL_0.y * (&kernelContext_23)->materials_0[_S277]))  * lN_0 + float3(ntL_0.z)  * lNs_0);
+                    if(lOut_0)
+                    {
+
+#line 1149
+                        ns_0 = lNs_2;
+
+#line 1149
+                    }
+                    else
+                    {
+
+#line 1149
+                        ns_0 = - lNs_2;
+
+#line 1149
+                    }
+
+#line 1149
+                    lN_0 = ns_0;
+
+#line 1141
+                }
+                else
+                {
+
+#line 1141
+                    lN_0 = bg_0;
+
+#line 1141
+                }
+
+#line 1135
+            }
+            else
+            {
+
+#line 1135
+                lN_0 = bg_0;
+
+#line 1135
+            }
+
+#line 1152
+            float lWoN_0 = dot(lN_0, wo_0);
+
+#line 1152
+            float3 lN_1;
+            if(lWoN_0 < 0.05000000074505806f)
+            {
+
+#line 1153
+                lN_1 = normalize(lN_0 + wo_0 * float3((0.05000000074505806f - lWoN_0)) );
+
+#line 1153
+            }
+            else
+            {
+
+#line 1153
+                lN_1 = lN_0;
+
+#line 1153
+            }
+
+
+            thread float3 lT_0;
+
+#line 1156
+            thread float3 lB_0;
+            basis_0(lN_1, &lT_0, &lB_0);
+            float _S278 = max(dot(wo_0, lN_1), 9.9999997473787516e-05f);
+
+#line 1158
+            float3 lWoL_0 = float3(dot(wo_0, lT_0), dot(wo_0, lB_0), _S278);
+            float lMetal_0 = (&kernelContext_23)->materials_0[lMi_0 + 6U] * lTexRM_0.y;
+            float lRough_0 = (&kernelContext_23)->materials_0[lMi_0 + 7U] * lTexRM_0.x;
+            float lTrans_0 = (&kernelContext_23)->materials_0[lMi_0 + 8U];
+            float lIor_0 = (&kernelContext_23)->materials_0[lMi_0 + 9U];
+            if(lOut_0)
+            {
+
+#line 1163
+                lEta_0 = lIor_0;
+
+#line 1163
+            }
+            else
+            {
+
+#line 1163
+                lEta_0 = 1.0f / lIor_0;
+
+#line 1163
+            }
+            float lFSel_0 = fresnelDielectric_0(_S278, lEta_0);
+
+            thread Surface_0 lSurf_0;
+            (&lSurf_0)->albedo_0 = lAlb_1;
+            (&lSurf_0)->metallic_0 = lMetal_0;
+            (&lSurf_0)->alpha_3 = max(lRough_0 * lRough_0, 0.0010000000474974513f);
+            (&lSurf_0)->transmission_0 = lTrans_0;
+            (&lSurf_0)->ior_0 = lIor_0;
+            (&lSurf_0)->eta_1 = lEta_0;
+            (&lSurf_0)->fSel_0 = lFSel_0;
+            if(lOut_0)
+            {
+
+#line 1174
+                primOp_1 = (&kernelContext_23)->materials_0[lMi_0 + 15U];
+
+#line 1174
+            }
+            else
+            {
+
+#line 1174
+                primOp_1 = 0.0f;
+
+#line 1174
+            }
+
+#line 1174
+            (&lSurf_0)->coat_0 = primOp_1;
+            uint _S279 = lMi_0 + 16U;
+
+#line 1175
+            (&lSurf_0)->coatAlpha_0 = max((&kernelContext_23)->materials_0[_S279] * (&kernelContext_23)->materials_0[_S279], 0.0010000000474974513f);
+            (&lSurf_0)->coatP_0 = primOp_1 * fresnelDielectric_0(_S278, 1.5f);
+            if(lOut_0)
+            {
+
+#line 1177
+                ns_0 = float3((&kernelContext_23)->materials_0[lMi_0 + 18U], (&kernelContext_23)->materials_0[lMi_0 + 19U], (&kernelContext_23)->materials_0[lMi_0 + 20U]);
+
+#line 1177
+            }
+            else
+            {
+
+#line 1177
+                ns_0 = _S181;
+
+#line 1177
+            }
+
+#line 1177
+            (&lSurf_0)->sheenColor_0 = ns_0;
+            float _S280 = max(ns_0.x, max(ns_0.y, ns_0.z));
+            float _S281 = max((&kernelContext_23)->materials_0[lMi_0 + 17U], 0.070000000298023224f);
+            (&lSurf_0)->sheenAlpha_0 = _S281 * _S281;
+            if(_S280 > 0.0f)
+            {
+
+#line 1181
+                float _S282 = sheenAlbedo_0(_S278, _S281, &kernelContext_23);
+
+#line 1181
+                faceSdf_0 = _S280 * _S282;
+
+#line 1181
+            }
+            else
+            {
+
+#line 1181
+                faceSdf_0 = 0.0f;
+
+#line 1181
+            }
+
+#line 1181
+            (&lSurf_0)->sheenP_0 = faceSdf_0;
+
+#line 1186
+            float3 lEmit_0 = float3((&kernelContext_23)->materials_0[lMi_0 + 3U], (&kernelContext_23)->materials_0[lMi_0 + 4U], (&kernelContext_23)->materials_0[lMi_0 + 5U]) * lTexEmCol_0;
+            float3 _S283 = lP_0 + lNout_0 * _S200;
+
+#line 1187
+            uint _S284 = recvMask_0(lInstIdx_0, &kernelContext_23);
+
+#line 1187
+            li_0 = 0U;
+
+#line 1187
+            float3 lDirect_0 = _S181;
+
+#line 1187
+            float3 lSpec_0 = _S181;
+
+
+            for(;;)
+            {
+
+#line 1190
+                if(li_0 < _S203)
+                {
+                }
+                else
+                {
+
+#line 1190
+                    break;
+                }
+                uint o_11 = li_0 * 16U;
+                uint kind_1 = (&kernelContext_23)->lights_0[o_11];
+                if(kind_1 == 3U)
+                {
+
+#line 1194
+                    _S271 = true;
+
+#line 1194
+                }
+                else
+                {
+
+#line 1194
+                    _S271 = ((&kernelContext_23)->lights_0[o_11 + 14U] & _S284) == 0U;
+
+#line 1194
+                }
+
+#line 1194
+                float3 lDirect_1;
+
+#line 1194
+                float3 lSpec_1;
+
+#line 1194
+                if(_S271)
+                {
+
+#line 1194
+                    lDirect_1 = lDirect_0;
+
+#line 1194
+                    lSpec_1 = lSpec_0;
+                    li_0 = li_0 + 1U;
+
+#line 1195
+                    lDirect_0 = lDirect_1;
+
+#line 1195
+                    lSpec_0 = lSpec_1;
+
+#line 1190
+                    continue;
+                }
+
+#line 1196
+                float3 col_1 = float3((as_type<float>(((&kernelContext_23)->lights_0[o_11 + 1U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 2U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 3U])))) * float3((as_type<float>(((&kernelContext_23)->lights_0[o_11 + 4U])))) ;
+                float3 vec_1 = float3((as_type<float>(((&kernelContext_23)->lights_0[o_11 + 5U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 6U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 7U]))));
+
+
+
+                if(kind_1 == 1U)
+                {
+
+#line 1201
+                    wi_1 = - normalize(vec_1);
+
+#line 1201
+                    dist_0 = 1.00000001504746622e+30f;
+
+#line 1201
+                    liRad_0 = col_1;
+
+#line 1201
+                }
+                else
+                {
+
+#line 1209
+                    float3 toL_3 = vec_1 - lP_0;
+                    float _S285 = max(dot(toL_3, toL_3), 9.99999993922529029e-09f);
+                    float dist_4 = sqrt(_S285);
+                    float3 wi_5 = toL_3 / float3(dist_4) ;
+                    float3 liRad_2 = col_1 / float3(_S285) ;
+                    uint _S286 = o_11 + 15U;
+
+#line 1214
+                    if((&kernelContext_23)->lights_0[_S286] != 0U)
+                    {
+
+#line 1214
+                        float _S287 = iesFactor_0((&kernelContext_23)->lights_0[_S286] - 1U, - wi_5, &kernelContext_23);
+
+#line 1214
+                        wi_1 = liRad_2 * float3(_S287) ;
+
+#line 1214
+                    }
+                    else
+                    {
+
+#line 1214
+                        wi_1 = liRad_2;
+
+#line 1214
+                    }
+
+                    if(kind_1 == 2U)
+                    {
+
+                        float att_1 = saturate(dot(float3((as_type<float>(((&kernelContext_23)->lights_0[o_11 + 8U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 9U]))), (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 10U])))), - wi_5) * (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 11U]))) + (as_type<float>(((&kernelContext_23)->lights_0[o_11 + 12U]))));
+
+#line 1219
+                        liRad_0 = wi_1 * float3((att_1 * att_1)) ;
+
+#line 1216
+                    }
+                    else
+                    {
+
+#line 1216
+                        liRad_0 = wi_1;
+
+#line 1216
+                    }
+
+#line 1216
+                    wi_1 = wi_5;
+
+#line 1216
+                    dist_0 = dist_4;
+
+#line 1201
+                }
+
+#line 1223
+                float c_3 = dot(lN_1, wi_1);
+                if(c_3 > 0.0f)
+                {
+
+#line 1224
+                    float _S288 = shadowTransmittance_0(_S283, wi_1, dist_0 * 0.99900001287460327f, &kernelContext_23);
+
+
+                    if(_S288 > 0.0f)
+                    {
+                        float3 wiL_4 = float3(dot(wi_1, lT_0), dot(wi_1, lB_0), c_3);
+
+#line 1229
+                        thread Surface_0 _S289 = lSurf_0;
+
+#line 1229
+                        Lobes_0 _S290 = evalLobes_0(&_S289, lWoL_0, wiL_4, &kernelContext_23);
+
+#line 1229
+                        float3 _S291 = float3(_S288) ;
+
+
+                        float3 lSpec_2 = lSpec_0 + _S290.specular_0 * liRad_0 * _S291;
+
+#line 1232
+                        lDirect_1 = lDirect_0 + _S290.diffuse_0 * liRad_0 * _S291;
+
+#line 1232
+                        lSpec_1 = lSpec_2;
+
+#line 1227
+                    }
+                    else
+                    {
+
+#line 1227
+                        lDirect_1 = lDirect_0;
+
+#line 1227
+                        lSpec_1 = lSpec_0;
+
+#line 1227
+                    }
+
+#line 1224
+                }
+                else
+                {
+
+#line 1224
+                    lDirect_1 = lDirect_0;
+
+#line 1224
+                    lSpec_1 = lSpec_0;
+
+#line 1224
+                }
+
+#line 1190
+                li_0 = li_0 + 1U;
+
+#line 1190
+                lDirect_0 = lDirect_1;
+
+#line 1190
+                lSpec_0 = lSpec_1;
+
+#line 1190
+            }
+
+#line 1236
+            if(_S238)
+            {
+
+#line 1236
+                if(hasEnv_0)
+                {
+
+#line 1236
+                    _S271 = true;
+
+#line 1236
+                }
+                else
+                {
+
+#line 1236
+                    _S271 = any(sky_0 > (float3(0.0f) ));
+
+#line 1236
+                }
+
+#line 1236
+            }
+            else
+            {
+
+#line 1236
+                _S271 = false;
+
+#line 1236
+            }
+
+#line 1236
+            if(_S271)
+            {
+
+                if(hasEnv_0)
+                {
+
+#line 1239
+                    float3 _S292 = envRadiance_0(lN_1, &kernelContext_23);
+
+#line 1239
+                    float3 _S293 = float3(0.5f)  * _S292;
+
+#line 1239
+                    float3 _S294 = envRadiance_0(normalize(lN_1 + lT_0), &kernelContext_23);
+
+#line 1239
+                    float3 _S295 = float3(0.25f) ;
+
+#line 1239
+                    float3 _S296 = _S293 + _S295 * _S294;
+
+#line 1239
+                    float3 _S297 = envRadiance_0(normalize(lN_1 + lB_0), &kernelContext_23);
+
+#line 1239
+                    wi_1 = _S296 + _S295 * _S297;
+
+#line 1239
+                }
+                else
+                {
+
+#line 1239
+                    wi_1 = sky_0;
+
+#line 1239
+                }
+
+                if(hasEnv_0)
+                {
+
+#line 1241
+                    float3 _S298 = envRadiance_0(reflect(- wo_0, lN_1), &kernelContext_23);
+
+#line 1241
+                    liRad_0 = _S298;
+
+#line 1241
+                }
+                else
+                {
+
+#line 1241
+                    liRad_0 = sky_0;
+
+#line 1241
+                }
+
+#line 1241
+                float3 _S299 = float3(_S237) ;
+
+#line 1246
+                float3 lSpec_3 = lSpec_0 + _S299 * clamp(schlick_0(mix(float3(lFSel_0) , lAlb_1, float3(lMetal_0) ), _S278) * float3((1.0f - lRough_0 * 0.64999997615814209f))  + float3((&lSurf_0)->coatP_0) , _S181, _S164) * liRad_0;
+
+#line 1246
+                wi_1 = _S299 * float3(((1.0f - lMetal_0) * (1.0f - lTrans_0) * (1.0f - lFSel_0)))  * lAlb_1 * wi_1;
+
+#line 1246
+                liRad_0 = lSpec_3;
+
+#line 1236
+            }
+            else
+            {
+
+#line 1236
+                wi_1 = _S181;
+
+#line 1236
+                liRad_0 = lSpec_0;
+
+#line 1236
+            }
+
+#line 1236
+            float3 _S300 = float3((visTotal_1 * opL_2)) ;
+
+#line 1250
+            float3 directDiffuse_4 = directDiffuse_2 + _S300 * lDirect_0;
+            float3 indirectDiffuse_2 = directDiffuse_1 + _S300 * wi_1;
+            float3 specular_9 = specular_3 + _S300 * liRad_0;
+            float3 emission_5 = emission_3 + _S300 * lEmit_0;
+            float remain_0 = visTotal_1 * (1.0f - opL_2);
+
+#line 1254
+            bool _S301;
+
+            if(!promotedGuide_0)
+            {
+
+#line 1256
+                _S301 = opL_2 >= 0.44999998807907104f;
+
+#line 1256
+            }
+            else
+            {
+
+#line 1256
+                _S301 = false;
+
+#line 1256
+            }
+
+#line 1256
+            bool promotedGuide_1;
+
+#line 1256
+            if(_S301)
+            {
+                float lDepth_0 = max(curT_0, 0.0f) * - camDir_1.z;
+                *((&kernelContext_23)->albedoDepth_0+_S182) = lAlb_1.x;
+                *((&kernelContext_23)->albedoDepth_0+_S183) = lAlb_1.y;
+                *((&kernelContext_23)->albedoDepth_0+_S184) = lAlb_1.z;
+                *((&kernelContext_23)->albedoDepth_0+_S185) = lDepth_0;
+                (&kernelContext_23)->texGuideOut_0.write(float4(lN_1, lDepth_0),_S187);
+                uint _S302 = lInstIdx_0 + 1U;
+
+#line 1264
+                uint _S303 = lMatIdx_0 + 1U;
+
+#line 1264
+                (&kernelContext_23)->texIdsOut_0.write(uint4(_S302, _S303, int(0), int(0)),_S187);
+                if(fullGbuf_0)
+                {
+                    uint _S304 = 3U * pixel_2;
+
+#line 1267
+                    *((&kernelContext_23)->normalsOut_0+_S304) = lN_1.x;
+                    *((&kernelContext_23)->normalsOut_0+(_S304 + 1U)) = lN_1.y;
+                    *((&kernelContext_23)->normalsOut_0+(_S304 + 2U)) = lN_1.z;
+                    *((&kernelContext_23)->objectIds_0+pixel_2) = _S302;
+                    *((&kernelContext_23)->materialIds_0+pixel_2) = _S303;
+
+#line 1265
+                }
+
+#line 1265
+                promotedGuide_1 = true;
+
+#line 1256
+            }
+            else
+            {
+
+#line 1256
+                promotedGuide_1 = promotedGuide_0;
+
+#line 1256
+            }
+
+#line 1275
+            if(opL_2 >= 0.99500000476837158f)
+            {
+
+#line 1275
+                directDiffuse_2 = directDiffuse_4;
+
+#line 1275
+                directDiffuse_1 = indirectDiffuse_2;
+
+#line 1275
+                specular_3 = specular_9;
+
+#line 1275
+                emission_3 = emission_5;
+                break;
+            }
+
+#line 1276
+            promotedGuide_0 = promotedGuide_1;
+
+#line 1276
+            visTotal_1 = remain_0;
+
+#line 1276
+            emission_3 = emission_5;
+
+#line 1276
+            directDiffuse_2 = directDiffuse_4;
+
+#line 1276
+            directDiffuse_1 = indirectDiffuse_2;
+
+#line 1276
+            specular_3 = specular_9;
+
+#line 1031
+            uint _S257 = layer_1 + 1U;
+
+#line 1031
+            specular_2 = _S253;
+
+#line 1031
+            layer_1 = _S257;
+
+#line 1031
+            visLit_1 = curT_0;
+
+#line 1031
+        }
+
+#line 1020
+    }
+    else
+    {
+
+#line 1020
+        emission_3 = emission_2;
+
+#line 1020
+    }
+
+#line 1280
+    float3 total_0 = directDiffuse_2 + directDiffuse_1 + specular_3 + emission_3;
+    uint _S305 = 3U * pixel_2;
+
+#line 1281
+    *((&kernelContext_23)->beautyOut_0+_S305) = total_0.x;
+    *((&kernelContext_23)->beautyOut_0+(_S305 + 1U)) = total_0.y;
+    *((&kernelContext_23)->beautyOut_0+(_S305 + 2U)) = total_0.z;
     if(visTotal_2 > 9.99999997475242708e-07f)
     {
 
-#line 1009
-        dist_0 = clamp(visLit_2 / visTotal_2, 0.0f, 1.0f);
+#line 1284
+        visTotal_1 = clamp(visLit_2 / visTotal_2, 0.0f, 1.0f);
 
-#line 1009
+#line 1284
     }
     else
     {
 
-#line 1009
-        dist_0 = 1.0f;
+#line 1284
+        visTotal_1 = 1.0f;
 
-#line 1009
+#line 1284
     }
-    (&kernelContext_23)->texDirectOut_0.write(float4(directDiffuse_2, dist_0),_S182);
-    (&kernelContext_23)->texIndirectOut_0.write(float4(wi_1, 0.0f),_S182);
-    (&kernelContext_23)->texSpecOut_0.write(float4(specular_3, 0.0f),_S182);
-    (&kernelContext_23)->texEmissiveOut_0.write(float4(emission_2, 0.0f),_S182);
+    (&kernelContext_23)->texDirectOut_0.write(float4(directDiffuse_2, visTotal_1),_S187);
+    (&kernelContext_23)->texIndirectOut_0.write(float4(directDiffuse_1, 0.0f),_S187);
+    (&kernelContext_23)->texSpecOut_0.write(float4(specular_3, 0.0f),_S187);
+    (&kernelContext_23)->texEmissiveOut_0.write(float4(emission_3, 0.0f),_S187);
 
     if(writeLighting_0)
     {
 
-#line 1015
-        thread array<SlotAccum_0, int(4)> _S246 = slots_2;
+#line 1290
+        thread array<SlotAccum_0, int(4)> _S306 = slots_2;
 
-#line 1015
-        writeLightingFull_0(pixel_2, directDiffuse_2, wi_1, specular_3, emission_2, visLit_2, visTotal_2, &_S246, &kernelContext_23);
+#line 1290
+        writeLightingFull_0(pixel_2, directDiffuse_2, directDiffuse_1, specular_3, emission_3, visLit_2, visTotal_2, &_S306, &kernelContext_23);
 
-#line 1015
+#line 1290
     }
 
     return;

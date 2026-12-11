@@ -7,7 +7,7 @@ reports `False` when the scene's structure changed, so the caller rebuilds.
 import numpy as np
 
 from . import camera as camera_mod
-from . import convert, lights, materials, stylization, units, world as world_mod
+from . import convert, lights, materials, node_eval, stylization, units, world as world_mod
 
 GEOMETRY = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
 
@@ -43,13 +43,20 @@ class Sync:
     def mesh_key(self, ob):
         orig = ob.original
         data = orig.data.name_full if orig.data is not None else orig.name_full
-        # Modifiers make the evaluated mesh per object even when the data is shared; UDIM materials
-        # move the UVs, so objects sharing the mesh with other materials get their own copy.
-        udim = tuple(
-            (m.name_full, lay[1:]) for m in (s.material for s in ob.material_slots)
-            if m is not None and (lay := self.materials.udim_layout(m)) is not None
-        )
-        return ((data, orig.name_full) if len(orig.modifiers) else (data,)) + udim
+        # Modifiers make the evaluated mesh per object even when the data is shared; UDIM or
+        # Generated/Mapping materials transform the UVs, so objects with distinct mappings stay separate.
+        extras = []
+        for s in ob.material_slots:
+            m = s.material
+            if m is None:
+                continue
+            lay = self.materials.udim_layout(m)
+            if lay is not None:
+                extras.append(("udim", m.name_full, lay[1:]))
+            mp = node_eval.find_uv_mapping(m)
+            if mp is not None:
+                extras.append(("map", m.name_full, mp[0], tuple(mp[1].tolist()), tuple(mp[2].tolist()), tuple(mp[3].tolist()), mp[4]))
+        return ((data, orig.name_full) if len(orig.modifiers) else (data,)) + tuple(extras)
 
     # -- geometry -------------------------------------------------------------------------------
 
@@ -94,11 +101,32 @@ class Sync:
                     sdf_attr.data.foreach_get("color", vals)
                     face_sdf = vals.reshape(-1, 4)[idx, 0]
             parts = []
+            # Bounding box in local space for Blender's `Generated` texture coordinates (`[0, 1]^3`).
+            bb_min = co.min(axis=0) if len(co) else np.zeros(3, np.float32)
+            bb_span = np.maximum(co.max(axis=0) - bb_min, 1e-6) if len(co) else np.ones(3, np.float32)
             for s in np.unique(slot):
                 sel = np.repeat(slot == s, 3)
+                bmat = self.slot_blender_material(ob, int(s))
+                mp = node_eval.find_uv_mapping(bmat)
                 part_uvs = None if uvs is None else np.ascontiguousarray(uvs[sel])
+                if mp is not None:
+                    kind, loc, rot, scale, proj = mp
+                    if kind == "GENERATED":
+                        gen = (co[tv[sel]] - bb_min[None, :]) / bb_span[None, :]
+                        mapped = node_eval.apply_mapping_3d(gen, loc, rot, scale)
+                        part_uvs = node_eval.project_uvs(mapped, normals[sel], proj)
+                    elif kind == "OBJECT":
+                        mapped = node_eval.apply_mapping_3d(co[tv[sel]], loc, rot, scale)
+                        part_uvs = node_eval.project_uvs(mapped, normals[sel], proj)
+                    elif kind == "UV" and part_uvs is not None:
+                        uv3 = np.concatenate([part_uvs, np.zeros((len(part_uvs), 1), np.float32)], axis=1)
+                        part_uvs = node_eval.apply_mapping_3d(uv3, loc, rot, scale)[:, :2]
+                elif part_uvs is None and len(co):
+                    # Mesh has no UV map: synthesize Generated [0, 1] planar UVs so image/normal maps work.
+                    gen = (co[tv[sel]] - bb_min[None, :]) / bb_span[None, :]
+                    part_uvs = np.ascontiguousarray(gen[:, :2], np.float32)
                 part_sdf = None if face_sdf is None else np.ascontiguousarray(face_sdf[sel])
-                layout = self.materials.udim_layout(self.slot_blender_material(ob, int(s)))
+                layout = self.materials.udim_layout(bmat)
                 if layout is not None and part_uvs is not None:
                     part_uvs = materials.atlas_uvs(part_uvs, layout[1], layout[2])
                 if part_uvs is not None:
@@ -127,9 +155,10 @@ class Sync:
             ]
         mat = convert.matrix(inst.matrix_world)
         recs = []
+        orig_ob = ob.original
         for mesh, slot in self.mesh_cache[mk]:
             idx = self.scene.add_instance(mesh, self.slot_material(ob, slot), mat)
-            recs.append((idx, mesh, slot, ob))
+            recs.append((idx, mesh, slot, orig_ob))
         self.instances[key] = recs
 
     # -- the whole scene ------------------------------------------------------------------------
@@ -143,7 +172,7 @@ class Sync:
                 self.add_geometry(depsgraph, inst)
             elif ob.type == "LIGHT":
                 key = self.instance_key(inst)
-                self.light_obs[key] = ob
+                self.light_obs[key] = ob.original
                 if ob.data.type == "AREA":
                     self.lights[key] = ("area", lights.area_signature(ob.data), lights.add_area(self.scene, ob, self.warn))
                 else:

@@ -169,7 +169,7 @@ struct pixelInput_0
         }
 
 #line 77
-        if(op_1 < 0.5f)
+        if(op_1 < 0.004999999888241291f)
         {
 
 #line 78
