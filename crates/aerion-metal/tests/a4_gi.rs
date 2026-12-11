@@ -108,8 +108,40 @@ fn cornell_box_multi_bounce_gi_approaches_verion_reference_and_bleeds_color() {
     let ceil_gi = region_mean(&img_gi, w as usize, 40, 8, 90, 24);
     let ceil_ref = region_mean(&pt_ref, w as usize, 40, 8, 90, 24);
 
+    // Glass sphere pixels (materials with transmission > 0.5): must refract the room instead of rendering black!
+    let (_, aov) = renderer.read_aovs().expect("aerion aovs");
+    let mut glass_gi = [0.0f64; 3];
+    let mut glass_ref = [0.0f64; 3];
+    let mut glass_abs = 0.0f64;
+    let mut glass_cnt = 0usize;
+    for (idx, &mat_id) in aov.material_id.iter().enumerate() {
+        if mat_id == 0 {
+            continue;
+        }
+        let mat = &scene.materials()[mat_id as usize - 1];
+        if mat.base.transmission > 0.5 {
+            for c in 0..3 {
+                let g = f64::from(img_gi[idx][c].min(2.0));
+                let r = f64::from(pt_ref[idx][c].min(2.0));
+                glass_gi[c] += g;
+                glass_ref[c] += r;
+                glass_abs += (g - r).abs();
+            }
+            glass_cnt += 1;
+        }
+    }
+    assert!(
+        glass_cnt > 100,
+        "expected glass sphere pixels in Cornell Box"
+    );
+    for c in 0..3 {
+        glass_gi[c] /= glass_cnt as f64;
+        glass_ref[c] /= glass_cnt as f64;
+    }
+    let glass_mae = glass_abs / (glass_cnt * 3) as f64;
+
     eprintln!(
-        "[aerion A4 Cornell 256] mae_vs_pt: direct_only={mae_direct:.4} -> hybrid_gi={mae_gi:.4} ({:.2}x closer)\n  ceiling bounce: direct={ceil_direct:.3?} gi={ceil_gi:.3?} pt_ref={ceil_ref:.3?}",
+        "[aerion A4 Cornell 256] mae_vs_pt: direct_only={mae_direct:.4} -> hybrid_gi={mae_gi:.4} ({:.2}x closer)\n  ceiling bounce: direct={ceil_direct:.3?} gi={ceil_gi:.3?} pt_ref={ceil_ref:.3?}\n  glass sphere ({glass_cnt} px): gi={glass_gi:.3?} pt_ref={glass_ref:.3?} mae={glass_mae:.4}",
         mae_direct / mae_gi.max(1e-5)
     );
 
@@ -126,6 +158,11 @@ fn cornell_box_multi_bounce_gi_approaches_verion_reference_and_bleeds_color() {
     assert!(
         ceil_gi[0] > ceil_gi[1] && ceil_gi[0] > ceil_gi[2],
         "expected red wall color bleeding on left ceiling: {ceil_gi:?}"
+    );
+    // Glass refraction must transmit interior light close to Verion PT (never pitch black).
+    assert!(
+        glass_gi[1] > glass_ref[1] * 0.70 && glass_mae < 0.08,
+        "glass sphere too dark or far from PT reference: gi={glass_gi:?} ref={glass_ref:?} mae={glass_mae:.4}"
     );
 }
 
