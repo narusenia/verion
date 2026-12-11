@@ -125,6 +125,7 @@ struct GraphKey {
     upscale: bool,
     compose: bool,
     stylized: bool,
+    post: bool,
 }
 
 struct FrameGraph {
@@ -275,6 +276,7 @@ struct FrameOutputs {
     write_lighting: bool,
     temporal_enabled: bool,
     stylized: bool,
+    post: bool,
     /// Raw single-frame resolve outputs at internal `(low_w, low_h)`.
     raw_beauty: Obj<dyn MTLBuffer>,
     raw_lighting: Obj<dyn MTLBuffer>,
@@ -308,6 +310,7 @@ impl FrameOutputs {
         need_lighting: bool,
         temporal_enabled: bool,
         stylized: bool,
+        post: bool,
     ) -> Result<Self, Error> {
         let hi_px = (width.max(1) as usize) * (height.max(1) as usize);
         let lo_px = (low_w.max(1) as usize) * (low_h.max(1) as usize);
@@ -376,8 +379,13 @@ impl FrameOutputs {
         } else {
             4
         };
+        let post_bytes = if post {
+            hi_px * 3 * size_of::<f32>()
+        } else {
+            4
+        };
         let out_color = alloc_private(ctx, sty_bytes)?;
-        let out_beauty = alloc_shared(ctx, sty_bytes)?;
+        let out_beauty = alloc_shared(ctx, post_bytes)?;
 
         Ok(Self {
             width,
@@ -387,6 +395,7 @@ impl FrameOutputs {
             write_lighting: need_lighting,
             temporal_enabled,
             stylized,
+            post,
             raw_beauty,
             raw_lighting,
             raw_direct,
@@ -709,6 +718,8 @@ impl AerionRenderer {
         let gi_on = opts.gi.enabled;
         let temporal_on = opts.temporal.enabled;
         let compose = temporal_on || upscaling;
+        let dof_coc = stylize::dof_coc_scale(scene, h);
+        let post_on = opts.stylized || opts.grade.has_effects() || dof_coc > 0.0;
         let atrous_iters = if temporal_on {
             opts.temporal.atrous_iterations.min(3)
         } else {
@@ -726,6 +737,7 @@ impl AerionRenderer {
             temporal_on,
             atrous_iters > 0,
             opts.stylized,
+            post_on,
         )?;
         if cull_on {
             self.cull_pipes
@@ -809,7 +821,7 @@ impl AerionRenderer {
                 self.clear_gi_cache = true;
             }
         }
-        if opts.stylized {
+        if post_on {
             let rev = scene.revisions();
             let stale = self.stylize_tables.as_ref().is_none_or(|t| {
                 t.stylization_rev != rev.stylization || t.materials_rev != rev.material
@@ -942,11 +954,15 @@ impl AerionRenderer {
 
         let pixels = (w as usize) * (h as usize);
         let ambient_groups = (pixels as u32).div_ceil(64);
-        let sty_params: [u32; STYLIZE_PARAM_WORDS] = if opts.stylized {
+        let mut sty_params: [u32; STYLIZE_PARAM_WORDS] = if post_on {
             stylize::stylize_params(scene, w, h, 1, false, &opts.grade, ambient_groups)
         } else {
             [0; STYLIZE_PARAM_WORDS]
         };
+        if post_on {
+            sty_params[33] = dof_coc.to_bits();
+            sty_params[35] = u32::from(opts.stylized) | ((self.frame_index & 0x00FF_FFFF) << 8);
+        }
 
         let cur_slot = if temporal_on { self.cur_slot } else { 0 };
         let prev_slot = if temporal_on { 1 - cur_slot } else { 0 };
@@ -1523,6 +1539,13 @@ impl AerionRenderer {
                 let pipes = sty_pipes.ok_or(Error::Resource("stylize pipelines"))?;
                 let tables = sty_tables.ok_or(Error::Resource("stylize tables"))?;
                 let fin_gbuf = select_native_gbuf(outs, cur_slot);
+                let post_in = if opts.stylized {
+                    &outs.out_color
+                } else if compose {
+                    &outs.final_beauty
+                } else {
+                    &outs.raw_beauty
+                };
 
                 let enc = pass
                     .cmd
@@ -1536,7 +1559,7 @@ impl AerionRenderer {
                         size_of_val(&sty_params),
                         0,
                     );
-                    enc.setBuffer_offset_atIndex(Some(&outs.out_color), 0, 1);
+                    enc.setBuffer_offset_atIndex(Some(post_in), 0, 1);
                     enc.setBuffer_offset_atIndex(Some(&fin_gbuf.normals), 0, 2);
                     enc.setBuffer_offset_atIndex(Some(&fin_gbuf.albedo_depth), 0, 3);
                     enc.setBuffer_offset_atIndex(Some(&fin_gbuf.object_ids), 0, 4);
@@ -1613,7 +1636,7 @@ impl AerionRenderer {
             return Vec::new();
         };
         let pixels = (outs.width as usize) * (outs.height as usize);
-        let src = if outs.stylized {
+        let src = if outs.post {
             &outs.out_beauty
         } else if self.last_composed {
             &outs.final_beauty
@@ -1712,6 +1735,7 @@ impl AerionRenderer {
         temporal: bool,
         atrous: bool,
         stylized: bool,
+        post: bool,
     ) -> Result<(), Error> {
         let upscale = low_w != width || low_h != height;
         let compose = temporal || upscale;
@@ -1727,6 +1751,7 @@ impl AerionRenderer {
             upscale,
             compose,
             stylized,
+            post,
         };
         if self.graph.as_ref().is_none_or(|g| g.key != key) {
             let mut g = RenderGraph::new();
@@ -1829,13 +1854,18 @@ impl AerionRenderer {
                 None
             };
 
-            let (p_stylize, p_post) = if stylized {
+            let p_stylize = if stylized {
                 let sty_tok = g.add_transient("stylized_color", ResourceKind::Buffer { bytes: 4 });
                 let p_s = g.add_pass("stylize", PassKind::Compute, vec![cur_tok], vec![sty_tok]);
-                let p_p = g.add_pass("postprocess", PassKind::Compute, vec![sty_tok], vec![]);
-                (Some(p_s), Some(p_p))
+                cur_tok = sty_tok;
+                Some(p_s)
             } else {
-                (None, None)
+                None
+            };
+            let p_post = if post {
+                Some(g.add_pass("postprocess", PassKind::Compute, vec![cur_tok], vec![]))
+            } else {
+                None
             };
 
             let compiled = g
@@ -1870,6 +1900,7 @@ impl AerionRenderer {
                 || o.write_lighting != need_lighting
                 || o.temporal_enabled != temporal
                 || o.stylized != stylized
+                || o.post != post
         });
         if realloc {
             self.outputs = Some(FrameOutputs::allocate(
@@ -1881,6 +1912,7 @@ impl AerionRenderer {
                 need_lighting,
                 temporal,
                 stylized,
+                post,
             )?);
             self.has_history = false;
             self.hiz_valid = false;

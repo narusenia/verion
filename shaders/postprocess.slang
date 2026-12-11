@@ -15,8 +15,69 @@ StructuredBuffer<uint> stylizeTexInfo;
 StructuredBuffer<float> stylizeTexels;
 
 static const uint HEADER_WORDS = 20;
+static const float GOLDEN_ANGLE = 2.39996323;
 
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+float grainNoise(uint idx)
+{
+    uint state = idx * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    uint h = (word >> 22u) ^ word;
+    return float(h >> 8u) * (1.0 / 16777216.0) * 2.0 - 1.0;
+}
+
+float cocPixels(float depth, float focus, float cocScale)
+{
+    // Sky / background (`depth <= 0`) sits at infinity -> CoC = cocScale / focus.
+    float d = depth > 1.0e-5 ? depth : 1.0e6;
+    return clamp(cocScale * abs(d - focus) / max(d * focus, 1.0e-5), 0.0, 24.0);
+}
+
+// Depth-aware 24-tap Vogel spiral Bokeh Depth-of-Field matching Verion's thin-lens CoC.
+float3 evalBokehDof(uint w, uint h, uint2 tid, uint pixel, float focus, float cocScale)
+{
+    float myDepth = albedoDepth[4u * pixel + 3u];
+    float myZ = myDepth > 1.0e-5 ? myDepth : 1.0e6;
+    float c0 = cocPixels(myDepth, focus, cocScale);
+    float fgProbe = min(cocScale * 0.08, 12.0);
+    float radius = max(c0, fgProbe);
+    float3 centerCol = float3(inColor[3u * pixel], inColor[3u * pixel + 1u], inColor[3u * pixel + 2u]);
+    if (radius < 0.35)
+        return centerCol;
+
+    float3 sum = centerCol;
+    float wSum = 1.0;
+    const uint TAPS = 24u;
+    float invTaps = 1.0 / float(TAPS);
+
+    for (uint s = 0u; s < TAPS; s++)
+    {
+        float rNorm = sqrt((float(s) + 0.5) * invTaps);
+        float dist = rNorm * radius;
+        float ang = float(s) * GOLDEN_ANGLE;
+        int sx = clamp(int(round(float(tid.x) + cos(ang) * dist)), 0, int(w) - 1);
+        int sy = clamp(int(round(float(tid.y) + sin(ang) * dist)), 0, int(h) - 1);
+        uint j = uint(sy) * w + uint(sx);
+        float sDepth = albedoDepth[4u * j + 3u];
+        float sZ = sDepth > 1.0e-5 ? sDepth : 1.0e6;
+        float cS = cocPixels(sDepth, focus, cocScale);
+
+        // Foreground out-of-focus bleeds over sharper background; sharper foreground never leaks into blurry background.
+        bool isFg = sZ < myZ * 0.98;
+        float effCoc = isFg ? cS : min(c0, cS * 1.35 + 0.5);
+        float wt = effCoc > 0.25 ? smoothstepRust(dist - 0.5, dist + 0.5, effCoc) : 0.0;
+        if (wt > 1.0e-4)
+        {
+            float3 sc = float3(inColor[3u * j], inColor[3u * j + 1u], inColor[3u * j + 2u]);
+            // Slight bokeh highlight energy preservation (cats-eye / bright point bokeh).
+            float bokehW = wt * (1.0 + min(lum(sc), 4.0) * 0.15);
+            sum += sc * bokehW;
+            wSum += bokehW;
+        }
+    }
+    return sum / max(wSum, 1.0e-5);
+}
 
 float smoothstepRust(float e0, float e1, float x)
 {
@@ -89,9 +150,25 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= w || tid.y >= h)
         return;
     uint pixel = tid.y * w + tid.x;
+    float dofScale = asfloat(stylizeParams[33]);
+    float dofFocus = asfloat(stylizeParams[34]);
     float ca = asfloat(stylizeParams[27]);
     float3 col;
-    if (ca > 0.0)
+    if (dofScale > 0.0)
+    {
+        col = evalBokehDof(w, h, tid.xy, pixel, dofFocus, dofScale);
+        if (ca > 0.0)
+        {
+            float nx = (float(tid.x) + 0.5) / float(w) * 2.0 - 1.0;
+            float ny = (float(tid.y) + 0.5) / float(h) * 2.0 - 1.0;
+            float sx = nx * ca;
+            float sy = ny * ca;
+            float cr = sampleColor(w, h, float(tid.x) + sx, float(tid.y) + sy).x;
+            float cb = sampleColor(w, h, float(tid.x) - sx, float(tid.y) - sy).z;
+            col = float3(lerp(col.x, cr, 0.65), col.y, lerp(col.z, cb, 0.65));
+        }
+    }
+    else if (ca > 0.0)
     {
         float nx = (float(tid.x) + 0.5) / float(w) * 2.0 - 1.0;
         float ny = (float(tid.y) + 0.5) / float(h) * 2.0 - 1.0;
@@ -105,6 +182,29 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
     else
     {
         col = float3(inColor[3u * pixel], inColor[3u * pixel + 1u], inColor[3u * pixel + 2u]);
+    }
+
+    float sharpenAmt = asfloat(stylizeParams[32]);
+    if (sharpenAmt > 0.0)
+    {
+        uint xm = tid.x > 0u ? tid.x - 1u : 0u;
+        uint xp = min(tid.x + 1u, w - 1u);
+        uint ym = tid.y > 0u ? tid.y - 1u : 0u;
+        uint yp = min(tid.y + 1u, h - 1u);
+        uint jL = 3u * (tid.y * w + xm);
+        uint jR = 3u * (tid.y * w + xp);
+        uint jU = 3u * (ym * w + tid.x);
+        uint jD = 3u * (yp * w + tid.x);
+        float3 cL = float3(inColor[jL], inColor[jL + 1u], inColor[jL + 2u]);
+        float3 cR = float3(inColor[jR], inColor[jR + 1u], inColor[jR + 2u]);
+        float3 cU = float3(inColor[jU], inColor[jU + 1u], inColor[jU + 2u]);
+        float3 cD = float3(inColor[jD], inColor[jD + 1u], inColor[jD + 2u]);
+        float3 c0 = float3(inColor[3u * pixel], inColor[3u * pixel + 1u], inColor[3u * pixel + 2u]);
+        float3 avg = 0.25 * (cL + cR + cU + cD);
+        float3 lo = min(c0, min(min(cL, cR), min(cU, cD)));
+        float3 hi = max(c0, max(max(cL, cR), max(cU, cD)));
+        float3 sharp = col + (col - avg) * (sharpenAmt * 1.5);
+        col = max(clamp(sharp, lo * 0.85, hi * 1.15), float3(0.0));
     }
 
     float bloomIntensity = asfloat(stylizeParams[24]);
@@ -138,8 +238,9 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
             col += sum * (bloomIntensity / wsum);
     }
 
+    uint postFlags = stylizeParams[35];
     uint id = materialIds[pixel];
-    if (id > 0u && id <= stylizeParams[21])
+    if ((postFlags & 1u) != 0u && id > 0u && id <= stylizeParams[21])
     {
         uint ho = (id - 1u) * HEADER_WORDS;
         if (stylizeHeaders[ho + 8] != 0u)
@@ -237,9 +338,35 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
         float gain = asfloat(stylizeParams[16]);
         float sat = asfloat(stylizeParams[17]);
         float3 wb = float3(asfloat(stylizeParams[18]), asfloat(stylizeParams[19]), asfloat(stylizeParams[20]));
+        float contrast = asfloat(stylizeParams[28]);
         float3 c = col * gain * wb;
+        if (abs(contrast - 1.0) > 1.0e-5)
+            c = 0.18 * pow(max(c / 0.18, float3(0.0)), float3(contrast));
         float l = lum(c);
         col = max(l + (c - l) * sat, float3(0.0));
+    }
+
+    float vig = asfloat(stylizeParams[29]);
+    if (vig > 0.0)
+    {
+        float smooth = clamp(asfloat(stylizeParams[30]), 0.05, 1.0);
+        float nx = (float(tid.x) + 0.5) / float(w) * 2.0 - 1.0;
+        float ny = (float(tid.y) + 0.5) / float(h) * 2.0 - 1.0;
+        float dist = sqrt(nx * nx + ny * ny);
+        float edge0 = max(1.15 - smooth, 0.0);
+        float edge1 = edge0 + max(smooth, 0.1) * 0.9;
+        float v = smoothstepRust(edge0, edge1, dist);
+        col *= max(1.0 - vig * v, 0.0);
+    }
+
+    float grain = asfloat(stylizeParams[31]);
+    if (grain > 0.0)
+    {
+        uint fSeed = postFlags >> 8u;
+        float l = max(lum(col), 0.0);
+        float mid = 4.0 * l / ((1.0 + l) * (1.0 + l));
+        float n = grainNoise(pixel + fSeed * 16645251u);
+        col = max(col + n * grain * (0.25 + 0.75 * mid), float3(0.0));
     }
 
     outBeauty[3 * pixel] = col.x;

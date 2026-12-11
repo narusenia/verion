@@ -1,0 +1,241 @@
+#![cfg(target_os = "macos")]
+
+use aerion_metal::{AerionRenderer, MetalContext, MetalRenderScene, RenderOptions};
+use verion_gpu::PostGrade;
+use verion_scene::{BaseBsdf, Camera, Instance, Light, Material, Mesh, Scene, Transform};
+
+fn metal_ctx() -> Option<MetalContext> {
+    match MetalContext::new() {
+        Ok(ctx) => Some(ctx),
+        Err(aerion_metal::Error::NoDevice | aerion_metal::Error::RaytracingUnsupported { .. }) => {
+            None
+        }
+        Err(e) => panic!("unexpected Metal error: {e}"),
+    }
+}
+
+fn quad_mesh(half_w: f32, half_h: f32) -> Mesh {
+    Mesh::new(
+        vec![
+            [-half_w, -half_h, 0.0],
+            [half_w, -half_h, 0.0],
+            [half_w, half_h, 0.0],
+            [-half_w, half_h, 0.0],
+        ],
+        Some(vec![[0.0, 0.0, 1.0]; 4]),
+        None,
+        vec![0, 1, 2, 0, 2, 3],
+    )
+    .expect("valid quad")
+}
+
+fn translate(x: f32, y: f32, z: f32) -> Transform {
+    [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]]
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
+fn horizontal_gradient_energy(
+    img: &[[f32; 3]],
+    w: usize,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+) -> f64 {
+    let mut sum = 0.0f64;
+    let mut n = 0usize;
+    for y in y0..y1 {
+        for x in x0..(x1.saturating_sub(1)) {
+            let a = lum(img[y * w + x]);
+            let b = lum(img[y * w + x + 1]);
+            let d = f64::from(a - b);
+            sum += d * d;
+            n += 1;
+        }
+    }
+    sum / n.max(1) as f64
+}
+
+#[test]
+fn aerion_physical_bokeh_dof_blurs_background_and_keeps_focus_plane_sharp() {
+    let Some(ctx) = metal_ctx() else { return };
+    let mut scene = Scene::default();
+
+    let white = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.95; 3],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let dark = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.05; 3],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let fg_bright = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.9, 0.25, 0.2],
+            roughness: 0.7,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let fg_dark = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.1, 0.2, 0.85],
+            roughness: 0.7,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+
+    // High-contrast vertical stripes on the far background plane (z = -10).
+    let bg_strip = scene.add_mesh(quad_mesh(0.25, 6.0));
+    for i in -12..=12 {
+        let mat = if i % 2 == 0 { white } else { dark };
+        scene
+            .add_instance(Instance {
+                mesh: bg_strip,
+                material: mat,
+                transform: translate(i as f32 * 0.5, 0.0, -10.0),
+            })
+            .unwrap();
+    }
+
+    // Four high-contrast foreground stripes at the focus plane (z = -2, left half of screen).
+    let fg_panel = scene.add_mesh(quad_mesh(0.14, 0.55));
+    for i in 0..4 {
+        let mat = if i % 2 == 0 { fg_bright } else { fg_dark };
+        scene
+            .add_instance(Instance {
+                mesh: fg_panel,
+                material: mat,
+                transform: translate(-0.82 + i as f32 * 0.28, 0.0, -2.0),
+            })
+            .unwrap();
+    }
+
+    scene.add_light(Light::Directional {
+        color: [1.0; 3],
+        intensity: 3.0,
+        direction: [0.0, 0.0, -1.0],
+    });
+    scene.add_light(Light::Environment { color: [0.15; 3] });
+
+    // Pinhole camera first.
+    let mut cam = Camera {
+        vertical_fov: 0.8,
+        focus_distance: 2.0,
+        aperture_radius: 0.0,
+        ..Camera::default()
+    };
+    scene.set_camera(cam);
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+
+    let (w, h) = (256u32, 192u32);
+    let opts = RenderOptions::new(w, h); // Physical mode (`stylized = false`)
+    let t_pin = renderer.render(&rscene, &scene, opts).expect("pinhole");
+    let img_pin = renderer.read_beauty();
+    assert!(
+        !t_pin.passes.iter().any(|p| p.name == "postprocess"),
+        "pinhole physical with identity grade should skip postprocess"
+    );
+
+    // Enable thin-lens aperture focused at z = -2 (distance = 2.0).
+    cam.aperture_radius = 0.14;
+    scene.set_camera(cam);
+    let t_dof = renderer.render(&rscene, &scene, opts).expect("dof");
+    let img_dof = renderer.read_beauty();
+    assert!(
+        t_dof.passes.iter().any(|p| p.name == "postprocess"),
+        "physical Aerion with aperture > 0 must run postprocess DoF pass"
+    );
+    assert!(img_dof.iter().flatten().all(|v| v.is_finite() && *v >= 0.0));
+
+    // Right half shows the far striped background (z = -10): DoF should blur high-frequency edges strongly.
+    let bg_pin = horizontal_gradient_energy(&img_pin, w as usize, 150, 240, 48, 144);
+    let bg_dof = horizontal_gradient_energy(&img_dof, w as usize, 150, 240, 48, 144);
+    // Left half interior strictly on the in-focus foreground stripes (z = -2): energy should remain sharp.
+    let fg_pin = horizontal_gradient_energy(&img_pin, w as usize, 36, 120, 64, 128);
+    let fg_dof = horizontal_gradient_energy(&img_dof, w as usize, 36, 120, 64, 128);
+
+    eprintln!(
+        "[aerion DoF] bg_edge pin={bg_pin:.5} dof={bg_dof:.5} (ratio={:.2}) | fg_edge pin={fg_pin:.5} dof={fg_dof:.5} (ratio={:.2})",
+        bg_dof / bg_pin.max(1e-9),
+        fg_dof / fg_pin.max(1e-9),
+    );
+    assert!(
+        bg_dof < bg_pin * 0.4,
+        "out-of-focus background stripes should blur significantly: bg_pin={bg_pin} bg_dof={bg_dof}"
+    );
+    assert!(
+        fg_dof > fg_pin * 0.65,
+        "in-focus foreground edge should stay sharp: fg_pin={fg_pin} fg_dof={fg_dof}"
+    );
+}
+
+#[test]
+fn aerion_physical_postprocess_applies_vignette_contrast_and_bloom_without_outlines() {
+    let Some(ctx) = metal_ctx() else { return };
+    let mut scene = Scene::default();
+    let wall = scene.add_mesh(quad_mesh(6.0, 6.0));
+    let mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.55, 0.55, 0.55],
+            roughness: 0.8,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh: wall,
+            material: mat,
+            transform: translate(0.0, 0.0, -3.0),
+        })
+        .unwrap();
+    scene.add_light(Light::Directional {
+        color: [1.0; 3],
+        intensity: 3.0,
+        direction: [0.0, 0.0, -1.0],
+    });
+    scene.set_camera(Camera::default());
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let (w, h) = (128u32, 128u32);
+
+    let mut opts = RenderOptions::new(w, h);
+    opts.stylized = false;
+    opts.grade = PostGrade {
+        contrast: 1.35,
+        vignette_intensity: 0.85,
+        vignette_smoothness: 0.6,
+        bloom_intensity: 0.25,
+        bloom_threshold: 0.5,
+        sharpen: 0.4,
+        grain_intensity: 0.04,
+        ..PostGrade::default()
+    };
+    let t = renderer.render(&rscene, &scene, opts).expect("post");
+    let img = renderer.read_beauty();
+    assert!(t.passes.iter().any(|p| p.name == "postprocess"));
+    assert!(img.iter().flatten().all(|v| v.is_finite() && *v >= 0.0));
+
+    let center = lum(img[(h as usize / 2) * w as usize + (w as usize / 2)]);
+    let corner = lum(img[2 * w as usize + 2]);
+    assert!(
+        center > corner * 2.0,
+        "vignette should darken corners in physical Aerion: center={center} corner={corner}"
+    );
+}

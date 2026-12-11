@@ -160,6 +160,7 @@ pub fn finish(
             beauty,
         );
         verion_stylization::color_grade(beauty, grade);
+        verion_stylization::vignette_and_grain(w, beauty, grade, 0);
         times.stylize_s += t.elapsed().as_secs_f64();
     }
     if !temporal_done && let Some((acc, ts)) = temporal {

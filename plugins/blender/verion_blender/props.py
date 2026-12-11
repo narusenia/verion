@@ -156,6 +156,18 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         default=8, min=1, max=32,
     )
 
+    post_exposure: FloatProperty(name="Grade EV", default=0.0, min=-4.0, max=4.0)
+    post_contrast: FloatProperty(name="Contrast", default=1.0, min=0.25, max=2.5)
+    post_saturation: FloatProperty(name="Saturation", default=1.0, min=0.0, max=2.0)
+    post_bloom: FloatProperty(name="Bloom", default=0.0, min=0.0, soft_max=2.0)
+    post_bloom_threshold: FloatProperty(name="Bloom Threshold", default=1.0, min=0.0, soft_max=5.0)
+    post_bloom_radius: FloatProperty(name="Bloom Radius", default=4.0, min=0.5, max=16.0)
+    post_chromatic_aberration: FloatProperty(name="Chromatic Aberration", default=0.0, min=0.0, soft_max=8.0)
+    post_vignette: FloatProperty(name="Vignette", default=0.0, min=0.0, max=1.0)
+    post_vignette_smoothness: FloatProperty(name="Vignette Smoothness", default=0.5, min=0.05, max=1.0)
+    post_grain: FloatProperty(name="Film Grain", default=0.0, min=0.0, max=0.5)
+    post_sharpen: FloatProperty(name="Sharpen", default=0.0, min=0.0, max=1.0)
+
     def native_settings(self, width, height, final, engine_override=None):
         """The settings dict of `verion.Engine.start`."""
         use_aerion = (not final) and engine_override == "aerion"
@@ -175,6 +187,29 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             "indirect_clamp": 0.0 if (mode == "REFERENCE" or use_aerion) else self.indirect_clamp,
             "clean_spp": self.clean_samples,
         }
+        grade = {
+            "exposure": float(self.post_exposure),
+            "contrast": float(self.post_contrast),
+            "saturation": float(self.post_saturation),
+            "bloom_intensity": float(self.post_bloom),
+            "bloom_threshold": float(self.post_bloom_threshold),
+            "bloom_radius": float(self.post_bloom_radius),
+            "chromatic_aberration": float(self.post_chromatic_aberration),
+            "vignette_intensity": float(self.post_vignette),
+            "vignette_smoothness": float(self.post_vignette_smoothness),
+            "grain_intensity": float(self.post_grain),
+            "sharpen": float(self.post_sharpen),
+        }
+        has_grade = (
+            self.post_exposure != 0.0
+            or self.post_contrast != 1.0
+            or self.post_saturation != 1.0
+            or self.post_bloom > 0.0
+            or self.post_chromatic_aberration > 0.0
+            or self.post_vignette > 0.0
+            or self.post_grain > 0.0
+            or self.post_sharpen > 0.0
+        )
         if use_aerion:
             d["aerion"] = {
                 "gi": self.aerion_gi,
@@ -183,7 +218,11 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
                 "atrous_iterations": int(self.aerion_atrous_iterations),
                 "settle_frames": 24,
             }
+            if has_grade:
+                d["grade"] = grade
             return d
+        if has_grade and mode == "STYLIZED":
+            d["grade"] = grade
         blur_active = final and self.motion_blur and self.shutter > 0.0
         if final and self.adaptive:
             d["adaptive"] = {"threshold": self.adaptive_threshold, "min_spp": self.adaptive_min_samples}

@@ -120,6 +120,11 @@ typedef struct VerionRenderSettings {
     float grade_bloom_threshold;
     float grade_bloom_radius;
     float grade_chromatic_aberration;
+    float grade_contrast;
+    float grade_vignette_intensity;
+    float grade_vignette_smoothness;
+    float grade_grain_intensity;
+    float grade_sharpen;
     enum VerionBackendEngine engine;
     bool aerion_gi;
     bool aerion_screen_space_trace;

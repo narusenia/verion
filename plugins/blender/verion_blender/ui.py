@@ -185,6 +185,32 @@ class VERION_PT_motion_blur(VerionPanel, bpy.types.Panel):
             col.label(text="ReSTIR & Temporal fall back under Motion Blur", icon="INFO")
 
 
+class VERION_PT_postprocess(VerionPanel, bpy.types.Panel):
+    bl_label = "Post Process"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        s = context.scene.verion
+        col = self.layout.column()
+        col.active = s.mode == "STYLIZED" or s.viewport_engine in {"AUTO", "AERION"}
+        if s.mode == "REFERENCE":
+            col.label(text="Reference final stays physical (applies to Aerion/Stylized)", icon="INFO")
+        col.prop(s, "post_exposure")
+        col.prop(s, "post_contrast")
+        col.prop(s, "post_saturation")
+        col.separator()
+        col.prop(s, "post_bloom")
+        if s.post_bloom > 0.0:
+            col.prop(s, "post_bloom_threshold")
+            col.prop(s, "post_bloom_radius")
+        col.prop(s, "post_chromatic_aberration")
+        col.prop(s, "post_vignette")
+        if s.post_vignette > 0.0:
+            col.prop(s, "post_vignette_smoothness")
+        col.prop(s, "post_grain")
+        col.prop(s, "post_sharpen")
+
+
 classes = (
     VERION_PT_status,
     VERION_PT_mode,
@@ -196,6 +222,7 @@ classes = (
     VERION_PT_denoise,
     VERION_PT_temporal,
     VERION_PT_motion_blur,
+    VERION_PT_postprocess,
 )
 
 

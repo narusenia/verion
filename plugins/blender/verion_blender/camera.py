@@ -5,6 +5,21 @@ import numpy as np
 from . import convert
 
 
+def dof_params(cam_ob):
+    """(focus_distance, aperture_radius) of a Blender camera object."""
+    cam = cam_ob.data
+    dof = cam.dof
+    if not dof.use_dof:
+        return 10.0, 0.0
+    world = cam_ob.matrix_world.normalized()
+    if dof.focus_object is not None:
+        focus = max((dof.focus_object.matrix_world.translation - world.translation).length, 1e-4)
+    else:
+        focus = max(dof.focus_distance, 1e-4)
+    radius = (cam.lens * 1e-3) / (2.0 * max(dof.aperture_fstop, 1e-3))
+    return float(focus), float(radius)
+
+
 def settings(depsgraph, cam_ob, width, height, warn):
     """(camera-to-world 3x4, vertical fov, focus distance, aperture radius) of a camera object."""
     cam = cam_ob.data
@@ -23,14 +38,7 @@ def settings(depsgraph, cam_ob, width, height, warn):
     # P[1][1] = 1 / tan(vertical fov / 2), with the sensor fit and the pixel aspect already applied.
     fov = 2.0 * math.atan(1.0 / float(proj[1][1])) if proj[1][1] else 0.8
     world = cam_ob.matrix_world.normalized()  # drop the object's scale
-    focus, radius = 10.0, 0.0
-    dof = cam.dof
-    if dof.use_dof:
-        if dof.focus_object is not None:
-            focus = max((dof.focus_object.matrix_world.translation - world.translation).length, 1e-4)
-        else:
-            focus = max(dof.focus_distance, 1e-4)
-        radius = (cam.lens * 1e-3) / (2.0 * max(dof.aperture_fstop, 1e-3))
-        if dof.aperture_blades >= 3:
-            warn("Polygonal aperture (blades) is rendered as a round lens")
+    focus, radius = dof_params(cam_ob)
+    if cam.dof.use_dof and cam.dof.aperture_blades >= 3:
+        warn("Polygonal aperture (blades) is rendered as a round lens")
     return convert.matrix(world), fov, focus, radius, shift

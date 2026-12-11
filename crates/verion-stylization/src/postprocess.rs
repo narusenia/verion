@@ -202,6 +202,16 @@ pub struct ColorGrade {
     pub bloom_radius: f32,
     /// Radial RGB channel shift in pixels at screen corners (`0.0` disables; non-physical).
     pub chromatic_aberration: f32,
+    /// Mid-gray pivot contrast (`1.0` = neutral; `< 1.0` softer, `> 1.0` punchier).
+    pub contrast: f32,
+    /// Optical corner darkening strength (`0.0..=1.0`, `0.0` disables).
+    pub vignette_intensity: f32,
+    /// Vignette falloff softness (`0.1..=1.0`, default `0.5`).
+    pub vignette_smoothness: f32,
+    /// Photographic midtone-weighted film grain strength (`0.0..=0.5`, `0.0` disables).
+    pub grain_intensity: f32,
+    /// Contrast-adaptive unsharp sharpening (`0.0..=1.0`, `0.0` disables).
+    pub sharpen: f32,
 }
 
 impl Default for ColorGrade {
@@ -214,6 +224,11 @@ impl Default for ColorGrade {
             bloom_threshold: 1.0,
             bloom_radius: 4.0,
             chromatic_aberration: 0.0,
+            contrast: 1.0,
+            vignette_intensity: 0.0,
+            vignette_smoothness: 0.5,
+            grain_intensity: 0.0,
+            sharpen: 0.0,
         }
     }
 }
@@ -225,6 +240,10 @@ impl ColorGrade {
             && self.white_balance == [1.0; 3]
             && self.bloom_intensity == 0.0
             && self.chromatic_aberration == 0.0
+            && self.contrast == 1.0
+            && self.vignette_intensity == 0.0
+            && self.grain_intensity == 0.0
+            && self.sharpen == 0.0
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -252,6 +271,24 @@ impl ColorGrade {
         }
         if !(self.chromatic_aberration.is_finite() && self.chromatic_aberration >= 0.0) {
             return Err("chromatic_aberration must be 0 or more".into());
+        }
+        if !(self.contrast.is_finite() && (0.1..=4.0).contains(&self.contrast)) {
+            return Err("contrast must be in [0.1, 4.0]".into());
+        }
+        if !(self.vignette_intensity.is_finite() && (0.0..=1.0).contains(&self.vignette_intensity))
+        {
+            return Err("vignette_intensity must be in [0.0, 1.0]".into());
+        }
+        if !(self.vignette_smoothness.is_finite()
+            && (0.05..=1.0).contains(&self.vignette_smoothness))
+        {
+            return Err("vignette_smoothness must be in [0.05, 1.0]".into());
+        }
+        if !(self.grain_intensity.is_finite() && (0.0..=0.5).contains(&self.grain_intensity)) {
+            return Err("grain_intensity must be in [0.0, 0.5]".into());
+        }
+        if !(self.sharpen.is_finite() && (0.0..=1.0).contains(&self.sharpen)) {
+            return Err("sharpen must be in [0.0, 1.0]".into());
         }
         Ok(())
     }
@@ -286,12 +323,14 @@ fn soft_knee_bright(c: [f32; 3], threshold: f32) -> [f32; 3] {
     [c[0] * contrib, c[1] * contrib, c[2] * contrib]
 }
 
-/// Applies screen-space chromatic aberration and soft-knee Gaussian bloom (M8 item 12, non-physical).
-/// Mirrors `shaders/postprocess.slang`.
+/// Applies screen-space chromatic aberration, soft-knee Gaussian bloom, and contrast-adaptive
+/// sharpening (non-physical). Mirrors `shaders/postprocess.slang`.
 pub fn post_effects(width: usize, beauty: &mut [[f32; 3]], grade: &ColorGrade) {
     if width == 0
         || beauty.is_empty()
-        || (grade.bloom_intensity <= 0.0 && grade.chromatic_aberration <= 0.0)
+        || (grade.bloom_intensity <= 0.0
+            && grade.chromatic_aberration <= 0.0
+            && grade.sharpen <= 0.0)
     {
         return;
     }
@@ -322,6 +361,25 @@ pub fn post_effects(width: usize, beauty: &mut [[f32; 3]], grade: &ColorGrade) {
             } else {
                 src[y * width + x]
             };
+
+            if grade.sharpen > 0.0 {
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(width - 1);
+                let ym = y.saturating_sub(1);
+                let yp = (y + 1).min(height - 1);
+                let c_l = src[y * width + xm];
+                let c_r = src[y * width + xp];
+                let c_u = src[ym * width + x];
+                let c_d = src[yp * width + x];
+                let c_0 = src[y * width + x];
+                for ch in 0..3 {
+                    let avg = 0.25 * (c_l[ch] + c_r[ch] + c_u[ch] + c_d[ch]);
+                    let lo = c_0[ch].min(c_l[ch]).min(c_r[ch]).min(c_u[ch]).min(c_d[ch]);
+                    let hi = c_0[ch].max(c_l[ch]).max(c_r[ch]).max(c_u[ch]).max(c_d[ch]);
+                    let sharpened = col[ch] + (col[ch] - avg) * (grade.sharpen * 1.5);
+                    col[ch] = sharpened.clamp(lo * 0.85, hi * 1.15).max(0.0);
+                }
+            }
 
             if grade.bloom_intensity > 0.0 {
                 let mut sum = [0.0f32; 3];
@@ -382,18 +440,29 @@ pub fn post_effects(width: usize, beauty: &mut [[f32; 3]], grade: &ColorGrade) {
     }
 }
 
-/// Applies `grade` to every pixel of `beauty`: white balance and gain first, then saturation
-/// around the luminance. Values stay HDR (no upper clamp); a saturation above 1 cannot go below 0.
-///
-/// shortcut: the luminance uses Rec.709 weights even when the working space is wider (ACEScg), so
-/// saturation 0 is only approximately grey there.
+fn grain_noise(idx: u32) -> f32 {
+    let state = idx.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
+    let h = (word >> 22) ^ word;
+    (h >> 8) as f32 * (1.0 / 16_777_216.0) * 2.0 - 1.0
+}
+
+/// Applies `grade` to every pixel of `beauty`: white balance, gain, mid-gray contrast, saturation,
+/// and (via `color_grade_2d` when dimensions are known) optical vignette and film grain.
+/// Values stay HDR (no upper clamp); a saturation above 1 cannot go below 0.
 pub fn color_grade(beauty: &mut [[f32; 3]], grade: &ColorGrade) {
     if grade.is_identity() {
         return;
     }
     let gain = grade.exposure.exp2();
+    let contrast = grade.contrast;
     let apply = |px: &mut [f32; 3]| {
-        let c: [f32; 3] = std::array::from_fn(|i| px[i] * gain * grade.white_balance[i]);
+        let mut c: [f32; 3] = std::array::from_fn(|i| px[i] * gain * grade.white_balance[i]);
+        if (contrast - 1.0).abs() > 1e-5 {
+            for ch in &mut c {
+                *ch = 0.18 * (*ch / 0.18).max(0.0).powf(contrast);
+            }
+        }
         let l = super::lum(c);
         *px = std::array::from_fn(|i| (l + (c[i] - l) * grade.saturation).max(0.0));
     };
@@ -418,6 +487,49 @@ pub fn color_grade(beauty: &mut [[f32; 3]], grade: &ColorGrade) {
             });
         }
     });
+}
+
+/// Applies 2D optical vignette and midtone-weighted photographic film grain matching
+/// `shaders/postprocess.slang`.
+pub fn vignette_and_grain(width: usize, beauty: &mut [[f32; 3]], grade: &ColorGrade, seed: u32) {
+    if width == 0
+        || beauty.is_empty()
+        || (grade.vignette_intensity <= 0.0 && grade.grain_intensity <= 0.0)
+    {
+        return;
+    }
+    let height = beauty.len() / width;
+    if height == 0 {
+        return;
+    }
+    let vig = grade.vignette_intensity;
+    let smooth = grade.vignette_smoothness.clamp(0.05, 1.0);
+    let grain = grade.grain_intensity;
+    for (idx, px) in beauty.iter_mut().enumerate() {
+        if vig > 0.0 {
+            let x = idx % width;
+            let y = idx / width;
+            let nx = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+            let ny = (y as f32 + 0.5) / height as f32 * 2.0 - 1.0;
+            let dist = (nx * nx + ny * ny).sqrt();
+            let edge0 = (1.15 - smooth).max(0.0);
+            let edge1 = edge0 + smooth.max(0.1) * 0.9;
+            let v = super::smoothstep(edge0, edge1, dist);
+            let att = (1.0 - vig * v).max(0.0);
+            for ch in px.iter_mut() {
+                *ch *= att;
+            }
+        }
+        if grain > 0.0 {
+            let l = super::lum(*px).max(0.0);
+            let mid = 4.0 * l / ((1.0 + l) * (1.0 + l));
+            let n = grain_noise((idx as u32).wrapping_add(seed.wrapping_mul(16_645_251)));
+            let delta = n * grain * (0.25 + 0.75 * mid);
+            for ch in px.iter_mut() {
+                *ch = (*ch + delta).max(0.0);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -483,9 +595,84 @@ mod tests {
                 white_balance: [1.0, -1.0, 1.0],
                 ..Default::default()
             },
+            ColorGrade {
+                contrast: 0.0,
+                ..Default::default()
+            },
+            ColorGrade {
+                vignette_intensity: 1.5,
+                ..Default::default()
+            },
+            ColorGrade {
+                vignette_smoothness: 0.01,
+                ..Default::default()
+            },
+            ColorGrade {
+                grain_intensity: 0.8,
+                ..Default::default()
+            },
+            ColorGrade {
+                sharpen: -0.1,
+                ..Default::default()
+            },
         ] {
             assert!(bad.validate().is_err());
         }
+    }
+
+    #[test]
+    fn contrast_vignette_grain_and_sharpen_behave_as_expected() {
+        // Contrast pivots around 0.18: 0.18 stays invariant, brighter gets brighter, darker gets darker.
+        let mut px = [[0.09; 3], [0.18; 3], [0.54; 3]];
+        let g = ColorGrade {
+            contrast: 1.5,
+            ..Default::default()
+        };
+        assert!(!g.is_identity());
+        color_grade(&mut px, &g);
+        assert!(px[0][0] < 0.09);
+        assert!((px[1][0] - 0.18).abs() < 1e-6);
+        assert!(px[2][0] > 0.54);
+
+        // Vignette darkens corners more than the center.
+        let mut img = vec![[1.0; 3]; 16 * 16];
+        let vig = ColorGrade {
+            vignette_intensity: 0.8,
+            vignette_smoothness: 0.6,
+            ..Default::default()
+        };
+        vignette_and_grain(16, &mut img, &vig, 0);
+        let center = img[8 * 16 + 8][0];
+        let corner = img[0][0];
+        assert!(
+            center > 0.95 && corner < center * 0.5,
+            "center={center} corner={corner}"
+        );
+
+        // Film grain introduces non-zero variation that changes with seed.
+        let mut g0 = vec![[0.5; 3]; 64];
+        let mut g1 = g0.clone();
+        let gr = ColorGrade {
+            grain_intensity: 0.1,
+            ..Default::default()
+        };
+        vignette_and_grain(8, &mut g0, &gr, 0);
+        vignette_and_grain(8, &mut g1, &gr, 1);
+        assert!(g0.iter().any(|p| (p[0] - 0.5).abs() > 1e-4));
+        assert_ne!(g0, g1);
+
+        // Sharpen boosts a bright center pixel relative to its darker neighbors.
+        let mut sharp = vec![[0.2; 3]; 9];
+        sharp[4] = [0.6; 3];
+        post_effects(
+            3,
+            &mut sharp,
+            &ColorGrade {
+                sharpen: 0.6,
+                ..Default::default()
+            },
+        );
+        assert!(sharp[4][0] > 0.6 && sharp[4][0] <= 0.6 * 1.15 + 1e-5);
     }
 
     fn material(opacity: f32, style: OutlineStyle) -> Material {

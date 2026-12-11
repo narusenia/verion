@@ -161,6 +161,21 @@ struct Args {
     /// Radial RGB chromatic aberration shift in pixels at corners (needs `--mode stylized`; `0` = off)
     #[arg(long, default_value_t = 0.0)]
     chromatic_aberration: f32,
+    /// Mid-gray pivot contrast (`0.1..=4.0`, default: 1.0)
+    #[arg(long, default_value_t = 1.0)]
+    contrast: f32,
+    /// Optical corner vignette strength (`0.0..=1.0`, `0` = off)
+    #[arg(long, default_value_t = 0.0)]
+    vignette: f32,
+    /// Vignette falloff smoothness (`0.05..=1.0`, default: 0.5)
+    #[arg(long, default_value_t = 0.5)]
+    vignette_smoothness: f32,
+    /// Photographic midtone-weighted film grain (`0.0..=0.5`, `0` = off)
+    #[arg(long, default_value_t = 0.0)]
+    grain: f32,
+    /// Contrast-adaptive unsharp sharpening (`0.0..=1.0`, `0` = off)
+    #[arg(long, default_value_t = 0.0)]
+    sharpen: f32,
     /// Denoise with Intel Open Image Denoise (loaded at run time; marks the output non-physical)
     #[arg(long)]
     denoise: bool,
@@ -277,6 +292,11 @@ impl Args {
             bloom_threshold: self.bloom_threshold,
             bloom_radius: self.bloom_radius,
             chromatic_aberration: self.chromatic_aberration,
+            contrast: self.contrast,
+            vignette_intensity: self.vignette,
+            vignette_smoothness: self.vignette_smoothness,
+            grain_intensity: self.grain,
+            sharpen: self.sharpen,
         };
         grade.validate()?;
         if !grade.is_identity() && self.mode != Mode::Stylized {
@@ -834,6 +854,11 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 bloom_threshold: grade.bloom_threshold,
                 bloom_radius: grade.bloom_radius,
                 chromatic_aberration: grade.chromatic_aberration,
+                contrast: grade.contrast,
+                vignette_intensity: grade.vignette_intensity,
+                vignette_smoothness: grade.vignette_smoothness,
+                grain_intensity: grade.grain_intensity,
+                sharpen: grade.sharpen,
             };
             beauty = renderer
                 .render_stylized(&mut acc, &scene, &post_grade)

@@ -11,7 +11,7 @@ pub const HEADER_WORDS: usize = 20;
 /// Words per stylization layer record in `stylizeLayers`.
 pub const LAYER_WORDS: usize = 16;
 /// Words of the stylize parameter block (`stylizeParams`).
-pub const STYLIZE_PARAM_WORDS: usize = 28;
+pub const STYLIZE_PARAM_WORDS: usize = 36;
 
 pub const LAYER_TOON_RAMP: u32 = 0;
 pub const LAYER_SHADOW_PALETTE: u32 = 1;
@@ -25,8 +25,8 @@ pub const SHAPE_BAND: u32 = 0;
 pub const SHAPE_ELLIPSE: u32 = 1;
 pub const SHAPE_IMAGE: u32 = 2;
 
-/// Whole-image color grade parameters passed to the GPU post-process pass (mirrors
-/// `verion_stylization::ColorGrade` without introducing a crate dependency).
+/// Whole-image color grade and post-process parameters passed to `shaders/postprocess.slang`
+/// (mirrors `verion_stylization::ColorGrade` without introducing a crate dependency).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostGrade {
     pub exposure: f32,
@@ -36,6 +36,11 @@ pub struct PostGrade {
     pub bloom_threshold: f32,
     pub bloom_radius: f32,
     pub chromatic_aberration: f32,
+    pub contrast: f32,
+    pub vignette_intensity: f32,
+    pub vignette_smoothness: f32,
+    pub grain_intensity: f32,
+    pub sharpen: f32,
 }
 
 impl Default for PostGrade {
@@ -48,7 +53,27 @@ impl Default for PostGrade {
             bloom_threshold: 1.0,
             bloom_radius: 4.0,
             chromatic_aberration: 0.0,
+            contrast: 1.0,
+            vignette_intensity: 0.0,
+            vignette_smoothness: 0.5,
+            grain_intensity: 0.0,
+            sharpen: 0.0,
         }
+    }
+}
+
+impl PostGrade {
+    /// True when any color-grade or screen-space post effect is non-identity.
+    pub fn has_effects(&self) -> bool {
+        self.exposure != 0.0
+            || self.saturation != 1.0
+            || self.white_balance != [1.0; 3]
+            || self.bloom_intensity > 0.0
+            || self.chromatic_aberration > 0.0
+            || (self.contrast - 1.0).abs() > 1e-5
+            || self.vignette_intensity > 0.0
+            || self.grain_intensity > 0.0
+            || self.sharpen > 0.0
     }
 }
 
@@ -319,13 +344,35 @@ pub fn stylize_params(
     p[21] = scene.materials().len() as u32;
     p[22] = ambient_groups;
     p[23] = u32::from(
-        grade.exposure != 0.0 || grade.saturation != 1.0 || grade.white_balance != [1.0; 3],
+        grade.exposure != 0.0
+            || grade.saturation != 1.0
+            || grade.white_balance != [1.0; 3]
+            || (grade.contrast - 1.0).abs() > 1e-5,
     );
     p[24] = grade.bloom_intensity.max(0.0).to_bits();
     p[25] = grade.bloom_threshold.max(0.0).to_bits();
     p[26] = grade.bloom_radius.clamp(0.5, 16.0).to_bits();
     p[27] = grade.chromatic_aberration.max(0.0).to_bits();
+    p[28] = grade.contrast.clamp(0.1, 4.0).to_bits();
+    p[29] = grade.vignette_intensity.clamp(0.0, 1.0).to_bits();
+    p[30] = grade.vignette_smoothness.clamp(0.05, 1.0).to_bits();
+    p[31] = grade.grain_intensity.clamp(0.0, 0.5).to_bits();
+    p[32] = grade.sharpen.clamp(0.0, 1.0).to_bits();
+    p[33] = 0.0f32.to_bits(); // dof_coc_scale (0 = off; set by Aerion when camera aperture > 0)
+    p[34] = cam.focus_distance.max(1e-3).to_bits();
+    p[35] = 1u32; // bit 0: apply_outlines = 1 by default (Verion Stylized); bits 8..31: grain frame seed
     p
+}
+
+/// Computes the thin-lens Circle-of-Confusion pixel scale (`aperture * height / (2 * tan(fov/2))`)
+/// for screen-space Bokeh DoF matching Verion's physical thin-lens camera model.
+pub fn dof_coc_scale(scene: &Scene, height: u32) -> f32 {
+    let cam = scene.camera();
+    if cam.aperture_radius <= 0.0 {
+        return 0.0;
+    }
+    let tan_half = (cam.vertical_fov * 0.5).tan().max(1e-5);
+    cam.aperture_radius * (height as f32) / (2.0 * tan_half)
 }
 
 #[cfg(test)]

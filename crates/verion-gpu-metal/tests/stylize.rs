@@ -193,6 +193,11 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
         bloom_threshold: 0.4,
         bloom_radius: 3.0,
         chromatic_aberration: 1.5,
+        contrast: 1.2,
+        vignette_intensity: 0.45,
+        vignette_smoothness: 0.55,
+        grain_intensity: 0.05,
+        sharpen: 0.35,
     };
     let gpu_grade = PostGrade {
         exposure: grade.exposure,
@@ -202,6 +207,11 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
         bloom_threshold: grade.bloom_threshold,
         bloom_radius: grade.bloom_radius,
         chromatic_aberration: grade.chromatic_aberration,
+        contrast: grade.contrast,
+        vignette_intensity: grade.vignette_intensity,
+        vignette_smoothness: grade.vignette_smoothness,
+        grain_intensity: grade.grain_intensity,
+        sharpen: grade.sharpen,
     };
 
     let (normals, aov) = r.ensure_gbuffer(&mut acc).unwrap();
@@ -251,6 +261,7 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
         &mut cpu,
     );
     color_grade(&mut cpu, &grade);
+    verion_stylization::vignette_and_grain(w as usize, &mut cpu, &grade, 0);
 
     let err = max_diff(&gpu, &cpu);
     assert!(err < 1.0e-4, "gpu vs cpu stylize max diff: {err}");

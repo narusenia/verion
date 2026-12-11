@@ -360,6 +360,11 @@ impl<B: RayTracingBackend> Session<B> {
                 bloom_threshold: s.grade.bloom_threshold,
                 bloom_radius: s.grade.bloom_radius,
                 chromatic_aberration: s.grade.chromatic_aberration,
+                contrast: s.grade.contrast,
+                vignette_intensity: s.grade.vignette_intensity,
+                vignette_smoothness: s.grade.vignette_smoothness,
+                grain_intensity: s.grade.grain_intensity,
+                sharpen: s.grade.sharpen,
             };
             let t = std::time::Instant::now();
             beauty = self

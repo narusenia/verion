@@ -270,9 +270,21 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
             bloom_radius: get(&g, "bloom_radius")?.unwrap_or(def.bloom_radius),
             chromatic_aberration: get(&g, "chromatic_aberration")?
                 .unwrap_or(def.chromatic_aberration),
+            contrast: get(&g, "contrast")?.unwrap_or(def.contrast),
+            vignette_intensity: get(&g, "vignette_intensity")?.unwrap_or(def.vignette_intensity),
+            vignette_smoothness: get(&g, "vignette_smoothness")?.unwrap_or(def.vignette_smoothness),
+            grain_intensity: get(&g, "grain_intensity")?.unwrap_or(def.grain_intensity),
+            sharpen: get(&g, "sharpen")?.unwrap_or(def.sharpen),
         };
     }
-    s.validate().map_err(value_err)?;
+    if engine == BackendEngine::Aerion {
+        if s.width == 0 || s.height == 0 || s.spp == 0 {
+            return Err(value_err("width, height and spp must be at least 1"));
+        }
+        s.grade.validate().map_err(value_err)?;
+    } else {
+        s.validate().map_err(value_err)?;
+    }
     Ok(JobSettings {
         engine,
         render: s,

@@ -596,6 +596,11 @@ impl App {
             bloom_threshold: self.grade.bloom_threshold,
             bloom_radius: self.grade.bloom_radius,
             chromatic_aberration: self.grade.chromatic_aberration,
+            contrast: self.grade.contrast,
+            vignette_intensity: self.grade.vignette_intensity,
+            vignette_smoothness: self.grade.vignette_smoothness,
+            grain_intensity: self.grade.grain_intensity,
+            sharpen: self.grade.sharpen,
         };
         match renderer.render(rscene, &self.scene, opts) {
             Ok(timings) => {
@@ -1035,6 +1040,11 @@ impl App {
                         bloom_threshold: self.grade.bloom_threshold,
                         bloom_radius: self.grade.bloom_radius,
                         chromatic_aberration: self.grade.chromatic_aberration,
+                        contrast: self.grade.contrast,
+                        vignette_intensity: self.grade.vignette_intensity,
+                        vignette_smoothness: self.grade.vignette_smoothness,
+                        grain_intensity: self.grade.grain_intensity,
+                        sharpen: self.grade.sharpen,
                     };
                     match self
                         .renderer
@@ -1880,21 +1890,28 @@ impl App {
             .response
         });
         widgets::slider(ui, &mut self.exposure, -6.0..=6.0, "exposure EV");
-        ui.add_enabled_ui(self.stylized && self.view == View::Beauty, |ui| {
+        let post_allowed = self.view == View::Beauty && (self.stylized || self.is_aerion());
+        ui.add_enabled_ui(post_allowed, |ui| {
             let g = &mut self.grade;
             widgets::slider(ui, &mut g.exposure, -4.0..=4.0, "grade EV");
+            widgets::slider(ui, &mut g.contrast, 0.25..=2.5, "contrast");
             widgets::slider(ui, &mut g.saturation, 0.0..=2.0, "saturation");
             for (w, name) in g.white_balance.iter_mut().zip(["wb R", "wb G", "wb B"]) {
                 widgets::slider(ui, w, 0.0..=2.0, name);
             }
+            ui.separator();
             widgets::slider(ui, &mut g.bloom_intensity, 0.0..=2.0, "bloom");
             widgets::slider(ui, &mut g.bloom_threshold, 0.0..=5.0, "bloom thresh");
             widgets::slider(ui, &mut g.bloom_radius, 0.5..=16.0, "bloom radius");
             widgets::slider(ui, &mut g.chromatic_aberration, 0.0..=8.0, "chroma aber");
+            widgets::slider(ui, &mut g.vignette_intensity, 0.0..=1.0, "vignette");
+            widgets::slider(ui, &mut g.vignette_smoothness, 0.05..=1.0, "vig smooth");
+            widgets::slider(ui, &mut g.grain_intensity, 0.0..=0.25, "film grain");
+            widgets::slider(ui, &mut g.sharpen, 0.0..=1.0, "sharpen");
         })
         .response
         .on_disabled_hover_text(
-            "The grade applies to the stylized beauty only (Reference stays physical)",
+            "Post-process applies in Stylized mode or Aerion (Verion Reference stays physical)",
         );
         if ui
             .button((ICON_RESTORE.rich_text(), "Reset display"))

@@ -154,6 +154,11 @@ pub struct VerionRenderSettings {
     pub grade_bloom_threshold: f32,
     pub grade_bloom_radius: f32,
     pub grade_chromatic_aberration: f32,
+    pub grade_contrast: f32,
+    pub grade_vignette_intensity: f32,
+    pub grade_vignette_smoothness: f32,
+    pub grade_grain_intensity: f32,
+    pub grade_sharpen: f32,
     pub engine: VerionBackendEngine,
     pub aerion_gi: bool,
     pub aerion_screen_space_trace: bool,
@@ -458,8 +463,22 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
         bloom_threshold: s.grade_bloom_threshold,
         bloom_radius: s.grade_bloom_radius,
         chromatic_aberration: s.grade_chromatic_aberration,
+        contrast: s.grade_contrast,
+        vignette_intensity: s.grade_vignette_intensity,
+        vignette_smoothness: s.grade_vignette_smoothness,
+        grain_intensity: s.grade_grain_intensity,
+        sharpen: s.grade_sharpen,
     };
-    out.validate().map_err(ApiError::invalid)?;
+    if s.engine == VerionBackendEngine::Aerion {
+        if out.width == 0 || out.height == 0 || out.spp == 0 {
+            return Err(ApiError::invalid(
+                "width, height and spp must be at least 1",
+            ));
+        }
+        out.grade.validate().map_err(ApiError::invalid)?;
+    } else {
+        out.validate().map_err(ApiError::invalid)?;
+    }
     let aerion = AerionConfig {
         temporal: TemporalOptions {
             enabled: s.aerion_temporal,
@@ -561,6 +580,11 @@ pub extern "C" fn verion_render_settings_default(
         grade_bloom_threshold: cg.bloom_threshold,
         grade_bloom_radius: cg.bloom_radius,
         grade_chromatic_aberration: cg.chromatic_aberration,
+        grade_contrast: cg.contrast,
+        grade_vignette_intensity: cg.vignette_intensity,
+        grade_vignette_smoothness: cg.vignette_smoothness,
+        grade_grain_intensity: cg.grain_intensity,
+        grade_sharpen: cg.sharpen,
         engine: VerionBackendEngine::Verion,
         aerion_gi: true,
         aerion_screen_space_trace: true,

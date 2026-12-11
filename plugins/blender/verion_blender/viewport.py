@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from . import convert
+from . import camera, convert
 from .sync import Sync
 
 # How far a perspective camera stands back to stand in for an orthographic view, in view extents.
@@ -23,14 +23,30 @@ SETTLE_S = 0.3
 class View:
     """A 3D view: camera-to-world (Blender, 4x4), the window (projection) matrix and the region size."""
 
-    def __init__(self, camera_to_world, window, width, height):
+    def __init__(self, camera_to_world, window, width, height, focus_distance=10.0, aperture_radius=0.0):
         self.camera_to_world = np.array(camera_to_world, dtype=np.float64)
         self.window = np.array(window, dtype=np.float64)
         self.width, self.height = int(width), int(height)
+        self.focus_distance = float(focus_distance)
+        self.aperture_radius = float(aperture_radius)
 
     @classmethod
-    def from_region(cls, region_data, region):
-        return cls(region_data.view_matrix.inverted(), region_data.window_matrix, region.width, region.height)
+    def from_region(cls, region_data, region, scene=None):
+        focus, radius = 10.0, 0.0
+        if (
+            scene is not None
+            and getattr(region_data, "view_perspective", None) == "CAMERA"
+            and scene.camera is not None
+        ):
+            focus, radius = camera.dof_params(scene.camera)
+        return cls(
+            region_data.view_matrix.inverted(),
+            region_data.window_matrix,
+            region.width,
+            region.height,
+            focus,
+            radius,
+        )
 
     @property
     def orthographic(self):
@@ -64,6 +80,9 @@ def settings_key(settings):
             "multiscatter", "restir", "restir_gi", "restir_candidates", "restir_history",
             "nrc", "clean_samples", "viewport_scale", "viewport_denoise", "denoise_device",
             "denoise_stage", "temporal", "temporal_alpha",
+            "post_exposure", "post_contrast", "post_saturation", "post_bloom",
+            "post_bloom_threshold", "post_bloom_radius", "post_chromatic_aberration",
+            "post_vignette", "post_vignette_smoothness", "post_grain", "post_sharpen",
         )
     )
 
@@ -149,7 +168,7 @@ class Viewport:
 
     def _apply_view(self, view):
         t, fov, shift = view.camera()
-        self.sync.scene.set_camera(t, fov, 10.0, 0.0, shift)
+        self.sync.scene.set_camera(t, fov, view.focus_distance, view.aperture_radius, shift)
         self.view = view
 
     # -- the engine's callbacks --------------------------------------------------------------------
@@ -218,7 +237,12 @@ class Viewport:
 
     def _view_changed(self, view):
         v = self.view
-        return v is None or not (np.allclose(v.camera_to_world, view.camera_to_world) and np.allclose(v.window, view.window))
+        return v is None or not (
+            np.allclose(v.camera_to_world, view.camera_to_world)
+            and np.allclose(v.window, view.window)
+            and abs(v.focus_distance - view.focus_distance) <= 1e-6
+            and abs(v.aperture_radius - view.aperture_radius) <= 1e-6
+        )
 
     def poll(self):
         """The newest unread frame `(version, samples, (h, w, 4) array)`, or None."""

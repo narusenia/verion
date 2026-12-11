@@ -89,7 +89,7 @@ class VerionRenderEngine(bpy.types.RenderEngine):
                 # the GPU) waits for the cyclic GC and the next engine runs out of memory.
                 warn = weakref.WeakMethod(self._warn)
                 self.viewport = Viewport(native.load(), lambda level, msg: (w := warn()) and w(level, msg))
-            view = View.from_region(context.region_data, context.region)
+            view = View.from_region(context.region_data, context.region, depsgraph.scene)
             self.viewport.update(depsgraph, view, depsgraph.scene.verion)
         except Exception as e:
             import traceback
@@ -104,7 +104,7 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         if vp is None:
             return
         scene = depsgraph.scene
-        view = View.from_region(context.region_data, context.region)
+        view = View.from_region(context.region_data, context.region, scene)
         if vp.resized(view, scene.verion):
             vp.update(depsgraph, view, scene.verion)  # view_update is not always called on a resize
         vp.set_view(view, scene.verion)
