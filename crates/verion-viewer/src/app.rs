@@ -55,6 +55,9 @@ enum Engine {
 }
 
 #[cfg(target_os = "macos")]
+const AERION_SETTLE_FRAMES: u32 = 24;
+
+#[cfg(target_os = "macos")]
 struct AerionState {
     ctx: verion_gpu_metal::MetalContext,
     scene: Option<aerion_metal::MetalRenderScene>,
@@ -64,7 +67,18 @@ struct AerionState {
     beauty: Vec<[f32; 3]>,
     timings: Option<aerion_core::FrameTimings>,
     scene_dirty: bool,
-    needs_render: bool,
+    remaining_frames: u32,
+}
+
+#[cfg(target_os = "macos")]
+impl AerionState {
+    fn settle_frames(&self) -> u32 {
+        if self.temporal.enabled || self.gi.enabled {
+            AERION_SETTLE_FRAMES
+        } else {
+            1
+        }
+    }
 }
 
 /// Samples per GPU dispatch start here and adapt: a dispatch blocks the UI, so each one is sized to
@@ -370,7 +384,11 @@ impl App {
             beauty: Vec::new(),
             timings: None,
             scene_dirty: true,
-            needs_render: engine == Engine::Aerion,
+            remaining_frames: if engine == Engine::Aerion {
+                AERION_SETTLE_FRAMES
+            } else {
+                0
+            },
         };
         let (w, h) = (args.width, args.height);
         let mut acc = renderer
@@ -479,7 +497,7 @@ impl App {
     fn mark_aerion_dirty(&mut self) {
         #[cfg(target_os = "macos")]
         {
-            self.aerion.needs_render = true;
+            self.aerion.remaining_frames = self.aerion.settle_frames();
         }
     }
 
@@ -495,7 +513,7 @@ impl App {
                 } else {
                     self.aerion.scene_dirty = true;
                 }
-                self.aerion.needs_render = true;
+                self.aerion.remaining_frames = self.aerion.settle_frames();
             } else if self.aerion.scene.is_some() {
                 self.aerion.scene_dirty = true;
             }
@@ -514,7 +532,7 @@ impl App {
         self.engine = engine;
         match engine {
             Engine::Aerion => {
-                self.aerion.needs_render = true;
+                self.aerion.remaining_frames = self.aerion.settle_frames();
                 self.dirty = true;
             }
             Engine::Verion => {
@@ -530,6 +548,7 @@ impl App {
                 Ok(r) => self.aerion.renderer = Some(r),
                 Err(e) => {
                     eprintln!("aerion init: {e:?}");
+                    self.aerion.remaining_frames = 0;
                     return;
                 }
             }
@@ -542,6 +561,7 @@ impl App {
                 }
                 Err(e) => {
                     eprintln!("aerion scene: {e:?}");
+                    self.aerion.remaining_frames = 0;
                     return;
                 }
             }
@@ -570,22 +590,42 @@ impl App {
             Ok(timings) => {
                 self.aerion.timings = Some(timings);
                 self.aerion.beauty = renderer.read_beauty();
-                if let Some((n, a)) = renderer.read_aovs() {
-                    self.normals = n;
-                    self.aov = a;
-                    self.aov_stale = false;
+                self.aerion.remaining_frames = self.aerion.remaining_frames.saturating_sub(1);
+                let pixels = self.width as usize * self.height as usize;
+                let need_aovs = self.view != View::Beauty
+                    || self.aov.depth.len() != pixels
+                    || self.aerion.remaining_frames == 0;
+                if need_aovs {
+                    if let Some((n, a)) = renderer.read_aovs() {
+                        self.normals = n;
+                        self.aov = a;
+                        self.aov_stale = false;
+                    }
+                } else {
+                    self.aov_stale = true;
                 }
-                self.aerion.needs_render = false;
                 self.dirty = true;
             }
-            Err(e) => eprintln!("aerion render: {e:?}"),
+            Err(e) => {
+                eprintln!("aerion render: {e:?}");
+                self.aerion.remaining_frames = 0;
+            }
         }
     }
 
     /// The first-hit AOVs belong to the camera and the size.
     fn fetch_aovs(&mut self) {
-        if self.is_aerion() {
-            self.mark_aerion_dirty();
+        #[cfg(target_os = "macos")]
+        if self.engine == Engine::Aerion {
+            if let Some(renderer) = self.aerion.renderer.as_ref()
+                && let Some((n, a)) = renderer.read_aovs()
+            {
+                self.normals = n;
+                self.aov = a;
+                self.aov_stale = false;
+            } else {
+                self.mark_aerion_dirty();
+            }
             return;
         }
         match self.renderer.ensure_gbuffer(&mut self.acc) {
@@ -1095,8 +1135,15 @@ impl App {
 
     fn refresh_picture(&mut self, ctx: &egui::Context) {
         #[cfg(target_os = "macos")]
-        if self.engine == Engine::Aerion && self.aerion.needs_render {
-            self.render_aerion_frame();
+        if self.engine == Engine::Aerion {
+            let pixels = self.width as usize * self.height as usize;
+            if self.aerion.remaining_frames > 0 && self.aerion.beauty.len() != pixels {
+                self.render_aerion_frame();
+            }
+            if self.view != View::Beauty && self.aov_stale {
+                self.fetch_aovs();
+                self.dirty = true;
+            }
         }
         if self.samples_dirty && self.upload_due() {
             self.dirty = true;
@@ -1584,7 +1631,7 @@ impl App {
                 if let Some(r) = self.aerion.renderer.as_mut() {
                     r.reset_temporal_history();
                 }
-                self.aerion.needs_render = true;
+                self.aerion.remaining_frames = self.aerion.settle_frames();
                 self.dirty = true;
             }
             return;
@@ -2016,11 +2063,11 @@ impl App {
                 if r.clicked_by(PointerButton::Primary)
                     && let Some((x, y)) = self.hover
                 {
+                    if self.aov_stale {
+                        self.fetch_aovs();
+                    }
                     let idx = y * self.width as usize + x;
                     if ctx.input(|i| i.modifiers.alt) {
-                        if self.aov_stale {
-                            self.fetch_aovs();
-                        }
                         let depth = self.aov.depth[idx];
                         if depth > 0.0 {
                             self.focus_locked = false;
@@ -2209,8 +2256,11 @@ impl eframe::App for App {
         }
         if self.is_aerion() {
             #[cfg(target_os = "macos")]
-            if self.aerion.needs_render {
+            if !self.paused && (self.aerion.remaining_frames > 0 || self.anim_playing) {
                 self.render_aerion_frame();
+                if self.aerion.remaining_frames > 0 || self.anim_playing {
+                    ctx.request_repaint();
+                }
             }
             return;
         }
@@ -2255,6 +2305,10 @@ impl eframe::App for App {
         self.refresh_picture(&ctx);
         self.viewport(ui, &ctx);
         self.help(&ctx);
+        #[cfg(target_os = "macos")]
+        if self.engine == Engine::Aerion && !self.paused && self.aerion.remaining_frames > 0 {
+            ctx.request_repaint();
+        }
     }
 }
 
