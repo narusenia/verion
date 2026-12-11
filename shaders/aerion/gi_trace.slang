@@ -303,7 +303,7 @@ void hashDeposit(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad
 float opacityAtGi(uint instIdx, uint prim, float2 bary)
 {
     uint inst = instIdx * 16u;
-    uint mi = instances[inst + 2u] * 24u;
+    uint mi = instances[inst + 2u] * 32u;
     float op = materials[mi + 22u];
     uint tex = uint(materials[mi + 23u]);
     if (tex > 0u && op > 0.0)
@@ -580,7 +580,7 @@ float3 traceRtBounce(
     uint inst = instIdx * 16u;
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
-    uint mi = instances[inst + 2u] * 24u;
+    uint mi = instances[inst + 2u] * 32u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -670,7 +670,7 @@ float3 traceSpecularChain(
         uint inst = instIdx * 16u;
         uint vo = instances[inst];
         uint tri = instances[inst + 1u] + 3u * prim;
-        uint mi = instances[inst + 2u] * 24u;
+        uint mi = instances[inst + 2u] * 32u;
 
         uint i0 = indices[tri] + vo;
         uint i1 = indices[tri + 1u] + vo;
@@ -860,12 +860,15 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
 
     float3 albedo = float3(albedoDepth[4u * pixel], albedoDepth[4u * pixel + 1u], albedoDepth[4u * pixel + 2u]);
     uint matIdx = hid.y - 1u;
-    uint mi = matIdx * 24u;
+    uint mi = matIdx * 32u;
     float metallic = materials[mi + 6u];
     float rough = materials[mi + 7u];
     float transmission = materials[mi + 8u];
     float ior = max(materials[mi + 9u], 1.001);
     float coat = materials[mi + 15u];
+    float volDensity = materials[mi + 31u];
+    float4 prevI = texIndirectOut[tid.xy];
+    float giW = prevI.w;
 
     uint giFlags = params[52u];
     bool useSS = ((giFlags & 1u) != 0u) && (params[55u] != 0u);
@@ -882,9 +885,9 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     float kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSel);
 
     // 1. Diffuse GI (1 cosine-weighted hemisphere ray -> Hybrid Screen-Space + Hardware RayQuery + Hash Cache).
-    // Skip on pure specular/glass pixels where diffuse weight is zero.
+    // Skip on pure specular/glass/volume-water pixels where diffuse GI is already composited or zero.
     float3 indirectDiffuse = float3(0.0);
-    if (kD > 1.0e-3)
+    if (kD > 1.0e-3 && giW > 1.0e-3 && volDensity <= 0.0)
     {
         float u1 = hash01(seed + 1u);
         float u2 = hash01(seed + 7u);
@@ -910,7 +913,8 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
 
         indirectDiffuse = kD * albedo * incomingDiff;
     }
-    texIndirectOut[tid.xy] = float4(indirectDiffuse, 0.0);
+    float3 finalInd = prevI.rgb + giW * indirectDiffuse;
+    texIndirectOut[tid.xy] = float4(finalInd, 0.0);
 
     // 2. Glossy / Metallic / Clearcoat / Glass Specular Reflections.
     float3 addedSpec = float3(0.0);
@@ -973,27 +977,28 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    if (any(addedSpec > float3(0.0)))
+    float3 finalSpecAdd = giW * addedSpec;
+    if (any(finalSpecAdd > float3(0.0)))
     {
         float4 prevS = texSpecOut[tid.xy];
-        texSpecOut[tid.xy] = float4(prevS.rgb + addedSpec, prevS.a);
+        texSpecOut[tid.xy] = float4(prevS.rgb + finalSpecAdd, prevS.a);
     }
 
     // When neither SVGF nor upscaling will compose `beautyOut`/`lightingOut`, update them directly.
     if (params[47u] == 0u)
     {
-        beautyOut[3u * pixel] += indirectDiffuse.x + addedSpec.x;
-        beautyOut[3u * pixel + 1u] += indirectDiffuse.y + addedSpec.y;
-        beautyOut[3u * pixel + 2u] += indirectDiffuse.z + addedSpec.z;
+        beautyOut[3u * pixel] += giW * indirectDiffuse.x + finalSpecAdd.x;
+        beautyOut[3u * pixel + 1u] += giW * indirectDiffuse.y + finalSpecAdd.y;
+        beautyOut[3u * pixel + 2u] += giW * indirectDiffuse.z + finalSpecAdd.z;
         if (params[12u] != 0u)
         {
             uint lo = LIGHTING_STRIDE * pixel;
-            lightingOut[lo + 3u] = indirectDiffuse.x;
-            lightingOut[lo + 4u] = indirectDiffuse.y;
-            lightingOut[lo + 5u] = indirectDiffuse.z;
-            lightingOut[lo + 6u] += addedSpec.x;
-            lightingOut[lo + 7u] += addedSpec.y;
-            lightingOut[lo + 8u] += addedSpec.z;
+            lightingOut[lo + 3u] = finalInd.x;
+            lightingOut[lo + 4u] = finalInd.y;
+            lightingOut[lo + 5u] = finalInd.z;
+            lightingOut[lo + 6u] += finalSpecAdd.x;
+            lightingOut[lo + 7u] += finalSpecAdd.y;
+            lightingOut[lo + 8u] += finalSpecAdd.z;
         }
     }
 }

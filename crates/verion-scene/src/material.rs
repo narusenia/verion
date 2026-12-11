@@ -50,6 +50,16 @@ pub struct BaseBsdf {
     pub normal_texture: Option<ImageId>,
     /// Scales the map's x and y before normalizing.
     pub normal_scale: f32,
+    /// Subsurface scattering blend weight in `0..=1` (0 = none, 1 = full subsurface diffusion).
+    pub subsurface: f32,
+    /// Mean free path / scattering radius per RGB channel in scene meters (e.g. snow `[0.08; 3]`,
+    /// skin `[0.03, 0.008, 0.004]`).
+    pub subsurface_radius: [f32; 3],
+    /// Interior medium absorption/body color in linear RGB for translucent surfaces (e.g. water).
+    pub volume_absorption: [f32; 3],
+    /// Optical density of the interior medium (`>= 0`; 0 = none). Drives Beer-Lambert depth
+    /// attenuation `exp(-sigma_a * depth)` and in-scattered body color behind translucent surfaces.
+    pub volume_density: f32,
 }
 
 impl Default for BaseBsdf {
@@ -73,6 +83,10 @@ impl Default for BaseBsdf {
             emission_texture: None,
             normal_texture: None,
             normal_scale: 1.0,
+            subsurface: 0.0,
+            subsurface_radius: [0.05; 3],
+            volume_absorption: [0.0; 3],
+            volume_density: 0.0,
         }
     }
 }

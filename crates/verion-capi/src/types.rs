@@ -188,6 +188,10 @@ pub struct VerionMaterialDesc {
     pub opacity: f32,
     pub emission: [f32; 3],
     pub normal_scale: f32,
+    pub subsurface: f32,
+    pub subsurface_radius: [f32; 3],
+    pub volume_absorption: [f32; 3],
+    pub volume_density: f32,
     /// Image index, or `-1` for none.
     pub base_color_texture: i32,
     /// Image index, or `-1` for none.
@@ -616,6 +620,10 @@ pub extern "C" fn verion_material_desc_default() -> VerionMaterialDesc {
         opacity: b.opacity,
         emission: b.emission,
         normal_scale: b.normal_scale,
+        subsurface: b.subsurface,
+        subsurface_radius: b.subsurface_radius,
+        volume_absorption: b.volume_absorption,
+        volume_density: b.volume_density,
         base_color_texture: -1,
         metallic_roughness_texture: -1,
         emission_texture: -1,

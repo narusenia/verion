@@ -175,6 +175,10 @@ typedef struct VerionMaterialDesc {
     float opacity;
     float emission[3];
     float normal_scale;
+    float subsurface;
+    float subsurface_radius[3];
+    float volume_absorption[3];
+    float volume_density;
     /**
      * Image index, or `-1` for none.
      */

@@ -374,7 +374,7 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16u + 2u] * 24u;
+    uint mi = instances[instIdx * 16u + 2u] * 32u;
     float op = materials[mi + 22u];
     uint tex = uint(materials[mi + 23u]);
     if (tex > 0u && op > 0.0)
@@ -592,7 +592,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 24u;
+    uint mi = matIdx * 32u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -652,6 +652,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             ns = -ns;
     }
     float3 n = outside ? ns : -ns;
+    float3 nPreBump = n;
     float3 gbufNormal = n;
 
     // Sample textures with hardware SampleGrad.
@@ -700,6 +701,21 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             gbufNormal = n;
         }
     }
+
+    float sss = materials[mi + 24u];
+    float3 sssRad = float3(materials[mi + 25u], materials[mi + 26u], materials[mi + 27u]);
+    float sssAvgR = (sssRad.x + sssRad.y + sssRad.z) * (1.0 / 3.0);
+    float sssSoft = clamp(sss * sssAvgR * 8.0, 0.0, 0.72);
+    float3 nSss = sss > 0.001 ? normalize(lerp(n, nPreBump, sssSoft)) : n;
+    if (sssSoft > 0.01)
+    {
+        gbufNormal = normalize(lerp(n, nPreBump, sssSoft * 0.75));
+    }
+    float sssWrap = clamp(sss * (0.28 + 4.8 * sssAvgR), 0.0, 0.72);
+    float sssMaxR = max(sssRad.x, max(sssRad.y, sssRad.z));
+    float3 sssRadNorm = sssMaxR > 1.0e-5 ? (sssRad / sssMaxR) : float3(1.0);
+    float3 volAbs = float3(materials[mi + 28u], materials[mi + 29u], materials[mi + 30u]);
+    float volDensity = materials[mi + 31u];
 
     float primOp = materials[mi + 22u];
     uint texOp = uint(materials[mi + 23u]);
@@ -865,19 +881,35 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             }
         }
         float c = dot(n, wi);
-        if (c > 0.0)
+        float cSssRaw = dot(nSss, wi);
+        float cWrap = sss > 0.001 ? max(0.0, (cSssRaw + sssWrap) / ((1.0 + sssWrap) * (1.0 + sssWrap))) : max(c, 0.0);
+        if (c > 0.0 || (sss > 0.001 && cWrap > 0.0))
         {
             float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
-            float3 wiL = float3(dot(wi, T), dot(wi, B), c);
-            Lobes l = evalLobes(surf, woL, wiL);
+            float sssLift = sss > 0.001 ? (0.25 * sss * clamp(sssAvgR * 12.0, 0.2, 1.0)) : 0.0;
+            float diffTr = sss > 0.001 ? lerp(tr, max(tr, sssLift), sss * 0.70) : tr;
+            Lobes l;
+            l.diffuse = float3(0.0);
+            l.specular = float3(0.0);
+            if (c > 0.0)
+            {
+                float3 wiL = float3(dot(wi, T), dot(wi, B), c);
+                l = evalLobes(surf, woL, wiL);
+            }
+            if (sss > 0.001 && cWrap > 0.0)
+            {
+                float3 kD = surf.albedo * ((1.0 - surf.metallic) * (1.0 - surf.transmission) * (1.0 - surf.fSel) * (1.0 - surf.coatP) / PI);
+                float3 tint = lerp(float3(1.0), 0.7 + 0.3 * sssRadNorm, sss * (1.0 - saturate(cSssRaw)));
+                l.diffuse = lerp(l.diffuse, kD * cWrap * tint, sss);
+            }
             float3 cd = l.diffuse * liRad;
             float3 cs = l.specular * liRad;
-            if (tr > 0.0 && !virt)
+            if (!virt)
             {
-                directDiffuse += cd * tr;
+                directDiffuse += cd * diffTr;
                 specular += cs * tr;
             }
-            if (writeLighting)
+            if (writeLighting && c > 0.0)
             {
                 float vv = virt ? 0.0 : lum(cd + cs);
                 visTotal += vv;
@@ -1015,20 +1047,38 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         specular += envScale * kS * envSpec;
     }
 
-    // 4. Noise-free multi-layer alpha compositing via hardware RayQuery for translucent primary hits
-    // (soft clouds, ship wakes, feathered foliage, semi-transparent water). Zero cost on opaque pixels.
+    // 4. Noise-free multi-layer alpha compositing + Beer-Lambert water depth absorption via hardware
+    // RayQuery for translucent primary hits. Zero cost on opaque pixels (`primOp >= 0.995`).
+    float giWeight = 1.0;
     if (primOp < 0.995)
     {
+        bool isVolWater = (volDensity > 0.0 && outside);
+        // Estimate front translucent layer's ambient GI when `gi_trace` runs (`envScale == 0.0`),
+        // so thin clouds & mist fade continuously from alpha 0..1 with zero binary GI cutoff.
+        if (envScale <= 0.0 && !isVolWater && (hasEnv || any(sky > 0.0)))
+        {
+            float3 envDiff = hasEnv
+                ? (0.5 * envRadiance(n) + 0.25 * envRadiance(normalize(n + T)) + 0.25 * envRadiance(normalize(n + B)))
+                : sky;
+            float3 kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSel);
+            indirectDiffuse += kD * albedo * envDiff * 0.85;
+        }
         directDiffuse *= primOp;
         indirectDiffuse *= primOp;
         specular *= primOp;
         emission *= primOp;
-        float remain = 1.0 - primOp;
+        float3 remain = float3(1.0 - primOp);
         float3 curOrg = p + rayDir * max(1.0e-3, hitT * 1.0e-4);
         float curT = hitT;
-        bool promotedGuide = (primOp >= 0.45);
+        // Volume water keeps primary water guide (`giWeight = 1.0`) so `gi_trace` renders crisp
+        // rippled reflections; thin alpha cards (clouds/wakes/birds) always promote the surface behind.
+        bool promotedGuide = isVolWater;
+        giWeight = isVolWater ? 1.0 : 0.0;
+        bool inWater = isVolWater;
+        float3 waterSigmaA = ((float3(1.0) - volAbs) * 0.24 + 0.03) * volDensity;
+        float3 waterBodyColor = volAbs * 0.22 * ((hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + float3(0.18));
 
-        for (uint layer = 0u; layer < 4u && remain > 0.02; layer++)
+        for (uint layer = 0u; layer < 4u && max(remain.x, max(remain.y, remain.z)) > 0.02; layer++)
         {
             RayDesc cRay;
             cRay.Origin = curOrg;
@@ -1040,12 +1090,20 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             while (cq.Proceed()) { }
             if (cq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             {
-                if (params[11u] == 0u)
+                if (inWater)
+                {
+                    // Deep water with no seabed below absorbs all deep light -> rich emerald volume body.
+                    indirectDiffuse += remain * waterBodyColor;
+                }
+                else if (params[11u] == 0u)
+                {
                     emission += remain * (hasEnv ? envRadiance(rayDir) : sky);
+                }
                 if (!promotedGuide)
                 {
                     texIdsOut[tid.xy] = uint2(0u, 0u);
                     texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+                    giWeight = 0.0;
                 }
                 break;
             }
@@ -1062,7 +1120,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             uint lVo = instances[lInst];
             uint lTri = instances[lInst + 1u] + 3u * lPrim;
             uint lMatIdx = instances[lInst + 2u];
-            uint lMi = lMatIdx * 24u;
+            uint lMi = lMatIdx * 32u;
             uint li0 = indices[lTri] + lVo;
             uint li1 = indices[lTri + 1u] + lVo;
             uint li2 = indices[lTri + 2u] + lVo;
@@ -1088,6 +1146,15 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             opL = clamp(opL, 0.0, 1.0);
             if (opL < 0.005)
                 continue;
+
+            if (inWater)
+            {
+                // Beer-Lambert shallow-to-deep underwater absorption + emerald volume in-scattering.
+                float3 wTrans = exp(-waterSigmaA * stepT);
+                indirectDiffuse += remain * (float3(1.0) - wTrans) * waterBodyColor;
+                remain *= wTrans;
+                inWater = false;
+            }
 
             float3 lp0 = transformPoint(lInst + 4u, vertexPos(li0));
             float3 lp1 = transformPoint(lInst + 4u, vertexPos(li1));
@@ -1118,6 +1185,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                     lNs = -lNs;
             }
             float3 lN = lOut ? lNs : -lNs;
+            float3 lNpre = lN;
 
             float3 lAlb = float3(materials[lMi], materials[lMi + 1u], materials[lMi + 2u]);
             uint lTexBase = uint(materials[lMi + 10u]);
@@ -1149,6 +1217,15 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                     lN = lOut ? lNs : -lNs;
                 }
             }
+            float lSss = materials[lMi + 24u];
+            float3 lSssRad = float3(materials[lMi + 25u], materials[lMi + 26u], materials[lMi + 27u]);
+            float lSssAvgR = (lSssRad.x + lSssRad.y + lSssRad.z) * (1.0 / 3.0);
+            float lSssSoft = clamp(lSss * lSssAvgR * 8.0, 0.0, 0.72);
+            float3 lNsss = lSss > 0.001 ? normalize(lerp(lN, lNpre, lSssSoft)) : lN;
+            float lSssWrap = clamp(lSss * (0.28 + 4.8 * lSssAvgR), 0.0, 0.72);
+            float lVolDens = materials[lMi + 31u];
+            float3 lVolAbs = float3(materials[lMi + 28u], materials[lMi + 29u], materials[lMi + 30u]);
+
             float lWoN = dot(lN, wo);
             if (lWoN < 0.05)
                 lN = normalize(lN + wo * (0.05 - lWoN));
@@ -1221,56 +1298,78 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                     }
                 }
                 float c = dot(lN, wi);
-                if (c > 0.0)
+                float lcWrap = lSss > 0.001 ? max(0.0, (dot(lNsss, wi) + lSssWrap) / ((1.0 + lSssWrap) * (1.0 + lSssWrap))) : max(c, 0.0);
+                if (c > 0.0 || (lSss > 0.001 && lcWrap > 0.0))
                 {
                     float tr = shadowTransmittance(lShOrg, wi, dist * (1.0 - 1.0e-3));
-                    if (tr > 0.0)
+                    float lLift = lSss > 0.001 ? (0.25 * lSss * clamp(lSssAvgR * 12.0, 0.2, 1.0)) : 0.0;
+                    float dTr = lSss > 0.001 ? lerp(tr, max(tr, lLift), lSss * 0.70) : tr;
+                    Lobes l;
+                    l.diffuse = float3(0.0);
+                    l.specular = float3(0.0);
+                    if (c > 0.0)
                     {
                         float3 wiL = float3(dot(wi, lT), dot(wi, lB), c);
-                        Lobes l = evalLobes(lSurf, lWoL, wiL);
-                        lDirect += l.diffuse * liRad * tr;
-                        lSpec += l.specular * liRad * tr;
+                        l = evalLobes(lSurf, lWoL, wiL);
                     }
+                    if (lSss > 0.001 && lcWrap > 0.0)
+                    {
+                        float3 lkD = lAlb * ((1.0 - lMetal) * (1.0 - lTrans) * (1.0 - lFSel) * (1.0 - lSurf.coatP) / PI);
+                        l.diffuse = lerp(l.diffuse, lkD * lcWrap, lSss);
+                    }
+                    lDirect += l.diffuse * liRad * dTr;
+                    lSpec += l.specular * liRad * tr;
                 }
             }
-            if (envScale > 0.0 && (hasEnv || any(sky > 0.0)))
+            if ((envScale > 0.0 || promotedGuide) && (hasEnv || any(sky > 0.0)))
             {
+                float eW = envScale > 0.0 ? envScale : 0.75;
                 float3 envDiff = hasEnv
-                    ? (0.5 * envRadiance(lN) + 0.25 * envRadiance(normalize(lN + lT)) + 0.25 * envRadiance(normalize(lN + lB)))
+                    ? (0.5 * envRadiance(lNsss) + 0.25 * envRadiance(normalize(lNsss + lT)) + 0.25 * envRadiance(normalize(lNsss + lB)))
                     : sky;
                 float3 envSpec = hasEnv ? envRadiance(reflect(-wo, lN)) : sky;
                 float3 lf0 = lerp(float3(lFSel), lAlb, lMetal);
                 float3 lkS = clamp(schlick(lf0, lWoL.z) * (1.0 - lRough * 0.65) + float3(lSurf.coatP), float3(0.0), float3(1.0));
                 float3 lkD = (1.0 - lMetal) * (1.0 - lTrans) * (1.0 - lFSel);
-                lIndirect += envScale * lkD * lAlb * envDiff;
-                lSpec += envScale * lkS * envSpec;
+                lIndirect += eW * lkD * lAlb * envDiff;
+                if (envScale > 0.0)
+                    lSpec += eW * lkS * envSpec;
             }
 
-            float wL = remain * opL;
+            float3 wL = remain * opL;
             directDiffuse += wL * lDirect;
             indirectDiffuse += wL * lIndirect;
             specular += wL * lSpec;
             emission += wL * lEmit;
             remain *= (1.0 - opL);
 
-            if (!promotedGuide && opL >= 0.45)
+            if (!promotedGuide && (opL >= 0.35 || lVolDens > 0.0))
             {
                 float lDepth = max(curT, 0.0) * (-camDir.z);
+                float3 lGuideN = lSss > 0.001 ? normalize(lerp(lN, lNpre, clamp(lSss * 0.65, 0.0, 0.75))) : lN;
                 albedoDepth[4u * pixel] = lAlb.x;
                 albedoDepth[4u * pixel + 1u] = lAlb.y;
                 albedoDepth[4u * pixel + 2u] = lAlb.z;
                 albedoDepth[4u * pixel + 3u] = lDepth;
-                texGuideOut[tid.xy] = float4(lN, lDepth);
+                texGuideOut[tid.xy] = float4(lGuideN, lDepth);
                 texIdsOut[tid.xy] = uint2(lInstIdx + 1u, lMatIdx + 1u);
                 if (fullGbuf)
                 {
-                    normalsOut[3u * pixel] = lN.x;
-                    normalsOut[3u * pixel + 1u] = lN.y;
-                    normalsOut[3u * pixel + 2u] = lN.z;
+                    normalsOut[3u * pixel] = lGuideN.x;
+                    normalsOut[3u * pixel + 1u] = lGuideN.y;
+                    normalsOut[3u * pixel + 2u] = lGuideN.z;
                     objectIds[pixel] = lInstIdx + 1u;
                     materialIds[pixel] = lMatIdx + 1u;
                 }
+                // For a volume water layer behind a thin cloud/wake, give reflections weight `remain_before`.
+                giWeight = (lVolDens > 0.0) ? lum(wL / max(opL, 1.0e-3)) : lum(wL);
                 promotedGuide = true;
+            }
+            if (lVolDens > 0.0 && lOut && opL < 0.995)
+            {
+                inWater = true;
+                waterSigmaA = ((float3(1.0) - lVolAbs) * 0.24 + 0.03) * lVolDens;
+                waterBodyColor = lVolAbs * 0.22 * ((hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + float3(0.18));
             }
             if (opL >= 0.995)
                 break;
@@ -1283,7 +1382,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     beautyOut[3u * pixel + 2u] = total.z;
     float visRatio = visTotal > 1.0e-6 ? clamp(visLit / visTotal, 0.0, 1.0) : 1.0;
     texDirectOut[tid.xy] = float4(directDiffuse, visRatio);
-    texIndirectOut[tid.xy] = float4(indirectDiffuse, 0.0);
+    texIndirectOut[tid.xy] = float4(indirectDiffuse, giWeight);
     texSpecOut[tid.xy] = float4(specular, 0.0);
     texEmissiveOut[tid.xy] = float4(emission, 0.0);
 

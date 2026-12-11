@@ -446,7 +446,7 @@ float3 transformNormal_0(uint base_1, float3 n_0, KernelContext_0 thread* kernel
     uint vo_0 = (&kernelContext_6)->instances_0[inst_0];
     uint tri_0 = (&kernelContext_6)->instances_0[inst_0 + 1U] + 3U * vis_0.y;
     uint matIdx_0 = (&kernelContext_6)->instances_0[inst_0 + 2U];
-    uint mi_0 = matIdx_0 * 24U;
+    uint mi_0 = matIdx_0 * 32U;
 
     uint i0_0 = (&kernelContext_6)->indices_0[tri_0] + vo_0;
     uint i1_0 = (&kernelContext_6)->indices_0[tri_0 + 1U] + vo_0;

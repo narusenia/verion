@@ -32,7 +32,7 @@ float3 transformPoint(StructuredBuffer<uint> buf, uint base, float3 p)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 24;
+    uint mi = instances[instIdx * 16 + 2] * 32;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
@@ -98,7 +98,7 @@ void aov(uint3 tid : SV_DispatchThreadID)
         matId = instances[inst + 2] + 1;
         depth = q.CommittedRayT() * -d.z; // d is unit length in camera space, so -d.z is the forward component
 
-        uint mi = instances[inst + 2] * 24;
+        uint mi = instances[inst + 2] * 32;
         albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
         uint texBase = uint(materials[mi + 10]);
         if (texBase > 0)

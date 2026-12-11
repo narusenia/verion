@@ -103,7 +103,7 @@ float3 transformNormal(uint base, float3 n)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 24;
+    uint mi = instances[instIdx * 16 + 2] * 32;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
@@ -210,7 +210,7 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
         if (dot(ng, ray.Direction) > 0.0)
             n = -n;
 
-        uint mi = instances[inst + 2] * 24;
+        uint mi = instances[inst + 2] * 32;
         albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
         float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
         float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);

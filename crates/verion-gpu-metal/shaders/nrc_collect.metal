@@ -824,7 +824,7 @@ NrcVertex_0 nrcVertex_0(const Hit_0 thread* hq_0, float3 org_2, float3 dir_2, Ke
 
 #line 43
     }
-    uint mi_0 = kernelContext_8->instances_0[inst_2 + 2U] * 24U;
+    uint mi_0 = kernelContext_8->instances_0[inst_2 + 2U] * 32U;
     float3 albedo_1 = float3(kernelContext_8->materials_0[mi_0], kernelContext_8->materials_0[mi_0 + 1U], kernelContext_8->materials_0[mi_0 + 2U]);
     uint texBase_0 = uint(kernelContext_8->materials_0[mi_0 + 10U]);
     uint texMR_0 = uint(kernelContext_8->materials_0[mi_0 + 11U]);
@@ -1082,7 +1082,7 @@ float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_0, KernelContext_0 th
     uint _S94 = instIdx_0 * 16U;
 
 #line 551
-    uint mi_1 = kernelContext_11->instances_0[_S94 + 2U] * 24U;
+    uint mi_1 = kernelContext_11->instances_0[_S94 + 2U] * 32U;
     float op_0 = kernelContext_11->materials_0[mi_1 + 22U];
     uint tex_1 = uint(kernelContext_11->materials_0[mi_1 + 23U]);
 

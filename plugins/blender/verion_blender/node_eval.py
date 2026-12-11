@@ -434,9 +434,9 @@ def tileable_noise_height(size=512, freq=16, detail=2.0, roughness=0.5, distorti
 
     ox, oy = x, y
     if distortion > 1e-4:
-        amp_d = min(float(distortion), 4.0) * 0.06
-        dx = octave(max(4, freq // 2), x, y) - 0.5
-        dy = octave(max(4, freq // 2), y, x) - 0.5
+        amp_d = min(float(distortion), 2.0) * 0.018
+        dx = octave(max(8, freq // 2), x, y) - 0.5
+        dy = octave(max(8, freq // 2), y, x) - 0.5
         ox = (x + dx * amp_d) % 1.0
         oy = (y + dy * amp_d) % 1.0
 
@@ -511,7 +511,7 @@ def find_uv_mapping(material):
             src = n.inputs["Height"].links[0].from_node
             if src.bl_idname == "ShaderNodeTexNoise":
                 ns = float(src.inputs["Scale"].default_value) if "Scale" in src.inputs else 5.0
-                tile_repeat = max(1.0, ns / 32.0)
+                tile_repeat = max(1.0, ns / 64.0)
                 vec = src.inputs.get("Vector")
                 if vec is not None and vec.is_linked:
                     res = inspect_vec(vec, "FLAT", extra_scale=tile_repeat)

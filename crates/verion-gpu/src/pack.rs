@@ -17,7 +17,7 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
 pub const PARAM_WORDS: usize = 100;
-pub const MATERIAL_WORDS: usize = 24;
+pub const MATERIAL_WORDS: usize = 32;
 pub const LIGHT_WORDS: usize = 16;
 
 /// The directional-albedo tables of the BSDF (GGX, sheen, rough dielectric), little-endian float32, in the order
@@ -613,6 +613,14 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
             b.dispersion,
             b.opacity,
             opacity_texture,
+            b.subsurface.clamp(0.0, 1.0),
+            b.subsurface_radius[0].max(0.0),
+            b.subsurface_radius[1].max(0.0),
+            b.subsurface_radius[2].max(0.0),
+            b.volume_absorption[0].clamp(0.0, 1.0),
+            b.volume_absorption[1].clamp(0.0, 1.0),
+            b.volume_absorption[2].clamp(0.0, 1.0),
+            b.volume_density.max(0.0),
         ]);
     }
     debug_assert_eq!(materials.len(), scene.materials().len() * MATERIAL_WORDS);

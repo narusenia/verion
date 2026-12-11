@@ -153,6 +153,10 @@ unsafe fn material_from(
         opacity: desc.opacity.clamp(0.0, 1.0),
         emission: desc.emission,
         normal_scale: desc.normal_scale,
+        subsurface: desc.subsurface.clamp(0.0, 1.0),
+        subsurface_radius: desc.subsurface_radius,
+        volume_absorption: desc.volume_absorption,
+        volume_density: desc.volume_density.max(0.0),
         base_color_texture: image_id(s, desc.base_color_texture, "base_color_texture")?,
         metallic_roughness_texture: image_id(
             s,

@@ -18,7 +18,7 @@ ConstantBuffer<VBufCamera> cam;
 StructuredBuffer<float> positions; // xyz per vertex
 StructuredBuffer<float> uvs;       // uv per vertex
 StructuredBuffer<uint> instances;  // 16 words per instance (vo, io, mat, eb, 12x float row-major 3x4)
-StructuredBuffer<float> materials; // 24 words per material (22 = opacity, 23 = opacity tex + 1)
+StructuredBuffer<float> materials; // 32 words per material (22 = opacity, 23 = opacity tex + 1)
 
 struct VsOut
 {
@@ -65,7 +65,7 @@ uint2 fsMain(VsOut inp, uint primId : SV_PrimitiveID) : SV_Target0
 {
     if (cam.hasTranslucent != 0u)
     {
-        uint mi = instances[inp.instanceId * 16u + 2u] * 24u;
+        uint mi = instances[inp.instanceId * 16u + 2u] * 32u;
         float op = materials[mi + 22u];
         uint tex = uint(materials[mi + 23u]);
         if (tex > 0u && op > 0.0)

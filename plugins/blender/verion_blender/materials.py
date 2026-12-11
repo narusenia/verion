@@ -148,8 +148,8 @@ class Converter:
 
     @staticmethod
     def _apply_surface_volume(p, vol):
-        """Blends a dense interior Volume (e.g. ocean water absorption/scatter) under a translucent
-        or reflective surface so deep water keeps its rich absorbed body color and crisp ripples."""
+        """Wires a dense interior Volume (e.g. ocean water absorption/scatter) into Verion's
+        Beer-Lambert volume absorption medium underneath the glossy water reflection."""
         dens = float(vol["density"])
         op = float(p.get("opacity", 1.0))
         trans = float(p.get("transmission", 0.0))
@@ -157,20 +157,19 @@ class Converter:
             return
         body = np.clip(vol["absorption"] * 0.72 + vol["scatter"] * 0.28, 0.0, 1.0)
         surf_col = np.array(p.get("base_color", [0.8, 0.8, 0.8]), np.float32)
-        # Beer-Lambert optical body tint underneath the glossy water reflection.
-        body_tinted = np.clip(body * 0.22 + surf_col * 0.04, 0.0, 1.0)
+        body_tinted = np.clip(body * 0.24 + surf_col * 0.06, 0.0, 1.0)
         p["base_color"] = body_tinted.tolist()
-        # Preserve mirror/glossy surface reflections via clearcoat + low roughness while letting the
-        # emerald/tinted body respond to Sun and underwater lights.
         p["clearcoat"] = max(float(p.get("clearcoat", 0.0)), 0.95)
-        p["clearcoat_roughness"] = min(float(p.get("roughness", 0.05)), 0.02)
-        p["roughness"] = max(min(float(p.get("roughness", 0.05)), 0.10), 0.03)
-        p["metallic"] = min(float(p.get("metallic", 0.0)), 0.15)
-        em = np.array(p.get("emission", [0.0, 0.0, 0.0]), np.float32) + vol["emission"] * 0.16
+        p["clearcoat_roughness"] = min(float(p.get("roughness", 0.05)), 0.025)
+        p["roughness"] = max(min(float(p.get("roughness", 0.05)), 0.08), 0.025)
+        p["metallic"] = min(float(p.get("metallic", 0.0)), 0.12)
+        em = np.array(p.get("emission", [0.0, 0.0, 0.0]), np.float32) + vol["emission"] * 0.14
         p["emission"] = np.clip(em, 0.0, 10.0).tolist()
-        # High density absorbs deep background light while letting shallow submerged ice show through.
-        vol_op = 1.0 - math.exp(-dens * 0.08)
-        p["opacity"] = float(np.clip(max(op, vol_op), 0.55, 0.92))
+        # Keep the surface translucent (e.g. Alpha=0.4 -> ~0.35..0.55) so shallow water reveals
+        # submerged snow/terrain cleanly while Beer-Lambert depth absorption shades deep water emerald.
+        p["opacity"] = float(np.clip(op, 0.25, 0.55))
+        p["volume_absorption"] = np.clip(body, 0.0, 1.0).tolist()
+        p["volume_density"] = float(dens)
 
     def _apply_displacement_bump(self, out_node, p):
         """Applies `Material Output.Displacement` (height-driven bump) on top of any Normal Map."""
@@ -185,10 +184,14 @@ class Converter:
         scale = float(dn.inputs["Scale"].default_value) if "Scale" in dn.inputs else 0.1
         if abs(scale) <= 1e-6:
             return
-        disp_nm = node_eval.height_to_normal(h, strength=0.92, distance=max(abs(scale) * 4.0, 0.08), invert=scale < 0.0)
+        # Respect actual displacement scale so gentle snow (`0.01`) stays soft while steep cliffs (`0.06`) pop.
+        sss = float(p.get("subsurface", 0.0))
+        strength = 0.85 * (1.0 - 0.55 * sss) if abs(scale) < 0.03 else 0.9
+        disp_nm = node_eval.height_to_normal(h, strength=strength, distance=abs(scale) * 2.5, invert=scale < 0.0)
         if self._normal_px is not None:
             base_str = float(p.get("normal_scale", 1.0))
-            merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=min(base_str, 4.5), detail_strength=1.0)
+            eff_base = min(base_str, 4.5) * (1.0 - 0.45 * sss if base_str <= 2.0 else 1.0)
+            merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=eff_base, detail_strength=1.0)
             self._normal_px = merged
             p["normal_texture"] = self.scene.add_image(merged)
             p["normal_scale"] = 1.0
@@ -326,8 +329,22 @@ class Converter:
             tint = self.color(get("Sheen Tint"), material, False) if get("Sheen Tint") is not None else [1.0] * 3
             p["sheen_color"] = [sheen * c for c in tint] if isinstance(tint, list) else [sheen] * 3
             p["sheen_roughness"] = v("Sheen Roughness")
-        if v("Subsurface Weight", "Subsurface") > 0:
-            self.warn(f"Material '{material.name}': subsurface scattering is not supported")
+        sss = v("Subsurface Weight", "Subsurface")
+        if sss > 0.0:
+            p["subsurface"] = float(np.clip(sss, 0.0, 1.0))
+            rad_sock = get("Subsurface Radius")
+            rad = [float(x) for x in rad_sock.default_value[:3]] if rad_sock is not None else [0.05, 0.05, 0.05]
+            scale_sock = get("Subsurface Scale")
+            scale = 1.0
+            if scale_sock is not None:
+                if scale_sock.is_linked:
+                    sc_val = node_eval.eval_socket(scale_sock, self._img_px)
+                    scale = float(np.mean(sc_val)) if sc_val is not None else 0.5
+                else:
+                    scale = float(scale_sock.default_value)
+            # Blender 4.x Principled BSDF scales Radius by Subsurface Scale (default 0.05; linked maps ~0.5..1.0).
+            eff_scale = max(scale, 0.05) if (scale_sock is not None and scale_sock.is_linked) else max(scale, 0.0)
+            p["subsurface_radius"] = [max(0.0, r * max(eff_scale, 0.25)) for r in rad]
         alpha = get("Alpha")
         alpha_tex = self.alpha_of(alpha, material) if alpha is not None else None
         p["base_color"] = self.color(i["Base Color"], material, True)
@@ -635,8 +652,8 @@ class Converter:
                     detail = float(src.inputs["Detail"].default_value) if "Detail" in src.inputs else 2.0
                     rough = float(src.inputs["Roughness"].default_value) if "Roughness" in src.inputs else 0.5
                     distort = float(src.inputs["Distortion"].default_value) if "Distortion" in src.inputs else 0.0
-                    h = node_eval.tileable_noise_height(512, freq=32, detail=detail, roughness=rough, distortion=distort)
-                    bump_px = node_eval.height_to_normal(h, strength=strength, distance=distance, invert=invert)
+                    h = node_eval.tileable_noise_height(512, freq=64, detail=detail, roughness=rough, distortion=distort)
+                    bump_px = node_eval.height_to_normal(h, strength=strength * 0.55, distance=min(distance, 1.8), invert=invert)
                 else:
                     h = node_eval.eval_socket(h_sock, self._img_px)
                     if h is not None and np.ndim(h) >= 2:

@@ -548,7 +548,7 @@ float reflectivePdf(Surface s, float3 woL, float3 wiL)
 // material factor times the opacity texture's red channel at the hit's UV (finest level, so a cutout stays sharp).
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 24;
+    uint mi = instances[instIdx * 16 + 2] * 32;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
@@ -1206,6 +1206,49 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
             float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
             if (opacity < 1.0 && rng.next() >= opacity)
             {
+                uint miPass = instances[inst + 2] * 32;
+                float volDens = materials[miPass + 31];
+                if (volDens > 0.0 && outside)
+                {
+                    float3 volAbs = float3(materials[miPass + 28], materials[miPass + 29], materials[miPass + 30]);
+                    float3 sigmaA = ((float3(1.0) - volAbs) * 0.24 + 0.03) * volDens;
+                    float3 wOrg = hit + dir * 1.0e-4;
+                    float wDist = 0.0;
+                    bool wHit = false;
+                    for (uint wl = 0; wl < 6; wl++)
+                    {
+                        RayDesc wRay;
+                        wRay.Origin = wOrg;
+                        wRay.Direction = dir;
+                        wRay.TMin = 0.0;
+                        wRay.TMax = 1.0e30;
+                        RayQuery<RAY_FLAG_FORCE_OPAQUE> wq;
+                        wq.TraceRayInline(scene, 0, 0xFF, wRay);
+                        while (wq.Proceed()) { }
+                        if (wq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+                            break;
+                        float stepT = wq.CommittedRayT();
+                        wDist += stepT;
+                        float wOp = opacityAt(wq.CommittedInstanceIndex(), wq.CommittedPrimitiveIndex(), wq.CommittedTriangleBarycentrics());
+                        if (wOp < 0.005)
+                        {
+                            wOrg += dir * (stepT + 1.0e-4);
+                            continue;
+                        }
+                        wHit = true;
+                        break;
+                    }
+                    float3 wTrans = wHit ? exp(-sigmaA * wDist) : float3(0.0);
+                    float3 wEnv = hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky;
+                    float3 wBody = volAbs * 0.22 * (wEnv + float3(0.18));
+                    st.parts.add(depth, cls, thr * (float3(1.0) - wTrans) * wBody);
+                    if (!wHit)
+                    {
+                        alive = false;
+                        break;
+                    }
+                    thr *= wTrans;
+                }
                 org = hit + dir * 1.0e-4;
                 break;
             }
@@ -1235,8 +1278,9 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                 ns = -ns;
         }
         float3 n = outside ? ns : -ns;
+        float3 nPreBump = n;
 
-        uint mi = instances[inst + 2] * 24;
+        uint mi = instances[inst + 2] * 32;
         float3 albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
         // Textures multiply the material factors. The filter footprint comes from the ray cone.
         uint texBase = uint(materials[mi + 10]);
@@ -1334,6 +1378,19 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float alpha = max(rough * rough, 1.0e-3);
         float eta = outside ? ior : 1.0 / ior; // relative index n_transmitted / n_incident
 
+        float sss = materials[mi + 24];
+        float3 sssRad = float3(materials[mi + 25], materials[mi + 26], materials[mi + 27]);
+        float sssAvgR = (sssRad.x + sssRad.y + sssRad.z) * (1.0 / 3.0);
+        float sssSoft = clamp(sss * sssAvgR * 8.0, 0.0, 0.72);
+        float3 nSss = sss > 0.001 ? normalize(lerp(n, nPreBump, sssSoft)) : n;
+        if (dot(nSss, wo) < 0.05)
+            nSss = normalize(nSss + wo * (0.05 - dot(nSss, wo)));
+        float sssWrap = clamp(sss * (0.28 + 4.8 * sssAvgR), 0.0, 0.72);
+        float sssMaxR = max(sssRad.x, max(sssRad.y, sssRad.z));
+        float3 sssRadNorm = sssMaxR > 1.0e-5 ? (sssRad / sssMaxR) : float3(1.0);
+        if (sssSoft > 0.01)
+            n = normalize(lerp(n, nPreBump, sssSoft * 0.65));
+
         float3 T, B;
         basis(n, T, B);
         float3 woL = float3(dot(wo, T), dot(wo, B), max(dot(wo, n), 1.0e-4));
@@ -1407,18 +1464,38 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                 }
             }
             float c = dot(n, wi);
-            if (c > 0.0)
+            float cSssRaw = dot(nSss, wi);
+            float cWrap = sss > 0.001 ? max(0.0, (cSssRaw + sssWrap) / ((1.0 + sssWrap) * (1.0 + sssWrap))) : max(c, 0.0);
+            if (c > 0.0 || (sss > 0.001 && cWrap > 0.0))
             {
                 bool occ = occluded(p, wi, dist - 1.0e-3);
                 bool track = lightingOn && depth == 0;
-                if (!occ || track)
+                float sssLift = sss > 0.001 ? (0.24 * sss * clamp(sssAvgR * 12.0, 0.2, 1.0)) : 0.0;
+                float diffVis = occ ? (sss > 0.001 ? sssLift * sss : 0.0) : 1.0;
+                if (!occ || track || diffVis > 0.0)
                 {
-                    Lobes l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                    Lobes l;
+                    l.diffuse = float3(0.0);
+                    l.specular = float3(0.0);
+                    if (c > 0.0)
+                        l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                    if (sss > 0.001 && cWrap > 0.0)
+                    {
+                        float3 kD = surf.albedo * ((1.0 - surf.metallic) * (1.0 - surf.transmission) * (1.0 - surf.fSel) * (1.0 - surf.coatP) / PI);
+                        float3 tint = lerp(float3(1.0), 0.7 + 0.3 * sssRadNorm, sss * (1.0 - saturate(cSssRaw)));
+                        float3 sssDiff = kD * cWrap * tint;
+                        l.diffuse = lerp(l.diffuse, sssDiff, sss);
+                    }
                     float3 cd = thr * l.diffuse * li_;
                     float3 cs = thr * l.specular * li_;
-                    if (!occ && !virt)
-                        st.parts.addLight(depth, cls, thr * (l.diffuse + l.specular) * li_, cd, cs);
-                    if (track)
+                    if (!virt)
+                    {
+                        float3 addD = cd * diffVis;
+                        float3 addS = occ ? float3(0.0) : cs;
+                        if (any(addD > 0.0) || any(addS > 0.0))
+                            st.parts.addLight(depth, cls, addD + addS, addD, addS);
+                    }
+                    if (track && c > 0.0)
                     {
                         float vv = virt ? 0.0 : lum(cd + cs);
                         st.visTotal += vv;

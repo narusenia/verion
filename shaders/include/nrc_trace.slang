@@ -41,7 +41,7 @@ NrcVertex nrcVertex(Hit hq, float3 org, float3 dir)
             ns = -ns;
     }
     float3 n = outside ? ns : -ns;
-    uint mi = instances[inst + 2] * 24;
+    uint mi = instances[inst + 2] * 32;
     float3 albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
     uint texBase = uint(materials[mi + 10]);
     uint texMR = uint(materials[mi + 11]);
