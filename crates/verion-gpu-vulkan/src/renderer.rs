@@ -580,6 +580,7 @@ impl RayTracingBackend for Renderer {
             self.info.sky = table.sky;
             self.info.virtual_light = table.virtual_light;
             self.info.transparent_background = table.transparent_background;
+            (self.info.volume_offset, self.info.volume_count) = table.volumes;
             let key = pack::env_key(scene);
             if key != self.env_key {
                 let env = pack::pack_env(scene).map_err(Error::Scene)?;

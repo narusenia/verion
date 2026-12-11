@@ -5,6 +5,7 @@
 pub mod pack;
 pub mod readback;
 pub mod stylize;
+pub mod volume;
 pub mod wavefront;
 
 pub use stylize::PostGrade;

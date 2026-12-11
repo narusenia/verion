@@ -16,7 +16,7 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 /// Maximum number of material textures in `TexHeap` (`shaders/include/tex_heap.slang`).
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
-pub const PARAM_WORDS: usize = 100;
+pub const PARAM_WORDS: usize = 104;
 pub const MATERIAL_WORDS: usize = 32;
 pub const LIGHT_WORDS: usize = 16;
 
@@ -73,6 +73,9 @@ pub struct SceneInfo {
     pub transparent_background: bool,
     /// Any material in the scene has `opacity < 1` or an opacity texture (skips `opacityAt` when false).
     pub has_translucent: bool,
+    /// Word offset of the volume headers in the light table (0 = none) and their count (`crate::volume`).
+    pub volume_offset: u32,
+    pub volume_count: u32,
 }
 
 /// The camera as the shaders read it, replaceable without touching the rest of the scene.
@@ -635,13 +638,16 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
 /// The next-event table of delta lights and the uniform sky.
 pub struct LightTable {
     /// `LIGHT_WORDS` per light (`count` of them), then the albedo tables (`ALBEDO_WORDS`), then a light-link mask pair (receive, emit) per instance, then the IES
-    /// profiles: nine frame floats and the table each, at the offsets the lights name in word 15.
+    /// profiles: nine frame floats and the table each, at the offsets the lights name in word 15, then the
+    /// volumes (`crate::volume`).
     pub lights: Vec<u32>,
     /// Lights in the table, the virtual main light included.
     pub count: usize,
     pub sky: [f32; 3],
     pub virtual_light: bool,
     pub transparent_background: bool,
+    /// Volume header offset in `lights` (0 = none) and count.
+    pub volumes: (u32, u32),
 }
 
 /// Kind word of the virtual main light in the table: a directional light for the Stylization slot only.
@@ -845,12 +851,14 @@ pub fn pack_lights(scene: &Scene) -> LightTable {
         lights.extend(axes.iter().flatten().map(|v| v.to_bits()));
         lights.extend(profile.table().iter().map(|v| v.to_bits()));
     }
+    let volumes = crate::volume::pack_volumes(scene, &mut lights);
     LightTable {
         lights,
         count,
         sky,
         virtual_light: virtual_light.is_some(),
         transparent_background: scene.transparent_background(),
+        volumes,
     }
 }
 
@@ -871,6 +879,8 @@ pub fn scene_info(
         virtual_light: light_table.virtual_light,
         transparent_background: light_table.transparent_background,
         has_translucent,
+        volume_offset: light_table.volumes.0,
+        volume_count: light_table.volumes.1,
     }
 }
 
@@ -1031,6 +1041,8 @@ pub fn base_params(
     params[83] = 0.0f32.to_bits(); // indirect clamp disabled by default
     params[84] = 6; // default ReSTIR spatial radius
     params[85] = 2; // default ReSTIR spatial neighbours
+    params[100] = info.volume_offset;
+    params[101] = info.volume_count;
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();
@@ -1212,6 +1224,8 @@ mod tests {
             virtual_light: false,
             transparent_background: false,
             has_translucent: false,
+            volume_offset: 9000,
+            volume_count: 2,
         };
         let view = View::new(&Camera::default());
         let p = base_params(
@@ -1227,6 +1241,7 @@ mod tests {
         assert_eq!((p[28], p[29], p[32], p[34]), (1, 0, 1, 16));
         assert_eq!((p[6], p[30], p[31], p[35]), (0, 0, 0, 0));
         assert_eq!((p[36], p[37], p[38]), (1, 4, 4));
+        assert_eq!((p[100], p[101]), (9000, 2));
         let gi = Restir {
             gi: true,
             ..Restir::default()

@@ -277,6 +277,7 @@ impl MetalRenderScene {
             self.info.sky = table.sky;
             self.info.virtual_light = table.virtual_light;
             self.info.transparent_background = table.transparent_background;
+            (self.info.volume_offset, self.info.volume_count) = table.volumes;
             self.active_slot_mask = compute_slot_mask(&table.lights, &self.info);
             let key = pack::env_key(scene);
             if key != self.env_key {
