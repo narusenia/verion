@@ -544,6 +544,17 @@ impl Accumulation {
         let n = self.width as usize * self.height as usize;
         readback::inverse_samples(self.stats(), n, self.samples)
     }
+
+    /// Read-only handle to the GPU radiance-sum buffer (`width * height * 3` `f32`) for zero-copy
+    /// host GPU compositing without CPU readback.
+    pub fn radiance_buffer(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.buffer
+    }
+
+    /// Width and height in pixels of this accumulation buffer.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
 }
 
 impl Renderer {

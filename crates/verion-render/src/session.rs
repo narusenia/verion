@@ -201,6 +201,11 @@ impl<B: RayTracingBackend> Run<B> {
     pub fn active(&self) -> bool {
         self.acc.active_pixels() > 0
     }
+
+    /// Read-only access to the backend accumulation buffer (e.g. for zero-copy host GPU compositing).
+    pub fn accumulation(&self) -> &B::Accumulation {
+        &self.acc
+    }
 }
 
 /// A scene on a GPU. Not `Send` (GPU objects stay on the thread that made them), so a front end
@@ -222,6 +227,11 @@ fn lock(scene: &Mutex<Scene>) -> std::sync::MutexGuard<'_, Scene> {
 impl<B: RayTracingBackend> Session<B> {
     pub fn new(scene: Arc<Mutex<Scene>>) -> Result<Self, String> {
         let ctx = B::context().map_err(|e| format!("GPU ray tracing is required: {e}"))?;
+        Self::with_context(ctx, scene)
+    }
+
+    /// Builds a session around a caller-owned GPU context (for host apps sharing a Metal device).
+    pub fn with_context(ctx: B::Context, scene: Arc<Mutex<Scene>>) -> Result<Self, String> {
         let (renderer, applied) = {
             let mut s = lock(&scene);
             let r = B::new(&ctx, &s).map_err(|e| format!("renderer: {e:?}"))?;

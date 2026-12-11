@@ -1741,6 +1741,19 @@ impl AerionRenderer {
         Ok(timings)
     }
 
+    /// Read-only handle to the last rendered linear HDR beauty GPU buffer (`width * height * 3`
+    /// `f32`) for zero-copy host GPU compositing without CPU readback.
+    pub fn beauty_buffer(&self) -> Option<&ProtocolObject<dyn MTLBuffer>> {
+        let outs = self.outputs.as_ref()?;
+        Some(if outs.post {
+            &outs.out_beauty
+        } else if self.last_composed {
+            &outs.final_beauty
+        } else {
+            &outs.raw_beauty
+        })
+    }
+
     /// Reads the last rendered linear HDR beauty image (`width * height` RGB pixels).
     /// Returns the stylized + postprocessed image when `RenderOptions::stylized` was enabled.
     pub fn read_beauty(&self) -> Vec<[f32; 3]> {

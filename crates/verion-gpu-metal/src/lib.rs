@@ -90,6 +90,20 @@ impl MetalContext {
         let queue = device
             .newCommandQueue()
             .ok_or(Error::Resource("command queue"))?;
+        Self::from_device_and_queue(device, queue)
+    }
+
+    /// Builds a context around a caller-owned Metal device and command queue (for host apps that
+    /// share one Metal device/queue with their UI compositor).
+    pub fn from_device_and_queue(
+        device: Retained<ProtocolObject<dyn MTLDevice>>,
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    ) -> Result<Self, Error> {
+        if !device.supportsRaytracing() {
+            return Err(Error::RaytracingUnsupported {
+                device: device.name().to_string(),
+            });
+        }
         Ok(Self {
             device,
             queue,
