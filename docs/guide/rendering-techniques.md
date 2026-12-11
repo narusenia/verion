@@ -164,3 +164,11 @@ CPU 参照実装と GPU コンピュート実装は `< 1e-4` の誤差範囲で�
 
 Verion M1〜M8 で確立した **Scene/Material/Stylization IR・`TexHeap`・BLAS/TLAS・GPU Stylization Pass（`stylize.slang` / `postprocess.slang`）・照明分離パイプライン** は、そのまま対となるリアルタイム・ハイブリッドエンジン **Aerion**（[docs/implementation/aerion/roadmap.md](../implementation/aerion/roadmap.md)）の土台として再利用される。
 Aerion では一次レイを **Visibility Buffer（Raster）** に置き換え、直接光・影を **Hardware RayQuery**、多バウンス動的 GI を **Screen-Space Hi-Z Trace ＋ 空間ハッシュグリッド型 Radiance Cache** で補完することで、Verion と同一のルック契約を保ったまま 1080p 60 FPS の DCC リアルタイム体験を実現する。
+
+### 9.1 GPU-Driven カリング・短距離 GTAO・アンチエイリアス・ポストプロセス
+
+- **GPU Frustum / Hi-Z Occlusion Culling (`shaders/aerion/cull_indirect.slang`, `hiz_downsample.slang`)**: 前フレームの深度バッファから `R32Float` 最大深度 Hi-Z ピラミッドを構築し、6 平面フラスタム＋画面空間 AABB 遮蔽テストを GPU Compute で実行して 20 B Indirect Draw 引数を出力する。1,000 インスタンス 1080p Hybrid GI でも 8 ms 未満（125 FPS）を維持し、`AdaptiveQualityScheduler` で 60 FPS 予算を超えた際に内部スケールと A-Trous 回数を動的調整する。
+- **短距離マルチバウンス GTAO (`shaders/aerion/gi_trace.slang`)**: L1 キャッシュ済みの `curGuide`（深度・法線）から時間回転 4 スライス×3 ステップの Horizon-Based GTAO を計算し、**Jimenez 2016 マルチバウンスカラー AO**（高アルベドの雪や白壁が黒く濁らない）と **Lagarde 2014 Specular Occlusion** で 1-spp GI では丸まりやすい微細な隙間・接地影を引き締める。
+- **マルチレイヤー透過合成＆連続アルファ GI (`shaders/aerion/resolve_direct.slang`, `gi_trace.slang`)**: 半透明サーフェス（雲・霧・航跡・水面）に対してハードウェア RayQuery で最大 4 層の継続トレース（解析的 `SampleGrad` ミップマップ付き）＋部分透過シャドウを行い、手前透過層のアンビエント GI と背面ウェイトを `texIndirectOut.w` 経由で連続合成する。
+- **Subsurface Scattering (SSS) ＆ Beer-Lambert 水ボリューム吸収 (`shaders/include/pt_core.slang`, `shaders/aerion/resolve_direct.slang`)**: `BaseBsdf`（GPU 32 words）に `subsurface` / `subsurface_radius` と `volume_absorption` / `volume_density` を組み込み、散乱半径比例の法線ソフト化＋エネルギー保存ラップディフューズで雪・肌などの柔らかな表面下散乱を表現し、水面では実距離 `stepT` に応じた太陽光シャドウ付き Beer-Lambert 減衰 `exp(-sigma_a * stepT)` で浅瀬の透けと深海の暗エメラルドを両立する。
+- **薄レンズ Bokeh DoF・FXAA 3.11・シネマティックポストプロセス (`shaders/postprocess.slang`)**: Verion の薄レンズ CoC と一致する 24-tap Vogel spiral 深度認識 Bokeh DoF、知覚 HDR 輝度空間の FXAA 3.11（`postFlags & 2`）、0.18 ログピボット Contrast、Vignette、midtone 重み付き Film Grain、CAS-style Sharpen を共通パスで提供する（Verion Reference モードは引き続き純物理経路を維持）。
