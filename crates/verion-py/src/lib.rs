@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 
 /// Bumped when the Python API changes in a way the add-on must follow; the add-on refuses an
 /// extension with another value (plugins/blender/verion_blender/native.py).
-const ABI_VERSION: u32 = 1;
+const ABI_VERSION: u32 = 2;
 
 /// The first three channels of a `.hdr` or `.exr` file as float32 (H, W, 3), first row on top, in
 /// linear Rec.709 (a Verion render-cli output, for tools that compare renders).

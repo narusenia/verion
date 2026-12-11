@@ -106,6 +106,7 @@ class Viewport:
         self.image = None       # latest (version, samples, rgba array)
         self.stats = {}
         self.failed = False
+        self.error = None
         self.last_frame = None
 
     def _can_aerion(self):
@@ -163,6 +164,7 @@ class Viewport:
         self.job = self.engine.start(cfg, interactive=True)  # replaces a running job
         self.active_engine = eng
         self.failed = False
+        self.error = None
         self.key = settings_key(settings)
         self.size = (w, h)
         self.moving = scale < 1.0
@@ -258,10 +260,13 @@ class Viewport:
             try:
                 self.job.result()
             except RuntimeError as e:
+                self.error = str(e)
                 self.report("ERROR", f"Verion: the viewport job stopped: {e}")
         return got
 
     def status(self):
+        if self.error is not None:
+            return f"Error: {self.error}"
         if self.job is None:
             return ""
         s = self.job.samples()

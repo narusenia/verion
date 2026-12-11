@@ -8,7 +8,7 @@ import os
 import sys
 
 # Must equal `ABI_VERSION` in crates/verion-py/src/lib.rs.
-EXPECTED_ABI = 1
+EXPECTED_ABI = 2
 
 
 class NativeError(RuntimeError):
@@ -47,7 +47,7 @@ def load():
     if abi != EXPECTED_ABI:
         raise NativeError(
             f"The Verion native extension has ABI {abi}, this add-on needs {EXPECTED_ABI}. "
-            "Update both together."
+            "Reinstall the add-on zip and restart Blender so the updated native wheel loads."
         )
     _module = verion
     lib = blender_oidn()

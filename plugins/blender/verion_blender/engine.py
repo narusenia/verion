@@ -42,6 +42,7 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         self.session = None
         self.viewport = None
         self.draw_data = None
+        self._error = None
         self._seq_sync = None
         self._seq_engine = None
         self._seq_frame = None
@@ -91,27 +92,42 @@ class VerionRenderEngine(bpy.types.RenderEngine):
                 self.viewport = Viewport(native.load(), lambda level, msg: (w := warn()) and w(level, msg))
             view = View.from_region(context.region_data, context.region, depsgraph.scene)
             self.viewport.update(depsgraph, view, depsgraph.scene.verion)
+            self._error = None
         except Exception as e:
             import traceback
 
             traceback.print_exc()
+            self._error = str(e)
             self.report({"ERROR"}, f"Verion: {e}")
+            self.tag_redraw()
             return
         self.tag_redraw()
 
     def view_draw(self, context, depsgraph):
+        if self._error is not None:
+            self.update_stats("Verion", f"Error: {self._error}")
         vp = self.viewport
         if vp is None:
             return
         scene = depsgraph.scene
-        view = View.from_region(context.region_data, context.region, scene)
-        if vp.resized(view, scene.verion):
-            vp.update(depsgraph, view, scene.verion)  # view_update is not always called on a resize
-        vp.set_view(view, scene.verion)
-        vp.settle(scene.verion)
-        if vp.poll() is not None or self.draw_data is None:
-            self.draw_data = _upload(vp.image)
-        self.update_stats("Verion", vp.status())
+        try:
+            view = View.from_region(context.region_data, context.region, scene)
+            if vp.resized(view, scene.verion):
+                vp.update(depsgraph, view, scene.verion)  # view_update is not always called on a resize
+            vp.set_view(view, scene.verion)
+            vp.settle(scene.verion)
+            if vp.poll() is not None or self.draw_data is None:
+                self.draw_data = _upload(vp.image)
+            status = f"Error: {self._error}" if self._error is not None else vp.status()
+            self.update_stats("Verion", status)
+        except Exception as e:
+            import traceback
+
+            traceback.print_exc()
+            self._error = str(e)
+            self.report({"ERROR"}, f"Verion: {e}")
+            self.update_stats("Verion", f"Error: {e}")
+            return
         if self.draw_data is not None:
             gpu.state.blend_set("ALPHA_PREMULT")
             self.bind_display_space_shader(scene)
