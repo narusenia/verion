@@ -42,6 +42,27 @@ pub struct Args {
     /// Stop accumulating at this many samples per pixel
     #[arg(long, default_value_t = 1024)]
     max_spp: u32,
+    /// Start in Aerion real-time mode instead of Verion progressive path tracing (macOS only)
+    #[arg(long, default_value_t = false)]
+    aerion: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    Verion,
+    #[cfg(target_os = "macos")]
+    Aerion,
+}
+
+#[cfg(target_os = "macos")]
+struct AerionState {
+    ctx: verion_gpu_metal::MetalContext,
+    scene: Option<aerion_metal::MetalRenderScene>,
+    renderer: Option<aerion_metal::AerionRenderer>,
+    beauty: Vec<[f32; 3]>,
+    timings: Option<aerion_core::FrameTimings>,
+    scene_dirty: bool,
+    needs_render: bool,
 }
 
 /// Samples per GPU dispatch start here and adapt: a dispatch blocks the UI, so each one is sized to
@@ -207,6 +228,9 @@ pub struct App {
     width: u32,
     height: u32,
     max_spp: u32,
+    engine: Engine,
+    #[cfg(target_os = "macos")]
+    aerion: AerionState,
     view: View,
     stylized: bool,
     multiscatter: bool,
@@ -317,6 +341,24 @@ impl App {
         resolve_hdri(&mut scene, args)?;
         let ctx = Backend::context().map_err(|e| format!("GPU ray tracing is required: {e}"))?;
         let renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
+        #[cfg(target_os = "macos")]
+        let engine = if args.aerion {
+            Engine::Aerion
+        } else {
+            Engine::Verion
+        };
+        #[cfg(not(target_os = "macos"))]
+        let engine = Engine::Verion;
+        #[cfg(target_os = "macos")]
+        let aerion = AerionState {
+            ctx,
+            scene: None,
+            renderer: None,
+            beauty: Vec::new(),
+            timings: None,
+            scene_dirty: true,
+            needs_render: engine == Engine::Aerion,
+        };
         let (w, h) = (args.width, args.height);
         let mut acc = renderer
             .new_accumulation(w, h, false)
@@ -355,6 +397,9 @@ impl App {
             width: w,
             height: h,
             max_spp: args.max_spp,
+            engine,
+            #[cfg(target_os = "macos")]
+            aerion,
             view: View::Beauty,
             stylized: false,
             multiscatter: true,
@@ -407,8 +452,127 @@ impl App {
         })
     }
 
+    fn is_aerion(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.engine == Engine::Aerion
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    fn mark_aerion_dirty(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.aerion.needs_render = true;
+        }
+    }
+
+    fn sync_aerion_changes(&mut self, changes: &verion_scene::Changes) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.engine == Engine::Aerion {
+                if let Some(rscene) = self.aerion.scene.as_mut() {
+                    if let Err(e) = rscene.update(&self.scene, changes) {
+                        eprintln!("aerion update: {e:?}");
+                        self.aerion.scene_dirty = true;
+                    }
+                } else {
+                    self.aerion.scene_dirty = true;
+                }
+                self.aerion.needs_render = true;
+            } else if self.aerion.scene.is_some() {
+                self.aerion.scene_dirty = true;
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = changes;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_engine(&mut self, engine: Engine) {
+        if self.engine == engine {
+            return;
+        }
+        self.engine = engine;
+        match engine {
+            Engine::Aerion => {
+                self.aerion.needs_render = true;
+                self.dirty = true;
+            }
+            Engine::Verion => {
+                self.refresh_aovs();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn render_aerion_frame(&mut self) {
+        if self.aerion.renderer.is_none() {
+            match aerion_metal::AerionRenderer::new(&self.aerion.ctx) {
+                Ok(r) => self.aerion.renderer = Some(r),
+                Err(e) => {
+                    eprintln!("aerion init: {e:?}");
+                    return;
+                }
+            }
+        }
+        if self.aerion.scene.is_none() || self.aerion.scene_dirty {
+            match aerion_metal::MetalRenderScene::from_scene(&self.aerion.ctx, &self.scene) {
+                Ok((rs, _)) => {
+                    self.aerion.scene = Some(rs);
+                    self.aerion.scene_dirty = false;
+                }
+                Err(e) => {
+                    eprintln!("aerion scene: {e:?}");
+                    return;
+                }
+            }
+        }
+        let Some(rscene) = self.aerion.scene.as_ref() else {
+            return;
+        };
+        let Some(renderer) = self.aerion.renderer.as_mut() else {
+            return;
+        };
+        let mut opts = aerion_metal::RenderOptions::new(self.width, self.height);
+        opts.stylized = self.stylized;
+        opts.multiscatter = self.multiscatter;
+        opts.grade = verion_gpu::PostGrade {
+            exposure: self.grade.exposure,
+            saturation: self.grade.saturation,
+            white_balance: self.grade.white_balance,
+            bloom_intensity: self.grade.bloom_intensity,
+            bloom_threshold: self.grade.bloom_threshold,
+            bloom_radius: self.grade.bloom_radius,
+            chromatic_aberration: self.grade.chromatic_aberration,
+        };
+        match renderer.render(rscene, &self.scene, opts) {
+            Ok(timings) => {
+                self.aerion.timings = Some(timings);
+                self.aerion.beauty = renderer.read_beauty();
+                if let Some((n, a)) = renderer.read_aovs() {
+                    self.normals = n;
+                    self.aov = a;
+                    self.aov_stale = false;
+                }
+                self.aerion.needs_render = false;
+                self.dirty = true;
+            }
+            Err(e) => eprintln!("aerion render: {e:?}"),
+        }
+    }
+
     /// The first-hit AOVs belong to the camera and the size.
     fn fetch_aovs(&mut self) {
+        if self.is_aerion() {
+            self.mark_aerion_dirty();
+            return;
+        }
         match self.renderer.ensure_gbuffer(&mut self.acc) {
             Ok((n, a)) => (self.normals, self.aov) = (n, a),
             Err(e) => eprintln!("aovs: {e:?}"),
@@ -456,6 +620,7 @@ impl App {
             if let Err(e) = self.renderer.update(&self.scene, &changes) {
                 eprintln!("update: {e:?}");
             }
+            self.sync_aerion_changes(&changes);
             self.temporal_acc.reset();
         } else if self.temporal || self.restir {
             let dt = 1.0 / self.anim_fps.max(1.0);
@@ -467,9 +632,12 @@ impl App {
             if let Err(e) = self.renderer.update(&self.scene, &changes) {
                 eprintln!("update: {e:?}");
             }
+            self.sync_aerion_changes(&changes);
         } else {
             self.scene.set_camera(cam);
             self.renderer.set_camera(&cam);
+            let changes = self.scene.take_changes();
+            self.sync_aerion_changes(&changes);
         }
         self.last_move = Instant::now();
         if self.view == View::Beauty && !self.stylized && !self.temporal {
@@ -544,6 +712,11 @@ impl App {
         if let Err(e) = self.renderer.update(&self.scene, &changes) {
             eprintln!("update: {e:?}");
         }
+        self.sync_aerion_changes(&changes);
+        if self.is_aerion() {
+            self.dirty = true;
+            return;
+        }
         if self.restir && self.shutter <= 0.0 && motion_only && self.acc.samples() > 0 {
             match self
                 .renderer
@@ -590,6 +763,7 @@ impl App {
         if let Err(e) = self.renderer.update(&self.scene, &changes) {
             eprintln!("update: {e:?}");
         }
+        self.sync_aerion_changes(&changes);
         self.restart();
     }
 
@@ -600,6 +774,7 @@ impl App {
         if changes.is_empty() {
             return;
         }
+        self.sync_aerion_changes(&changes);
         match self.renderer.update(&self.scene, &changes) {
             Ok(_) => self.refresh_aovs(),
             Err(e) => eprintln!("update: {e:?}"),
@@ -650,7 +825,8 @@ impl App {
 
     /// Follows the window once its size has been stable for `RESIZE_SETTLE`.
     fn follow_size(&mut self, ctx: &egui::Context, avail: egui::Vec2) {
-        let k = (MAX_SIDE / avail.x.max(avail.y)).min(1.0);
+        let max_side = if self.is_aerion() { 1920.0 } else { MAX_SIDE };
+        let k = (max_side / avail.x.max(avail.y)).min(1.0);
         let size = (
             (avail.x * k).max(MIN_SIDE) as u32,
             (avail.y * k).max(MIN_SIDE) as u32,
@@ -676,6 +852,11 @@ impl App {
     /// Only the stylized beauty reads the per-component lighting buffers, which are ~65 floats per
     /// pixel; skipping them keeps a restart per frame cheap while the camera moves.
     fn restart(&mut self) {
+        if self.is_aerion() {
+            self.mark_aerion_dirty();
+            self.dirty = true;
+            return;
+        }
         let (w, h) = (self.width, self.height);
         let acc = self.renderer.new_accumulation(w, h, self.stylized);
         match acc {
@@ -768,6 +949,10 @@ impl App {
                 self.aov.depth.iter().map(|d| [d / far; 3]).collect()
             }
             View::Beauty => {
+                #[cfg(target_os = "macos")]
+                if self.engine == Engine::Aerion {
+                    return self.aerion.beauty.clone();
+                }
                 if self.stylized && !self.denoise_ready() && self.acc.samples() > 0 {
                     let grade = verion_gpu::PostGrade {
                         exposure: self.grade.exposure,
@@ -894,6 +1079,10 @@ impl App {
     }
 
     fn refresh_picture(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        if self.engine == Engine::Aerion && self.aerion.needs_render {
+            self.render_aerion_frame();
+        }
         if self.samples_dirty && self.upload_due() {
             self.dirty = true;
         }
@@ -906,7 +1095,7 @@ impl App {
         // A fresh accumulation has no samples and averages to black; keep the last picture until
         // the first samples land. After a resize the old picture no longer fits, so show black then.
         let fits = self.shown.len() == self.width as usize * self.height as usize;
-        if self.view == View::Beauty && self.acc.samples() == 0 && fits {
+        if !self.is_aerion() && self.view == View::Beauty && self.acc.samples() == 0 && fits {
             return;
         }
         let display = OutputTransform {
@@ -1038,6 +1227,27 @@ impl App {
                 if r.on_hover_text("Non-physical stylization (T)").clicked() {
                     self.set_stylized(!self.stylized);
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    ui.separator();
+                    if ui
+                        .selectable_label(self.engine == Engine::Verion, "Verion PT")
+                        .on_hover_text("Progressive physical path tracer")
+                        .clicked()
+                    {
+                        self.set_engine(Engine::Verion);
+                    }
+                    if ui
+                        .selectable_label(
+                            self.engine == Engine::Aerion,
+                            (ICON_BOLT.rich_text(), "Aerion"),
+                        )
+                        .on_hover_text("Real-time Visibility Buffer + RT Direct Lighting engine")
+                        .clicked()
+                    {
+                        self.set_engine(Engine::Aerion);
+                    }
+                }
                 ui.separator();
                 let (icon, label) = if self.paused {
                     (ICON_PLAY_ARROW, "Resume")
@@ -1073,17 +1283,54 @@ impl App {
                     if panels.on_hover_text("Tab").clicked() {
                         self.show_panels = !self.show_panels;
                     }
-                    let spp = self.acc.samples();
-                    let rate = if self.paused || self.done() {
-                        String::new()
+                    #[cfg(target_os = "macos")]
+                    let showed_aerion = if self.engine == Engine::Aerion {
+                        let text = match &self.aerion.timings {
+                            Some(t) => {
+                                let parts: Vec<String> = t
+                                    .passes
+                                    .iter()
+                                    .map(|p| {
+                                        let short = match p.name.as_str() {
+                                            "visibility" => "V",
+                                            "resolve_direct" => "R",
+                                            "stylize" => "S",
+                                            "postprocess" => "P",
+                                            other => other,
+                                        };
+                                        format!("{short}:{:.1}", p.gpu_ms)
+                                    })
+                                    .collect();
+                                let fps = 1000.0 / t.total_gpu_ms.max(0.01);
+                                format!(
+                                    "Aerion {:.1}ms ({:.0}fps)  {}",
+                                    t.total_gpu_ms,
+                                    fps,
+                                    parts.join(" ")
+                                )
+                            }
+                            None => "Aerion ready".into(),
+                        };
+                        ui.label(RichText::new(text).monospace().color(SUCCESS));
+                        true
                     } else {
-                        format!("  {:.0} spp/s", self.spp_rate)
+                        false
                     };
-                    ui.add(
-                        egui::ProgressBar::new(spp as f32 / self.max_spp as f32)
-                            .desired_width(190.0)
-                            .text(format!("{spp} / {} spp{rate}", self.max_spp)),
-                    );
+                    #[cfg(not(target_os = "macos"))]
+                    let showed_aerion = false;
+                    if !showed_aerion {
+                        let spp = self.acc.samples();
+                        let rate = if self.paused || self.done() {
+                            String::new()
+                        } else {
+                            format!("  {:.0} spp/s", self.spp_rate)
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(spp as f32 / self.max_spp as f32)
+                                .desired_width(190.0)
+                                .text(format!("{spp} / {} spp{rate}", self.max_spp)),
+                        );
+                    }
                 });
             });
         });
@@ -1209,6 +1456,7 @@ impl App {
             self.scene.reset_temporal_history();
             let changes = self.scene.take_changes();
             let _ = self.renderer.update(&self.scene, &changes);
+            self.sync_aerion_changes(&changes);
             self.restart();
         }
         if let Some(anim) = &self.animation
@@ -1504,6 +1752,9 @@ impl App {
             .clicked()
         {
             (self.exposure, self.grade, self.tone_map) = (0.0, ColorGrade::default(), ToneMap::AgX);
+        }
+        if before.1 != self.grade {
+            self.mark_aerion_dirty();
         }
         self.dirty |= before != (self.exposure, self.grade, self.tone_map);
     }
@@ -1892,6 +2143,13 @@ impl eframe::App for App {
             let next = (self.anim_time + dt) % anim.duration();
             self.seek_animation(next);
             ctx.request_repaint();
+        }
+        if self.is_aerion() {
+            #[cfg(target_os = "macos")]
+            if self.aerion.needs_render {
+                self.render_aerion_frame();
+            }
+            return;
         }
         let moving = self.last_move.elapsed() < MOTION_SETTLE;
         if self.aov_stale {

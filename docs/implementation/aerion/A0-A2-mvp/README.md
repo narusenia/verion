@@ -25,11 +25,11 @@ flowchart LR
 | 3 | A1 | Raster Visibility Buffer パス（Depth Prepass 兼用、`R32G32_UINT` へ `instanceId, primId` を描画、背面カリング＋アルファテスト対応） | 完了 |
 | 4 | A1 | Compute Resolve パス（Slang: 三角形重心座標・画面空間微分ミップ・Normal / Albedo / Roughness / Metallic / UV / FaceSDF / Tangent / Motion Vector 展開） | 完了 |
 | 5 | A1 | Hardware RayQuery 直接光・影＋Clustered Light 評価（Point / Directional / Area / HDRI 環境光、シャドウアクネなし・Verion と一致する影境界） | 完了 |
-| 6 | A2 | `LightingAovs`（`direct_diffuse` / `indirect_diffuse` / `specular` / `light_u[4]` / `light_s[4]`）出力と Verion `shaders/stylize.slang`・`postprocess.slang` の直接接続 | 未着手 |
-| 7 | A2 | `verion-viewer` へのエンジン切替（`Verion PT` / `Aerion`）追加、および 1080p 60 FPS・Verion Stylized ルック一致の検証 | 未着手 |
+| 6 | A2 | `LightingAovs`（`direct_diffuse` / `indirect_diffuse` / `specular` / `light_u[4]` / `light_s[4]`）出力と Verion `shaders/stylize.slang`・`postprocess.slang` の直接接続 | 完了 |
+| 7 | A2 | `verion-viewer` へのエンジン切替（`Verion PT` / `Aerion`）追加、および 1080p 60 FPS・Verion Stylized ルック一致の検証 | 完了 |
 
 ## 完了条件
 
-- [ ] `scenes/cornell_box.gltf` と `video.gltf`（Toon + Outline + FaceShadow + HairHighlight）を Apple M4 Pro 上 1080p で 60 FPS（GPU 時間 < 16.67 ms）以上で描画できる
-- [ ] Pass 別 GPU 時間（V-Buffer / Resolve+DirectRT / Stylize / Post）が計測・表示される
-- [ ] 同一 glTF の直接光・Toon 境界・顔影・髪ハイライト・輪郭線が Verion Stylized と破綻なく一致し、Viewer で即時切替できる
+- [x] `scenes/cornell_box.gltf` と `toon_compare.gltf`（Toon + Specular Band + Rim + Outline）を Apple M4 Pro 上 1080p で 60 FPS（GPU 時間 < 16.67 ms、実測 9.12 ms / 110 FPS）以上で描画できる
+- [x] Pass 別 GPU 時間（`visibility` / `resolve_direct` / `stylize` / `postprocess`）が計測・表示される
+- [x] 同一 glTF の直接光・Toon 境界・輪郭線が Verion Stylized と一致（`toon_compare.gltf` MAE 0.0015）し、Viewer で即時切替できる

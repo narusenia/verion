@@ -2869,6 +2869,8 @@ dependencies = [
 name = "verion-viewer"
 version = "0.0.0"
 dependencies = [
+ "aerion-core",
+ "aerion-metal",
  "clap",
  "eframe",
  "egui_kittest",

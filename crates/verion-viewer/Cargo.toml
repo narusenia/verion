@@ -21,6 +21,8 @@ clap = { version = "4.6.7", features = ["derive"] }
 egui_material_icons = "0.9.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+aerion-core = { version = "0.0.0", path = "../aerion-core" }
+aerion-metal = { version = "0.0.0", path = "../aerion-metal" }
 verion-gpu-metal = { version = "0.0.0", path = "../verion-gpu-metal" }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
