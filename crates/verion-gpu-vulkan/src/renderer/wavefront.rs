@@ -18,7 +18,12 @@ pub struct Pipelines {
 }
 
 impl Pipelines {
-    pub fn new(ctx: &VulkanContext, restir: bool, sss: bool) -> Result<Self, Error> {
+    pub fn new(
+        ctx: &VulkanContext,
+        restir: bool,
+        sss: bool,
+        lighting: bool,
+    ) -> Result<Self, Error> {
         let make = |name: &str| {
             Pipeline::new(
                 ctx,
@@ -27,6 +32,7 @@ impl Pipelines {
                 Some(PARAMS_BINDING),
                 restir,
                 sss,
+                lighting,
             )
         };
         Ok(Self {

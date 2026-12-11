@@ -554,23 +554,29 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
                             continue;
                         uint j = uint(ny) * w + uint(nx);
                         uint nMat = materialIds[j];
-                        float nDepth = albedoDepth[4 * j + 3];
-                        bool sameObj = objectIds[j] == myObj;
-                        float3 nN = float3(normals[3 * j], normals[3 * j + 1], normals[3 * j + 2]);
-                        float eSil = nMat == 0u ? 1.0 : 0.0;
-                        float rel = (nDepth - myDepth) / max(myDepth, 1.0e-6);
-                        float eDepth = sm > 0.0
-                            ? smoothstepRust(depthThresh, depthThresh + max(depthThresh * sm, 1.0e-4), rel)
-                            : (rel > depthThresh ? 1.0 : 0.0);
-                        float eCrease = 0.0;
-                        if (sameObj)
+                        float e;
+                        if (nMat == 0u)
                         {
-                            float ndot = dot(myN, nN);
-                            eCrease = sm > 0.0
-                                ? smoothstepRust(minCos, minCos - 0.15 * sm, ndot)
-                                : (ndot < minCos ? 1.0 : 0.0);
+                            e = wRad;
                         }
-                        float e = max(eSil, max(eDepth, eCrease)) * wRad;
+                        else
+                        {
+                            float nDepth = albedoDepth[4 * j + 3];
+                            float rel = (nDepth - myDepth) / max(myDepth, 1.0e-6);
+                            float eDepth = sm > 0.0
+                                ? smoothstepRust(depthThresh, depthThresh + max(depthThresh * sm, 1.0e-4), rel)
+                                : (rel > depthThresh ? 1.0 : 0.0);
+                            float eCrease = 0.0;
+                            if (eDepth < 1.0 && objectIds[j] == myObj)
+                            {
+                                float3 nN = float3(normals[3 * j], normals[3 * j + 1], normals[3 * j + 2]);
+                                float ndot = dot(myN, nN);
+                                eCrease = sm > 0.0
+                                    ? smoothstepRust(minCos, minCos - 0.15 * sm, ndot)
+                                    : (ndot < minCos ? 1.0 : 0.0);
+                            }
+                            e = max(eDepth, eCrease) * wRad;
+                        }
                         edgeAlpha = max(edgeAlpha, e);
                         if (edgeAlpha >= 1.0)
                             break;

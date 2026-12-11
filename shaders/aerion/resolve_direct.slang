@@ -16,6 +16,8 @@ static const uint LIGHTING_STRIDE = 65u;
 static const uint SLOT_WORDS = 12u;
 static const uint INVALID_VIS = 0xFFFFFFFFu;
 
+[SpecializationConstant] const bool writeLightingCompiled = true;
+
 Texture2D<uint2> vbuffer;
 RaytracingAccelerationStructure scene;
 StructuredBuffer<float> positions;
@@ -65,18 +67,56 @@ float3 vertexPos(uint v) { return float3(positions[3u * v], positions[3u * v + 1
 float3 prevVertexPos(uint v) { return float3(prevPositions[3u * v], prevPositions[3u * v + 1u], prevPositions[3u * v + 2u]); }
 float3 vertexNormal(uint v) { return float3(vnormals[3u * v], vnormals[3u * v + 1u], vnormals[3u * v + 2u]); }
 
+struct InstXform
+{
+    float4 r0;
+    float4 r1;
+    float4 r2;
+};
+
+struct NormalXform
+{
+    float3 c0;
+    float3 c1;
+    float3 c2;
+};
+
+InstXform loadInstXform(uint base)
+{
+    InstXform xf;
+    xf.r0 = float4(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]), asfloat(instances[base + 3u]));
+    xf.r1 = float4(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]), asfloat(instances[base + 7u]));
+    xf.r2 = float4(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]), asfloat(instances[base + 11u]));
+    return xf;
+}
+
+float3 xformPoint(InstXform xf, float3 p)
+{
+    return float3(
+        dot(xf.r0.xyz, p) + xf.r0.w,
+        dot(xf.r1.xyz, p) + xf.r1.w,
+        dot(xf.r2.xyz, p) + xf.r2.w);
+}
+
+NormalXform makeNormalXform(InstXform xf)
+{
+    float3 c0 = cross(xf.r1.xyz, xf.r2.xyz);
+    float s = dot(xf.r0.xyz, c0) < 0.0 ? -1.0 : 1.0;
+    NormalXform nx;
+    nx.c0 = s * c0;
+    nx.c1 = s * cross(xf.r2.xyz, xf.r0.xyz);
+    nx.c2 = s * cross(xf.r0.xyz, xf.r1.xyz);
+    return nx;
+}
+
+float3 xformNormal(NormalXform nx, float3 n)
+{
+    return float3(dot(nx.c0, n), dot(nx.c1, n), dot(nx.c2, n));
+}
+
 float3 transformPoint(uint base, float3 p)
 {
-    float3 r;
-    for (uint row = 0u; row < 3u; row++)
-    {
-        uint o = base + 4u * row;
-        r[row] = asfloat(instances[o]) * p.x
-            + asfloat(instances[o + 1u]) * p.y
-            + asfloat(instances[o + 2u]) * p.z
-            + asfloat(instances[o + 3u]);
-    }
-    return r;
+    return xformPoint(loadInstXform(base), p);
 }
 
 float3 prevTransformPoint(uint instIdx, float3 p)
@@ -96,12 +136,7 @@ float3 prevTransformPoint(uint instIdx, float3 p)
 
 float3 transformNormal(uint base, float3 n)
 {
-    float3 r0 = float3(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]));
-    float3 r1 = float3(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]));
-    float3 r2 = float3(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]));
-    float3 c0 = cross(r1, r2);
-    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0;
-    return s * float3(dot(c0, n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
+    return xformNormal(makeNormalXform(loadInstXform(base)), n);
 }
 
 float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 camDir)
@@ -472,7 +507,8 @@ void writeLightingFull(
     float3 emission,
     float visLit,
     float visTotal,
-    SlotAccum slots[4])
+    SlotAccum slots[4],
+    uint slotMask)
 {
     uint lo = LIGHTING_STRIDE * pixel;
     lightingOut[lo] = directDiffuse.x;
@@ -494,6 +530,8 @@ void writeLightingFull(
     lightingOut[lo + 16u] = visTotal;
     for (uint slot = 0u; slot < 4u; slot++)
     {
+        if ((slotMask & (1u << slot)) == 0u)
+            continue;
         uint o = lo + 17u + SLOT_WORDS * slot;
         lightingOut[o] = slots[slot].u.x;
         lightingOut[o + 1u] = slots[slot].u.y;
@@ -520,8 +558,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         return;
 
     uint pixel = tid.y * w + tid.x;
-    bool skipLighting = (params[47u] != 0u);
-    bool writeLighting = !skipLighting && (params[12u] != 0u);
+    bool skipLighting = (params[47u] & 1u) != 0u;
+    bool needExtra = (params[47u] & 2u) != 0u;
+    bool writeLighting = writeLightingCompiled && !skipLighting && (params[12u] != 0u);
     uint vbufW = max(params[48u], 1u);
     uint vbufH = max(params[49u], 1u);
     float2 jitter = float2(pf(50u), pf(51u));
@@ -560,7 +599,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             texIndirectOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
             texSpecOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
             texEmissiveOut[tid.xy] = float4(bg, 0.0);
-            if (writeLighting)
+            if (writeLightingCompiled && writeLighting)
                 writeLightingZero(pixel, bg);
         }
         texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -577,12 +616,15 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         coverage[pixel] = 0.0;
         motionOut[2u * pixel] = motion.x;
         motionOut[2u * pixel + 1u] = motion.y;
-        uvSdfOut[3u * pixel] = 0.0;
-        uvSdfOut[3u * pixel + 1u] = 0.0;
-        uvSdfOut[3u * pixel + 2u] = -1.0;
-        tangentOut[3u * pixel] = 0.0;
-        tangentOut[3u * pixel + 1u] = 0.0;
-        tangentOut[3u * pixel + 2u] = 0.0;
+        if (needExtra)
+        {
+            uvSdfOut[3u * pixel] = 0.0;
+            uvSdfOut[3u * pixel + 1u] = 0.0;
+            uvSdfOut[3u * pixel + 2u] = -1.0;
+            tangentOut[3u * pixel] = 0.0;
+            tangentOut[3u * pixel + 1u] = 0.0;
+            tangentOut[3u * pixel + 2u] = 0.0;
+        }
         return;
     }
 
@@ -599,9 +641,10 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint i1 = indices[tri + 1u] + vo;
     uint i2 = indices[tri + 2u] + vo;
 
-    float3 p0 = transformPoint(inst + 4u, vertexPos(i0));
-    float3 p1 = transformPoint(inst + 4u, vertexPos(i1));
-    float3 p2 = transformPoint(inst + 4u, vertexPos(i2));
+    InstXform xf = loadInstXform(inst + 4u);
+    float3 p0 = xformPoint(xf, vertexPos(i0));
+    float3 p1 = xformPoint(xf, vertexPos(i1));
+    float3 p2 = xformPoint(xf, vertexPos(i2));
     float3 e1 = p1 - p0;
     float3 e2 = p2 - p0;
 
@@ -640,15 +683,27 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float ly = length(dUVdy);
     if (ly > maxGrad) dUVdy *= (maxGrad / ly);
 
-    // Geometric and shading normals (view-facing, matching Verion).
+    // Geometric and shading normals (view-facing, matching Verion), transforming vertex normals once
+    // for both smooth shading and the Hanika shadow terminator offset.
     float3 ng = normalize(cross(e1, e2));
     bool outside = dot(ng, rayDir) <= 0.0;
     float3 nOut = outside ? ng : -ng;
     float3 ns = ng;
-    float3 nsObj = b0 * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
-    if (dot(nsObj, nsObj) > 1.0e-12)
+    float3 vn0 = vertexNormal(i0);
+    float3 vn1 = vertexNormal(i1);
+    float3 vn2 = vertexNormal(i2);
+    float3 nsObj = b0 * vn0 + b1 * vn1 + b2 * vn2;
+    float3 wn0 = float3(0.0);
+    float3 wn1 = float3(0.0);
+    float3 wn2 = float3(0.0);
+    bool hasSmoothNormals = dot(nsObj, nsObj) > 1.0e-12;
+    if (hasSmoothNormals)
     {
-        ns = normalize(transformNormal(inst + 4u, nsObj));
+        NormalXform nxf = makeNormalXform(xf);
+        wn0 = xformNormal(nxf, vn0);
+        wn1 = xformNormal(nxf, vn1);
+        wn2 = xformNormal(nxf, vn2);
+        ns = normalize(b0 * wn0 + b1 * wn1 + b2 * wn2);
         if (dot(ns, ng) < 0.0)
             ns = -ns;
     }
@@ -753,26 +808,6 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         motion = projectPrevPoint(pWorldPrev, float(w), float(h), aspect, pxUnjittered);
     }
 
-    // Face SDF & hair strand tangent (+V, matching gbuffer.slang).
-    float faceSdf = -1.0;
-    float s0 = vfaceSdf[i0];
-    float s1 = vfaceSdf[i1];
-    float s2 = vfaceSdf[i2];
-    if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0)
-        faceSdf = b0 * s0 + b1 * s1 + b2 * s2;
-
-    float detT = d1.x * d2.y - d1.y * d2.x;
-    float3 tCand = float3(0.0);
-    if (abs(detT) > 1.0e-12)
-        tCand = (d1.x * e2 - d2.x * e1) / detT;
-    tCand = tCand - gbufNormal * dot(tCand, gbufNormal);
-    if (dot(tCand, tCand) <= 1.0e-12)
-    {
-        float3 fb = abs(gbufNormal.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-        tCand = fb - gbufNormal * dot(fb, gbufNormal);
-    }
-    float3 strandTangent = normalize(tCand);
-
     // Write Verion-compatible G-Buffer AOVs. When running at internal upscaling resolution
     // (`vbufW != w || vbufH != h`), native `resolve_gbuffer` writes full G-Buffer so internal
     // resolve only needs albedoDepth, motion, texGuide and texIds.
@@ -793,12 +828,34 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         objectIds[pixel] = instance + 1u;
         materialIds[pixel] = matIdx + 1u;
         coverage[pixel] = 1.0;
-        uvSdfOut[3u * pixel] = uv.x;
-        uvSdfOut[3u * pixel + 1u] = uv.y;
-        uvSdfOut[3u * pixel + 2u] = faceSdf;
-        tangentOut[3u * pixel] = strandTangent.x;
-        tangentOut[3u * pixel + 1u] = strandTangent.y;
-        tangentOut[3u * pixel + 2u] = strandTangent.z;
+        if (needExtra)
+        {
+            float faceSdf = -1.0;
+            float s0 = vfaceSdf[i0];
+            float s1 = vfaceSdf[i1];
+            float s2 = vfaceSdf[i2];
+            if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0)
+                faceSdf = b0 * s0 + b1 * s1 + b2 * s2;
+
+            float detT = d1.x * d2.y - d1.y * d2.x;
+            float3 tCand = float3(0.0);
+            if (abs(detT) > 1.0e-12)
+                tCand = (d1.x * e2 - d2.x * e1) / detT;
+            tCand = tCand - gbufNormal * dot(tCand, gbufNormal);
+            if (dot(tCand, tCand) <= 1.0e-12)
+            {
+                float3 fb = abs(gbufNormal.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+                tCand = fb - gbufNormal * dot(fb, gbufNormal);
+            }
+            float3 strandTangent = normalize(tCand);
+
+            uvSdfOut[3u * pixel] = uv.x;
+            uvSdfOut[3u * pixel + 1u] = uv.y;
+            uvSdfOut[3u * pixel + 2u] = faceSdf;
+            tangentOut[3u * pixel] = strandTangent.x;
+            tangentOut[3u * pixel + 1u] = strandTangent.y;
+            tangentOut[3u * pixel + 2u] = strandTangent.z;
+        }
     }
 
     if (skipLighting)
@@ -841,18 +898,22 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float visLit = 0.0;
     float visTotal = 0.0;
     SlotAccum slots[4];
-    for (uint k = 0u; k < 4u; k++)
+    if (writeLightingCompiled)
     {
-        slots[k].u = float3(0.0);
-        slots[k].w = 0.0;
-        slots[k].wr = 0.0;
-        slots[k].s = float3(0.0);
-        slots[k].wdWi = float3(0.0);
-        slots[k].wdLit = 0.0;
+        for (uint k = 0u; k < 4u; k++)
+        {
+            slots[k].u = float3(0.0);
+            slots[k].w = 0.0;
+            slots[k].wr = 0.0;
+            slots[k].s = float3(0.0);
+            slots[k].wdWi = float3(0.0);
+            slots[k].wdLit = 0.0;
+        }
     }
     // Shadow rays leave from the smooth surface the vertex normals describe, not the flat facet.
-    float3 shadowOrg = shadingPointOffset(p, p0, p1, p2, transformNormal(inst + 4u, vertexNormal(i0)),
-        transformNormal(inst + 4u, vertexNormal(i1)), transformNormal(inst + 4u, vertexNormal(i2)), b1, b2, nOut) + nOut * 1.0e-4;
+    float3 shadowOrg = (hasSmoothNormals
+        ? shadingPointOffset(p, p0, p1, p2, wn0, wn1, wn2, b1, b2, nOut)
+        : p) + nOut * 1.0e-4;
     uint mask = recvMask(instance);
 
     // 1. Hardware RayQuery Direct Lighting: Delta Lights (Point / Directional / Spot / Virtual Main).
@@ -922,7 +983,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 directDiffuse += cd * tr;
                 specular += cs * tr;
             }
-            if (writeLighting && c > 0.0)
+            if (writeLightingCompiled && writeLighting && c > 0.0)
             {
                 float vv = virt ? 0.0 : lum(cd + cs);
                 visTotal += vv;
@@ -979,7 +1040,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                             directDiffuse += cd * tr;
                             specular += cs * tr;
                         }
-                        if (writeLighting)
+                        if (writeLightingCompiled && writeLighting)
                         {
                             float vv = lum(cd + cs);
                             visTotal += vv;
@@ -1032,7 +1093,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                         directDiffuse += cd * tr;
                         specular += cs * tr;
                     }
-                    if (writeLighting)
+                    if (writeLightingCompiled && writeLighting)
                     {
                         float vv = lum(cd + cs);
                         visTotal += vv;
@@ -1108,7 +1169,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 }
             }
         }
-        float3 waterBodyColor = volAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + wSunScatter + float3(0.045));
+        float3 waterBodyColor = volAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + wSunScatter);
 
         for (uint layer = 0u; layer < 4u && max(remain.x, max(remain.y, remain.z)) > 0.02; layer++)
         {
@@ -1418,7 +1479,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                         break;
                     }
                 }
-                waterBodyColor = lVolAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + lSunSc + float3(0.045));
+                waterBodyColor = lVolAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + lSunSc);
             }
             if (opL >= 0.995)
                 break;
@@ -1435,6 +1496,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     texSpecOut[tid.xy] = float4(specular, 0.0);
     texEmissiveOut[tid.xy] = float4(emission, 0.0);
 
-    if (writeLighting)
-        writeLightingFull(pixel, directDiffuse, indirectDiffuse, specular, emission, visLit, visTotal, slots);
+    if (writeLightingCompiled && writeLighting)
+    {
+        uint slotMask = (params[47u] >> 8u) & 0xFu;
+        writeLightingFull(pixel, directDiffuse, indirectDiffuse, specular, emission, visLit, visTotal, slots, slotMask);
+    }
 }

@@ -14,9 +14,10 @@ use objc2_foundation::{NSRange, NSString};
 use objc2_metal::{
     MTLArgumentEncoder, MTLBarrierScope, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor,
     MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCullMode, MTLDepthStencilDescriptor,
-    MTLDepthStencilState, MTLDevice, MTLFunction, MTLIndexType, MTLLibrary, MTLLoadAction,
-    MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCullMode, MTLDataType,
+    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLFunction,
+    MTLFunctionConstantValues, MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLResourceUsage,
     MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
     MTLTextureUsage,
@@ -40,6 +41,8 @@ const GI_CACHE_RESOLVE_MSL: &str = include_str!("../shaders/gi_cache_resolve.met
 const SVGF_TEMPORAL_MSL: &str = include_str!("../shaders/svgf_temporal.metal");
 const SVGF_ATROUS_MSL: &str = include_str!("../shaders/svgf_atrous.metal");
 const UPSAMPLE_LIGHTING_MSL: &str = include_str!("../shaders/upsample_lighting.metal");
+const UPSAMPLE_STYLIZE_MSL: &str = include_str!("../shaders/upsample_stylize.metal");
+const STYLIZE_AMBIENT_TEX_MSL: &str = include_str!("../shaders/stylize_ambient_tex.metal");
 const STYLIZE_AMBIENT_MSL: &str =
     include_str!("../../verion-gpu-metal/shaders/stylize_ambient.metal");
 const STYLIZE_MSL: &str = include_str!("../../verion-gpu-metal/shaders/stylize.metal");
@@ -174,8 +177,11 @@ struct HiZPyramid {
 
 impl HiZPyramid {
     fn allocate(ctx: &MetalContext, screen_w: u32, screen_h: u32) -> Result<Self, Error> {
-        let width = (screen_w / 2).max(1);
-        let height = (screen_h / 2).max(1);
+        // Power-of-two Hi-Z dimensions (max 512x256 -> 10 mips = 2 dispatches / 1 barrier) so
+        // every mip reduces cleanly in groupshared 16x16 tiles while mip 0 takes the exact
+        // conservative max depth across each screen footprint.
+        let width = (screen_w / 2).max(1).next_power_of_two().min(512);
+        let height = (screen_h / 2).max(1).next_power_of_two().min(256);
         let mip_count = (width.max(height).ilog2() + 1) as usize;
         let desc = MTLTextureDescriptor::new();
         desc.setPixelFormat(MTLPixelFormat::R32Float);
@@ -372,17 +378,17 @@ impl FrameOutputs {
         } else {
             alloc_shared(ctx, 4)?
         };
-        let final_lighting = if upscaling && need_lighting {
+        let final_lighting = if upscaling && need_lighting && !stylized {
             alloc_private(ctx, hi_lit_bytes)?
         } else {
             alloc_private(ctx, 4)?
         };
-        let sty_bytes = if stylized {
+        let sty_bytes = if stylized && post {
             hi_px * 3 * size_of::<f32>()
         } else {
             4
         };
-        let post_bytes = if post {
+        let post_bytes = if post || stylized {
             hi_px * 3 * size_of::<f32>()
         } else {
             4
@@ -419,7 +425,9 @@ impl FrameOutputs {
 
 struct StylizePipelines {
     ambient: Obj<dyn MTLComputePipelineState>,
+    ambient_tex: Obj<dyn MTLComputePipelineState>,
     stylize: Obj<dyn MTLComputePipelineState>,
+    upsample_stylize: Obj<dyn MTLComputePipelineState>,
     postprocess: Obj<dyn MTLComputePipelineState>,
 }
 
@@ -427,7 +435,9 @@ impl StylizePipelines {
     fn new(ctx: &MetalContext) -> Result<Self, Error> {
         Ok(Self {
             ambient: compile_compute(ctx, STYLIZE_AMBIENT_MSL, "stylize_ambient")?,
+            ambient_tex: compile_compute(ctx, STYLIZE_AMBIENT_TEX_MSL, "stylize_ambient_tex")?,
             stylize: compile_compute(ctx, STYLIZE_MSL, "stylize")?,
+            upsample_stylize: compile_compute(ctx, UPSAMPLE_STYLIZE_MSL, "upsample_stylize")?,
             postprocess: compile_compute(ctx, POSTPROCESS_MSL, "postprocess")?,
         })
     }
@@ -524,6 +534,8 @@ struct StylizeTables {
     ambient_sums: Obj<dyn MTLBuffer>,
     ambient_bytes: usize,
     needs_ambient: bool,
+    needs_outline: bool,
+    needs_uv_sdf_tangent: bool,
 }
 
 impl StylizeTables {
@@ -547,6 +559,8 @@ impl StylizeTables {
             ambient_sums,
             ambient_bytes,
             needs_ambient: p.needs_ambient,
+            needs_outline: p.needs_outline,
+            needs_uv_sdf_tangent: p.needs_uv_sdf_tangent,
         })
     }
 }
@@ -568,7 +582,8 @@ pub struct AerionRenderer {
     depth_state: Obj<dyn MTLDepthStencilState>,
     vbuf_tex_enc: Obj<dyn MTLArgumentEncoder>,
     vbuf_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
-    resolve_pipe: Obj<dyn MTLComputePipelineState>,
+    resolve_pipe_phys: Obj<dyn MTLComputePipelineState>,
+    resolve_pipe_lit: Obj<dyn MTLComputePipelineState>,
     resolve_tex_enc: Obj<dyn MTLArgumentEncoder>,
     resolve_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     gbuf_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
@@ -638,15 +653,34 @@ impl AerionRenderer {
             .device()
             .newLibraryWithSource_options_error(&NSString::from_str(RESOLVE_DIRECT_MSL), None)
             .map_err(|e| Error::Shader(e.to_string()))?;
-        let rfn = rlib
-            .newFunctionWithName(&NSString::from_str("resolve_direct"))
-            .ok_or_else(|| Error::Shader("resolve_direct entry point not found".into()))?;
-        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-        let resolve_tex_enc = unsafe { rfn.newArgumentEncoderWithBufferIndex(0) };
-        let resolve_pipe = ctx
+        let make_resolve_fn = |write_lit: bool| -> Result<Obj<dyn MTLFunction>, Error> {
+            let fcv = MTLFunctionConstantValues::new();
+            // SAFETY: function constant 0 is `bool writeLightingCompiled` in `resolve_direct.metal`.
+            unsafe {
+                fcv.setConstantValue_type_atIndex(
+                    NonNull::from(&write_lit).cast(),
+                    MTLDataType::Bool,
+                    0,
+                );
+            }
+            rlib.newFunctionWithName_constantValues_error(
+                &NSString::from_str("resolve_direct"),
+                &fcv,
+            )
+            .map_err(|e| Error::Shader(e.to_string()))
+        };
+        let rfn_lit = make_resolve_fn(true)?;
+        let resolve_pipe_lit = ctx
             .device()
-            .newComputePipelineStateWithFunction_error(&rfn)
+            .newComputePipelineStateWithFunction_error(&rfn_lit)
             .map_err(|e| Error::Shader(e.to_string()))?;
+        let rfn_phys = make_resolve_fn(false)?;
+        let resolve_pipe_phys = ctx
+            .device()
+            .newComputePipelineStateWithFunction_error(&rfn_phys)
+            .map_err(|e| Error::Shader(e.to_string()))?;
+        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
+        let resolve_tex_enc = unsafe { rfn_lit.newArgumentEncoderWithBufferIndex(0) };
 
         let dummy_stats = upload_shared::<u32>(ctx, &[])?;
         let cull_counters = upload_shared::<u32>(ctx, &[0u32; 4])?;
@@ -658,7 +692,8 @@ impl AerionRenderer {
             depth_state,
             vbuf_tex_enc,
             vbuf_tex_cache: None,
-            resolve_pipe,
+            resolve_pipe_phys,
+            resolve_pipe_lit,
             resolve_tex_enc,
             resolve_tex_cache: None,
             gbuf_tex_cache: None,
@@ -728,8 +763,28 @@ impl AerionRenderer {
         let shutter_frac = verion_gpu::pack::shutter_fraction(scene);
         let motion_blur_on = shutter_frac > 0.0 && rscene.prev_view().is_some();
         let aa_on = opts.anti_aliasing;
-        let post_on =
-            opts.stylized || opts.grade.has_effects() || dof_coc > 0.0 || motion_blur_on || aa_on;
+        let post_effects = opts.grade.has_effects() || dof_coc > 0.0 || motion_blur_on || aa_on;
+        let need_sty_tables = opts.stylized || post_effects;
+        if need_sty_tables {
+            let rev = scene.revisions();
+            let stale = self.stylize_tables.as_ref().is_none_or(|t| {
+                t.stylization_rev != rev.stylization || t.materials_rev != rev.material
+            });
+            if stale {
+                self.stylize_tables = Some(StylizeTables::from_scene(&self.ctx, scene)?);
+            }
+            let _ = self
+                .stylize_pipes
+                .get_or_init(|| StylizePipelines::new(&self.ctx))
+                .as_ref()
+                .map_err(Clone::clone)?;
+        }
+        let needs_outline = opts.stylized
+            && self
+                .stylize_tables
+                .as_ref()
+                .is_some_and(|t| t.needs_outline);
+        let post_on = post_effects || needs_outline;
         let atrous_iters = if temporal_on {
             opts.temporal.atrous_iterations.min(3)
         } else {
@@ -831,20 +886,7 @@ impl AerionRenderer {
                 self.clear_gi_cache = true;
             }
         }
-        if post_on {
-            let rev = scene.revisions();
-            let stale = self.stylize_tables.as_ref().is_none_or(|t| {
-                t.stylization_rev != rev.stylization || t.materials_rev != rev.material
-            });
-            if stale {
-                self.stylize_tables = Some(StylizeTables::from_scene(&self.ctx, scene)?);
-            }
-            let _ = self
-                .stylize_pipes
-                .get_or_init(|| StylizePipelines::new(&self.ctx))
-                .as_ref()
-                .map_err(Clone::clone)?;
-        }
+        let _ = need_sty_tables;
 
         let jitter_px = if opts.temporal.jitter && temporal_on {
             halton_jitter(self.frame_index)
@@ -876,6 +918,10 @@ impl AerionRenderer {
         if gi_on {
             direct_opts.env_diffuse_scale = 0.0;
         }
+        let need_extra_gbuf = self
+            .stylize_tables
+            .as_ref()
+            .is_some_and(|t| t.needs_uv_sdf_tangent);
         let resolve_params = build_resolve_params(
             rscene,
             prev_view,
@@ -887,6 +933,7 @@ impl AerionRenderer {
             self.frame_index,
             direct_opts,
             false,
+            need_extra_gbuf,
         );
         let resolve_params_buf = upload_shared(&self.ctx, &resolve_params)?;
 
@@ -970,6 +1017,7 @@ impl AerionRenderer {
                 self.frame_index,
                 opts,
                 true,
+                need_extra_gbuf,
             );
             Some(upload_shared(&self.ctx, &gp)?)
         } else {
@@ -978,14 +1026,14 @@ impl AerionRenderer {
 
         let pixels = (w as usize) * (h as usize);
         let ambient_groups = (pixels as u32).div_ceil(64);
-        let mut sty_params: [u32; STYLIZE_PARAM_WORDS] = if post_on {
+        let mut sty_params: [u32; STYLIZE_PARAM_WORDS] = if need_sty_tables {
             stylize::stylize_params(scene, w, h, 1, false, &opts.grade, ambient_groups)
         } else {
             [0; STYLIZE_PARAM_WORDS]
         };
-        if post_on {
+        if need_sty_tables {
             sty_params[33] = dof_coc.to_bits();
-            sty_params[35] = u32::from(opts.stylized)
+            sty_params[35] = u32::from(needs_outline)
                 | (u32::from(aa_on) << 1)
                 | ((self.frame_index & 0x00FF_FFFF) << 8);
             sty_params[36] = if motion_blur_on {
@@ -1019,7 +1067,13 @@ impl AerionRenderer {
         let slot_mask = rscene.active_slot_mask();
         let vbuf_pipe = &self.vbuf_pipe;
         let depth_state = &self.depth_state;
-        let resolve_pipe = &self.resolve_pipe;
+        let resolve_pipe_phys = &self.resolve_pipe_phys;
+        let resolve_pipe_lit = &self.resolve_pipe_lit;
+        let resolve_pipe = if opts.write_lighting {
+            resolve_pipe_lit
+        } else {
+            resolve_pipe_phys
+        };
         let gi_pipes = self.gi_pipes.get().and_then(|r| r.as_ref().ok());
         let gi_cache = self.gi_cache.as_ref();
         let cull_pipes = self.cull_pipes.get().and_then(|r| r.as_ref().ok());
@@ -1161,16 +1215,29 @@ impl AerionRenderer {
                     .computeCommandEncoder()
                     .ok_or(Error::Resource("compute encoder"))?;
                 enc.setComputePipelineState(&pipes.hiz);
+                let total_mips = outs.hiz.mips.len();
+                let mut base = 0usize;
                 let mut src_w = w;
                 let mut src_h = h;
-                for (level, &(mw, mh, ref dst_view)) in outs.hiz.mips.iter().enumerate() {
-                    let src_tex: &ProtocolObject<dyn MTLTexture> = if level == 0 {
+                while base < total_mips {
+                    let count = (total_mips - base).min(5);
+                    let src_tex: &ProtocolObject<dyn MTLTexture> = if base == 0 {
                         depth_tex
                     } else {
-                        &outs.hiz.mips[level - 1].2
+                        &outs.hiz.mips[base - 1].2
                     };
-                    let hp: [u32; 4] = [mw, mh, src_w, src_h];
-                    // SAFETY: buffer(0) and texture(0..1) match `hiz_downsample.metal`.
+                    let (dst0_w, dst0_h, _) = outs.hiz.mips[base];
+                    let hp: [u32; 8] = [
+                        src_w,
+                        src_h,
+                        dst0_w,
+                        dst0_h,
+                        count as u32,
+                        u32::from(base == 0),
+                        0,
+                        0,
+                    ];
+                    // SAFETY: buffer(0) and texture(0..5) match `hiz_downsample.metal`.
                     unsafe {
                         enc.setBytes_length_atIndex(
                             NonNull::from(&hp).cast(),
@@ -1178,14 +1245,30 @@ impl AerionRenderer {
                             0,
                         );
                         enc.setTexture_atIndex(Some(src_tex), 0);
-                        enc.setTexture_atIndex(Some(dst_view), 1);
+                        for k in 0..5usize {
+                            let idx = (base + k).min(total_mips - 1);
+                            enc.setTexture_atIndex(Some(&outs.hiz.mips[idx].2), k + 1);
+                        }
                     }
-                    dispatch_2d(&enc, mw, mh);
-                    if level + 1 < outs.hiz.mips.len() {
+                    enc.dispatchThreadgroups_threadsPerThreadgroup(
+                        MTLSize {
+                            width: (dst0_w as usize).div_ceil(16),
+                            height: (dst0_h as usize).div_ceil(16),
+                            depth: 1,
+                        },
+                        MTLSize {
+                            width: 16,
+                            height: 16,
+                            depth: 1,
+                        },
+                    );
+                    let last = base + count - 1;
+                    src_w = outs.hiz.mips[last].0;
+                    src_h = outs.hiz.mips[last].1;
+                    base += count;
+                    if base < total_mips {
                         enc.memoryBarrierWithScope(MTLBarrierScope::Textures);
                     }
-                    src_w = mw;
-                    src_h = mh;
                 }
                 enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_gbuf {
@@ -1201,7 +1284,7 @@ impl AerionRenderer {
                     // populated for decoupled Motion Blur while keeping `resolve_gbuffer` lean.
                     encode_resolve(
                         pass.cmd,
-                        resolve_pipe,
+                        resolve_pipe_phys,
                         resolve_tex_arg,
                         pass.resources.texture(fg.vbuf)?,
                         rscene,
@@ -1227,6 +1310,21 @@ impl AerionRenderer {
                     )?;
                 }
             } else if pass.pass_id == fg.p_resolve {
+                if lighting_changed && opts.write_lighting {
+                    let blit = pass
+                        .cmd
+                        .blitCommandEncoder()
+                        .ok_or(Error::Resource("blit encoder"))?;
+                    blit.fillBuffer_range_value(
+                        &outs.raw_lighting,
+                        NSRange {
+                            location: 0,
+                            length: outs.raw_lighting.length(),
+                        },
+                        0,
+                    );
+                    blit.endEncoding();
+                }
                 encode_resolve(
                     pass.cmd,
                     resolve_pipe,
@@ -1548,34 +1646,181 @@ impl AerionRenderer {
             } else if Some(pass.pass_id) == fg.p_stylize {
                 let pipes = sty_pipes.ok_or(Error::Resource("stylize pipelines"))?;
                 let tables = sty_tables.ok_or(Error::Resource("stylize tables"))?;
-                let fin_lit = if upscaling {
-                    &outs.final_lighting
-                } else {
-                    &outs.raw_lighting
-                };
                 let fin_gbuf = select_native_gbuf(outs, cur_slot);
+                let sty_dst = if post_on {
+                    &outs.out_color
+                } else {
+                    &outs.out_beauty
+                };
 
-                if tables.needs_ambient {
-                    let blit = pass
-                        .cmd
-                        .blitCommandEncoder()
-                        .ok_or(Error::Resource("blit encoder"))?;
-                    blit.fillBuffer_range_value(
-                        &tables.ambient_sums,
-                        NSRange {
-                            location: 0,
-                            length: tables.ambient_bytes,
-                        },
+                if compose {
+                    let (lo_dir, lo_ind, lo_spc) = select_irrad(outs, irrad_src);
+                    let low_gbuf = &outs.slots[cur_slot].gbuf;
+                    if tables.needs_ambient {
+                        let blit = pass
+                            .cmd
+                            .blitCommandEncoder()
+                            .ok_or(Error::Resource("blit encoder"))?;
+                        blit.fillBuffer_range_value(
+                            &tables.ambient_sums,
+                            NSRange {
+                                location: 0,
+                                length: tables.ambient_bytes,
+                            },
+                            0,
+                        );
+                        blit.endEncoding();
+
+                        let lo_px = (low_w as usize) * (low_h as usize);
+                        let lo_groups = (lo_px as u32).div_ceil(64);
+                        let aparams: [u32; 4] = [
+                            low_w,
+                            low_h,
+                            scene.materials().len() as u32,
+                            u32::from(gi_on),
+                        ];
+                        let enc = pass
+                            .cmd
+                            .computeCommandEncoder()
+                            .ok_or(Error::Resource("compute encoder"))?;
+                        enc.setComputePipelineState(&pipes.ambient_tex);
+                        // SAFETY: buffer(0..2) and texture(0..1) match `stylize_ambient_tex.metal`.
+                        unsafe {
+                            enc.setBytes_length_atIndex(
+                                NonNull::from(&aparams).cast(),
+                                size_of_val(&aparams),
+                                0,
+                            );
+                            enc.setBuffer_offset_atIndex(Some(&low_gbuf.albedo_depth), 0, 1);
+                            enc.setBuffer_offset_atIndex(Some(&tables.ambient_sums), 0, 2);
+                            enc.setTexture_atIndex(Some(lo_ind), 0);
+                            enc.setTexture_atIndex(Some(&low_gbuf.tex_ids), 1);
+                        }
+                        enc.dispatchThreadgroups_threadsPerThreadgroup(
+                            MTLSize {
+                                width: lo_groups as usize,
+                                height: 1,
+                                depth: 1,
+                            },
+                            MTLSize {
+                                width: 64,
+                                height: 1,
+                                depth: 1,
+                            },
+                        );
+                        enc.endEncoding();
+                    }
+
+                    let up_params: [u32; 8] = [
+                        w,
+                        h,
+                        low_w,
+                        low_h,
+                        slot_mask,
+                        u32::from(gi_on) | (u32::from(rscene.info().emitter_count > 0) << 1),
                         0,
-                    );
-                    blit.endEncoding();
+                        0,
+                    ];
+                    let enc = pass
+                        .cmd
+                        .computeCommandEncoder()
+                        .ok_or(Error::Resource("compute encoder"))?;
+                    enc.setComputePipelineState(&pipes.upsample_stylize);
+                    // SAFETY: buffer(0..16) and texture(0..7) match `upsample_stylize.metal`.
+                    unsafe {
+                        enc.setBytes_length_atIndex(
+                            NonNull::from(&up_params).cast(),
+                            size_of_val(&up_params),
+                            0,
+                        );
+                        enc.setBytes_length_atIndex(
+                            NonNull::from(&sty_params).cast(),
+                            size_of_val(&sty_params),
+                            1,
+                        );
+                        enc.setBuffer_offset_atIndex(Some(&outs.raw_lighting), 0, 2);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.normals), 0, 3);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.albedo_depth), 0, 4);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.material_ids), 0, 5);
+                        enc.setBuffer_offset_atIndex(Some(&tables.headers), 0, 6);
+                        enc.setBuffer_offset_atIndex(Some(&tables.layers), 0, 7);
+                        enc.setBuffer_offset_atIndex(Some(&tables.data), 0, 8);
+                        enc.setBuffer_offset_atIndex(Some(&tables.tex_info), 0, 9);
+                        enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 10);
+                        enc.setBuffer_offset_atIndex(Some(&tables.ambient_sums), 0, 11);
+                        enc.setBuffer_offset_atIndex(Some(sty_dst), 0, 12);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.object_ids), 0, 13);
+                        enc.setBuffer_offset_atIndex(Some(rscene.instances()), 0, 14);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.uv_sdf), 0, 15);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.tangents), 0, 16);
+
+                        enc.setTexture_atIndex(Some(lo_dir), 0);
+                        enc.setTexture_atIndex(Some(lo_ind), 1);
+                        enc.setTexture_atIndex(Some(lo_spc), 2);
+                        enc.setTexture_atIndex(Some(&outs.raw_emissive), 3);
+                        enc.setTexture_atIndex(Some(&low_gbuf.tex_guide), 4);
+                        enc.setTexture_atIndex(Some(&low_gbuf.tex_ids), 5);
+                        enc.setTexture_atIndex(Some(&fin_gbuf.tex_guide), 6);
+                        enc.setTexture_atIndex(Some(&fin_gbuf.tex_ids), 7);
+                    }
+                    dispatch_2d(&enc, w, h);
+                    enc.endEncoding();
+                } else {
+                    let fin_lit = &outs.raw_lighting;
+                    if tables.needs_ambient {
+                        let blit = pass
+                            .cmd
+                            .blitCommandEncoder()
+                            .ok_or(Error::Resource("blit encoder"))?;
+                        blit.fillBuffer_range_value(
+                            &tables.ambient_sums,
+                            NSRange {
+                                location: 0,
+                                length: tables.ambient_bytes,
+                            },
+                            0,
+                        );
+                        blit.endEncoding();
+
+                        let enc = pass
+                            .cmd
+                            .computeCommandEncoder()
+                            .ok_or(Error::Resource("compute encoder"))?;
+                        enc.setComputePipelineState(&pipes.ambient);
+                        // SAFETY: bindings 0..5 match `shaders/stylize_ambient.slang`.
+                        unsafe {
+                            enc.setBytes_length_atIndex(
+                                NonNull::from(&sty_params).cast(),
+                                size_of_val(&sty_params),
+                                0,
+                            );
+                            enc.setBuffer_offset_atIndex(Some(fin_lit), 0, 1);
+                            enc.setBuffer_offset_atIndex(Some(dummy_stats), 0, 2);
+                            enc.setBuffer_offset_atIndex(Some(&fin_gbuf.albedo_depth), 0, 3);
+                            enc.setBuffer_offset_atIndex(Some(&fin_gbuf.material_ids), 0, 4);
+                            enc.setBuffer_offset_atIndex(Some(&tables.ambient_sums), 0, 5);
+                        }
+                        enc.dispatchThreadgroups_threadsPerThreadgroup(
+                            MTLSize {
+                                width: ambient_groups as usize,
+                                height: 1,
+                                depth: 1,
+                            },
+                            MTLSize {
+                                width: 64,
+                                height: 1,
+                                depth: 1,
+                            },
+                        );
+                        enc.endEncoding();
+                    }
 
                     let enc = pass
                         .cmd
                         .computeCommandEncoder()
                         .ok_or(Error::Resource("compute encoder"))?;
-                    enc.setComputePipelineState(&pipes.ambient);
-                    // SAFETY: bindings 0..5 match `shaders/stylize_ambient.slang`.
+                    enc.setComputePipelineState(&pipes.stylize);
+                    // SAFETY: bindings 0..16 match `shaders/stylize.slang`.
                     unsafe {
                         enc.setBytes_length_atIndex(
                             NonNull::from(&sty_params).cast(),
@@ -1584,67 +1829,24 @@ impl AerionRenderer {
                         );
                         enc.setBuffer_offset_atIndex(Some(fin_lit), 0, 1);
                         enc.setBuffer_offset_atIndex(Some(dummy_stats), 0, 2);
-                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.albedo_depth), 0, 3);
-                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.material_ids), 0, 4);
-                        enc.setBuffer_offset_atIndex(Some(&tables.ambient_sums), 0, 5);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.normals), 0, 3);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.albedo_depth), 0, 4);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.material_ids), 0, 5);
+                        enc.setBuffer_offset_atIndex(Some(&tables.headers), 0, 6);
+                        enc.setBuffer_offset_atIndex(Some(&tables.layers), 0, 7);
+                        enc.setBuffer_offset_atIndex(Some(&tables.data), 0, 8);
+                        enc.setBuffer_offset_atIndex(Some(&tables.tex_info), 0, 9);
+                        enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 10);
+                        enc.setBuffer_offset_atIndex(Some(&tables.ambient_sums), 0, 11);
+                        enc.setBuffer_offset_atIndex(Some(sty_dst), 0, 12);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.object_ids), 0, 13);
+                        enc.setBuffer_offset_atIndex(Some(rscene.instances()), 0, 14);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.uv_sdf), 0, 15);
+                        enc.setBuffer_offset_atIndex(Some(&fin_gbuf.tangents), 0, 16);
                     }
-                    enc.dispatchThreadgroups_threadsPerThreadgroup(
-                        MTLSize {
-                            width: ambient_groups as usize,
-                            height: 1,
-                            depth: 1,
-                        },
-                        MTLSize {
-                            width: 64,
-                            height: 1,
-                            depth: 1,
-                        },
-                    );
+                    dispatch_2d(&enc, w, h);
                     enc.endEncoding();
                 }
-
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
-                enc.setComputePipelineState(&pipes.stylize);
-                // SAFETY: bindings 0..16 match `shaders/stylize.slang`.
-                unsafe {
-                    enc.setBytes_length_atIndex(
-                        NonNull::from(&sty_params).cast(),
-                        size_of_val(&sty_params),
-                        0,
-                    );
-                    enc.setBuffer_offset_atIndex(Some(fin_lit), 0, 1);
-                    enc.setBuffer_offset_atIndex(Some(dummy_stats), 0, 2);
-                    enc.setBuffer_offset_atIndex(Some(&fin_gbuf.normals), 0, 3);
-                    enc.setBuffer_offset_atIndex(Some(&fin_gbuf.albedo_depth), 0, 4);
-                    enc.setBuffer_offset_atIndex(Some(&fin_gbuf.material_ids), 0, 5);
-                    enc.setBuffer_offset_atIndex(Some(&tables.headers), 0, 6);
-                    enc.setBuffer_offset_atIndex(Some(&tables.layers), 0, 7);
-                    enc.setBuffer_offset_atIndex(Some(&tables.data), 0, 8);
-                    enc.setBuffer_offset_atIndex(Some(&tables.tex_info), 0, 9);
-                    enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 10);
-                    enc.setBuffer_offset_atIndex(Some(&tables.ambient_sums), 0, 11);
-                    enc.setBuffer_offset_atIndex(Some(&outs.out_color), 0, 12);
-                    enc.setBuffer_offset_atIndex(Some(&fin_gbuf.object_ids), 0, 13);
-                    enc.setBuffer_offset_atIndex(Some(rscene.instances()), 0, 14);
-                    enc.setBuffer_offset_atIndex(Some(&fin_gbuf.uv_sdf), 0, 15);
-                    enc.setBuffer_offset_atIndex(Some(&fin_gbuf.tangents), 0, 16);
-                }
-                enc.dispatchThreads_threadsPerThreadgroup(
-                    MTLSize {
-                        width: w as usize,
-                        height: h as usize,
-                        depth: 1,
-                    },
-                    MTLSize {
-                        width: 8,
-                        height: 8,
-                        depth: 1,
-                    },
-                );
-                enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_post {
                 let pipes = sty_pipes.ok_or(Error::Resource("stylize pipelines"))?;
                 let tables = sty_tables.ok_or(Error::Resource("stylize tables"))?;
@@ -1745,7 +1947,7 @@ impl AerionRenderer {
     /// `f32`) for zero-copy host GPU compositing without CPU readback.
     pub fn beauty_buffer(&self) -> Option<&ProtocolObject<dyn MTLBuffer>> {
         let outs = self.outputs.as_ref()?;
-        Some(if outs.post {
+        Some(if outs.post || outs.stylized {
             &outs.out_beauty
         } else if self.last_composed {
             &outs.final_beauty
@@ -1761,7 +1963,7 @@ impl AerionRenderer {
             return Vec::new();
         };
         let pixels = (outs.width as usize) * (outs.height as usize);
-        let src = if outs.post {
+        let src = if outs.post || outs.stylized {
             &outs.out_beauty
         } else if self.last_composed {
             &outs.final_beauty
@@ -1966,7 +2168,7 @@ impl AerionRenderer {
                 None
             };
 
-            let p_upsample = if compose {
+            let p_upsample = if compose && !stylized {
                 let next = g.add_transient("upsampled_lighting", ResourceKind::Buffer { bytes: 4 });
                 let mut reads = vec![cur_tok];
                 if let Some(hi_tok) = hi_gbuf_tok {
@@ -1981,7 +2183,16 @@ impl AerionRenderer {
 
             let p_stylize = if stylized {
                 let sty_tok = g.add_transient("stylized_color", ResourceKind::Buffer { bytes: 4 });
-                let p_s = g.add_pass("stylize", PassKind::Compute, vec![cur_tok], vec![sty_tok]);
+                let mut reads = vec![cur_tok];
+                if compose && let Some(hi_tok) = hi_gbuf_tok {
+                    reads.push(hi_tok);
+                }
+                let name = if compose {
+                    "upsample_stylize"
+                } else {
+                    "stylize"
+                };
+                let p_s = g.add_pass(name, PassKind::Compute, reads, vec![sty_tok]);
                 cur_tok = sty_tok;
                 Some(p_s)
             } else {
@@ -2337,6 +2548,7 @@ fn build_resolve_params(
     frame_index: u32,
     opts: RenderOptions,
     skip_lighting: bool,
+    need_extra_gbuf: bool,
 ) -> [u32; RESOLVE_PARAM_WORDS] {
     let mut p = [0u32; RESOLVE_PARAM_WORDS];
     let info = rscene.info();
@@ -2373,7 +2585,9 @@ fn build_resolve_params(
     }
     p[45] = opts.area_light_samples.max(1);
     p[46] = opts.env_diffuse_scale.to_bits();
-    p[47] = u32::from(skip_lighting);
+    p[47] = u32::from(skip_lighting)
+        | (u32::from(need_extra_gbuf) << 1)
+        | ((rscene.active_slot_mask() & 0xFu32) << 8);
     p[48] = vbuf_width;
     p[49] = vbuf_height;
     p[50] = jitter_px[0].to_bits();
@@ -2407,6 +2621,7 @@ fn build_gi_params(
         frame_index,
         opts,
         compose,
+        false,
     );
     p[..RESOLVE_PARAM_WORDS].copy_from_slice(&base);
     let cur_w2c = invert_rigid_3x4(&rscene.view().camera[4..16]);

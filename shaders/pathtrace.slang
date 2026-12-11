@@ -11,16 +11,26 @@ void pathtrace(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= params[0] || tid.y >= params[1])
         return;
     uint pixel = tid.y * params[0] + tid.x;
+    uint o = 3 * pixel;
+    float3 accRad = float3(accum[o], accum[o + 1], accum[o + 2]);
+    bool ran = false;
     for (uint k = 0; k < params[35]; k++)
     {
         if (params[32] != 0 && !pixelActive(pixel))
-            return; // adaptive sampling: converged
+            break; // adaptive sampling: converged
         PathState st = generatePathFor(tid.x, tid.y, params[6] + k);
         for (uint depth = 0; depth < params[7]; depth++)
         {
             if (!shadePath(st, traceClosest(st.org, st.dir), depth, pixel))
                 break;
         }
-        finishPath(st, pixel);
+        finishPathInto(st, pixel, accRad);
+        ran = true;
+    }
+    if (ran)
+    {
+        accum[o] = accRad.x;
+        accum[o + 1] = accRad.y;
+        accum[o + 2] = accRad.z;
     }
 }

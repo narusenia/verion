@@ -61,6 +61,9 @@ RWStructuredBuffer<float> pixelStats; // used only when params[32] != 0; 3 float
 // Likewise for volumetric Random-Walk SSS and Beer-Lambert volume absorption: false compiles them
 // out completely so non-SSS scenes pay zero register overhead.
 [SpecializationConstant] const bool sssCompiled = true;
+// Likewise for Stylized / LightingAOV splitting: false compiles out the 5-way Parts accumulators
+// (15 live registers), visibility tracking, and slot writes in Physical / Reference renders.
+[SpecializationConstant] const bool lightingCompiled = true;
 
 RWStructuredBuffer<float> restir;   // used only when params[36] != 0 (ReSTIR, REQ-ACC-002): 80 floats per pixel: two halves of
                                     // 28, the current frame's and the previous one's, swapped by sample parity, then 24 of scratch.
@@ -124,27 +127,63 @@ bool nrcFallback(uint pixel)
 
 float3 vertexPos(uint v) { return float3(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]); }
 
+struct InstXform
+{
+    float4 r0;
+    float4 r1;
+    float4 r2;
+};
+
+struct NormalXform
+{
+    float3 c0;
+    float3 c1;
+    float3 c2;
+};
+
+InstXform loadInstXform(uint base)
+{
+    InstXform xf;
+    xf.r0 = float4(asfloat(instances[base]), asfloat(instances[base + 1]), asfloat(instances[base + 2]), asfloat(instances[base + 3]));
+    xf.r1 = float4(asfloat(instances[base + 4]), asfloat(instances[base + 5]), asfloat(instances[base + 6]), asfloat(instances[base + 7]));
+    xf.r2 = float4(asfloat(instances[base + 8]), asfloat(instances[base + 9]), asfloat(instances[base + 10]), asfloat(instances[base + 11]));
+    return xf;
+}
+
+float3 xformPoint(InstXform xf, float3 p)
+{
+    return float3(
+        dot(xf.r0.xyz, p) + xf.r0.w,
+        dot(xf.r1.xyz, p) + xf.r1.w,
+        dot(xf.r2.xyz, p) + xf.r2.w);
+}
+
+NormalXform makeNormalXform(InstXform xf)
+{
+    float3 c0 = cross(xf.r1.xyz, xf.r2.xyz);
+    float s = dot(xf.r0.xyz, c0) < 0.0 ? -1.0 : 1.0; // a mirroring transform flips the cofactor direction
+    NormalXform nx;
+    nx.c0 = s * c0;
+    nx.c1 = s * cross(xf.r2.xyz, xf.r0.xyz);
+    nx.c2 = s * cross(xf.r0.xyz, xf.r1.xyz);
+    return nx;
+}
+
+float3 xformNormal(NormalXform nx, float3 n)
+{
+    return float3(dot(nx.c0, n), dot(nx.c1, n), dot(nx.c2, n));
+}
+
 float3 transformPoint(uint base, float3 p)
 {
-    float3 r;
-    for (uint row = 0; row < 3; row++)
-    {
-        uint o = base + 4 * row;
-        r[row] = asfloat(instances[o]) * p.x + asfloat(instances[o + 1]) * p.y + asfloat(instances[o + 2]) * p.z + asfloat(instances[o + 3]);
-    }
-    return r;
+    return xformPoint(loadInstXform(base), p);
 }
 
 // Object-space normal to world space: inverse transpose of the 3x3 part, written with cofactors
 // (rows of the inverse transpose are cross products of the other two rows, divided by det).
 float3 transformNormal(uint base, float3 n)
 {
-    float3 r0 = float3(asfloat(instances[base]), asfloat(instances[base + 1]), asfloat(instances[base + 2]));
-    float3 r1 = float3(asfloat(instances[base + 4]), asfloat(instances[base + 5]), asfloat(instances[base + 6]));
-    float3 r2 = float3(asfloat(instances[base + 8]), asfloat(instances[base + 9]), asfloat(instances[base + 10]));
-    float3 c0 = cross(r1, r2);
-    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0; // a mirroring transform flips the cofactor direction
-    return s * float3(dot(c0, n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
+    return xformNormal(makeNormalXform(loadInstXform(base)), n);
 }
 
 float3 vertexNormal(uint v) { return float3(vnormals[3 * v], vnormals[3 * v + 1], vnormals[3 * v + 2]); }
@@ -494,7 +533,8 @@ struct Parts
     {
         c = clampIndirect(depth, c);
         total += c;
-        file(depth, cls, c);
+        if (lightingCompiled)
+            file(depth, cls, c);
     }
 
     // Next-event estimate with its diffuse and specular halves (c is their sum).
@@ -504,13 +544,17 @@ struct Parts
         {
             float3 clamped = clampIndirect(depth, c);
             total += clamped;
-            file(depth, cls, clamped);
+            if (lightingCompiled)
+                file(depth, cls, clamped);
         }
         else
         {
             total += c;
-            directDiffuse += cd;
-            specular += cs;
+            if (lightingCompiled)
+            {
+                directDiffuse += cd;
+                specular += cs;
+            }
         }
     }
 
@@ -634,6 +678,8 @@ struct Hit
     uint inst;
     uint prim;
     float t;
+    float2 bary;
+    bool hasBary;
 };
 
 // Thin-lens camera ray with a jittered pixel position, for sample `sample`.
@@ -724,6 +770,8 @@ Hit traceClosest(float3 org, float3 dir)
     h.inst = h.hit ? q.CommittedInstanceIndex() : 0;
     h.prim = h.hit ? q.CommittedPrimitiveIndex() : 0;
     h.t = h.hit ? q.CommittedRayT() : 0.0;
+    h.bary = h.hit ? q.CommittedTriangleBarycentrics() : float2(0.0);
+    h.hasBary = true;
     return h;
 }
 
@@ -1349,7 +1397,7 @@ void restirClear(uint pixel)
 bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
 {
     float3 sky = float3(pf(20), pf(21), pf(22));
-    bool lightingOn = params[28] != 0;
+    bool lightingOn = lightingCompiled && params[28] != 0;
     uint lightCount = params[5];
     uint emitterCount = params[23];
     bool hasEnv = params[24] > 0;
@@ -1394,11 +1442,17 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         uint inst = hq.inst * 16;
         uint tri = instances[inst + 1] + 3 * hq.prim;
         uint vo = instances[inst];
-        float3 p0 = transformPoint(inst + 4, vertexPos(indices[tri] + vo));
-        float3 p1 = transformPoint(inst + 4, vertexPos(indices[tri + 1] + vo));
-        float3 p2 = transformPoint(inst + 4, vertexPos(indices[tri + 2] + vo));
+        uint i0 = indices[tri] + vo;
+        uint i1 = indices[tri + 1] + vo;
+        uint i2 = indices[tri + 2] + vo;
+        InstXform xf = loadInstXform(inst + 4);
+        float3 p0 = xformPoint(xf, vertexPos(i0));
+        float3 p1 = xformPoint(xf, vertexPos(i1));
+        float3 p2 = xformPoint(xf, vertexPos(i2));
         // Winding gives the outward normal (glTF is counter-clockwise); `ng` faces the viewer.
-        float3 nOut = normalize(cross(p1 - p0, p2 - p0));
+        float3 e1 = p1 - p0;
+        float3 e2 = p2 - p0;
+        float3 nOut = normalize(cross(e1, e2));
         float3 wo = -dir;
         bool outside = dot(nOut, wo) > 0.0;
         float3 ng = outside ? nOut : -nOut;
@@ -1407,16 +1461,24 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float3 hit = org + dir * pHitT;
         // Alpha: with chance 1 - opacity the surface lets the ray pass, unchanged and without shading.
         // Shadow rays follow the same rule in `occluded`.
-        // Barycentric weights of vertices 1 and 2 at the hit.
-        float3 e1 = p1 - p0;
-        float3 e2 = p2 - p0;
-        float3 e3 = hit - p0;
-        float d11 = dot(e1, e1);
-        float d12 = dot(e1, e2);
-        float d22 = dot(e2, e2);
-        float den = max(d11 * d22 - d12 * d12, 1.0e-20);
-        float b1 = (d22 * dot(e3, e1) - d12 * dot(e3, e2)) / den;
-        float b2 = (d11 * dot(e3, e2) - d12 * dot(e3, e1)) / den;
+        // Barycentric weights of vertices 1 and 2 at the hit (direct from RT hardware in megakernel).
+        float b1;
+        float b2;
+        if (hq.hasBary)
+        {
+            b1 = hq.bary.x;
+            b2 = hq.bary.y;
+        }
+        else
+        {
+            float3 e3 = hit - p0;
+            float d11 = dot(e1, e1);
+            float d12 = dot(e1, e2);
+            float d22 = dot(e2, e2);
+            float den = max(d11 * d22 - d12 * d12, 1.0e-20);
+            b1 = (d22 * dot(e3, e1) - d12 * dot(e3, e2)) / den;
+            b2 = (d11 * dot(e3, e2) - d12 * dot(e3, e1)) / den;
+        }
 
         if (params[81] != 0)
         {
@@ -1473,7 +1535,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                             break;
                         }
                     }
-                    float3 wBody = volAbs * (0.045 * wEnv + sunScatter + float3(0.045));
+                    float3 wBody = volAbs * (0.045 * wEnv + sunScatter);
                     st.parts.add(depth, cls, thr * (float3(1.0) - wTrans) * wBody);
                     if (!wHit)
                     {
@@ -1502,17 +1564,22 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
 
         // Shading normal: interpolated vertex normals, on the same side as the geometric normal.
         // Meshes without normals (zero vectors) shade with the geometric normal.
-        float3 nsObj = (1.0 - b1 - b2) * vertexNormal(indices[tri] + vo) + b1 * vertexNormal(indices[tri + 1] + vo) + b2 * vertexNormal(indices[tri + 2] + vo);
+        float b0 = 1.0 - b1 - b2;
+        float3 vn0 = vertexNormal(i0);
+        float3 vn1 = vertexNormal(i1);
+        float3 vn2 = vertexNormal(i2);
+        float3 nsObj = b0 * vn0 + b1 * vn1 + b2 * vn2;
         float3 ns = nOut;
         if (dot(nsObj, nsObj) > 1.0e-12)
         {
-            ns = normalize(transformNormal(inst + 4, nsObj));
+            NormalXform nxf = makeNormalXform(xf);
+            float3 n0 = xformNormal(nxf, vn0);
+            float3 n1 = xformNormal(nxf, vn1);
+            float3 n2 = xformNormal(nxf, vn2);
+            ns = normalize(b0 * n0 + b1 * n1 + b2 * n2);
             if (dot(ns, nOut) < 0.0)
                 ns = -ns;
             // Shadow and reflected rays leave from the smooth surface, not the flat facet.
-            float3 n0 = transformNormal(inst + 4, vertexNormal(indices[tri] + vo));
-            float3 n1 = transformNormal(inst + 4, vertexNormal(indices[tri + 1] + vo));
-            float3 n2 = transformNormal(inst + 4, vertexNormal(indices[tri + 2] + vo));
             p = shadingPointOffset(hit, p0, p1, p2, n0, n1, n2, b1, b2, ng) + ng * 1.0e-4;
         }
         float3 n = outside ? ns : -ns;
@@ -1529,9 +1596,9 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float3 texEmission = float3(1.0);
         if (texBase + texMR + texEm + texNm > 0)
         {
-            float2 uv0 = float2(uvs[2 * (indices[tri] + vo)], uvs[2 * (indices[tri] + vo) + 1]);
-            float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
-            float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
+            float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
+            float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
+            float2 uv2 = float2(uvs[2 * i2], uvs[2 * i2 + 1]);
             float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
             float2 d1 = uv1 - uv0;
             float2 d2 = uv2 - uv0;
@@ -2182,14 +2249,15 @@ float3 giFinish(float3 pathTotal, uint pixel)
     return result;
 }
 
-// Adds the finished path to the running sums of its pixel.
-void finishPath(PathState st, uint pixel)
+// Finalizes one path into caller-owned radiance accumulator (batched across samples in `pathtrace.slang`)
+// and flushes `lighting[0..16]` directly without duplicating 17 live `Parts` registers across the batch loop.
+void finishPathInto(PathState st, uint pixel, inout float3 accRad)
 {
     Parts parts = st.parts;
-    float visLit = st.visLit;
-    float visTotal = st.visTotal;
+    float visLit = lightingCompiled ? st.visLit : 0.0;
+    float visTotal = lightingCompiled ? st.visTotal : 0.0;
     float3 radiance = parts.total;
-    if (st.gi)
+    if (restirCompiled && st.gi)
     {
         // A path that went through dispersive glass follows one color channel, tripled: as a reused
         // sample it would tint the neighbours and the next frames, so it is not shared either.
@@ -2200,15 +2268,15 @@ void finishPath(PathState st, uint pixel)
     if (any(isnan(radiance)) || any(isinf(radiance)))
     {
         radiance = float3(0.0); // one bad sample must not poison the running sum
-        parts = (Parts)0;
-        visLit = 0.0;
-        visTotal = 0.0;
+        if (lightingCompiled)
+        {
+            parts = (Parts)0;
+            visLit = 0.0;
+            visTotal = 0.0;
+        }
     }
 
-    uint o = 3 * pixel;
-    accum[o] += radiance.x;
-    accum[o + 1] += radiance.y;
-    accum[o + 2] += radiance.z;
+    accRad += radiance;
     if (params[32] != 0)
     {
         float l = lum(radiance);
@@ -2217,17 +2285,53 @@ void finishPath(PathState st, uint pixel)
         pixelStats[3 * pixel + 2] += l * l;
     }
 
-    if (params[28] != 0)
+    if (lightingCompiled && params[28] != 0)
     {
         uint lo = LIGHTING_STRIDE * pixel;
-        float3 split[5] = { parts.directDiffuse, parts.indirectDiffuse, parts.specular, parts.transmission, parts.emission };
-        for (uint k = 0; k < 5; k++)
+        if (any(parts.directDiffuse != float3(0.0)))
         {
-            lighting[lo + 3 * k] += split[k].x;
-            lighting[lo + 3 * k + 1] += split[k].y;
-            lighting[lo + 3 * k + 2] += split[k].z;
+            lighting[lo + 0] += parts.directDiffuse.x;
+            lighting[lo + 1] += parts.directDiffuse.y;
+            lighting[lo + 2] += parts.directDiffuse.z;
         }
-        lighting[lo + 15] += visLit;
-        lighting[lo + 16] += visTotal;
+        if (any(parts.indirectDiffuse != float3(0.0)))
+        {
+            lighting[lo + 3] += parts.indirectDiffuse.x;
+            lighting[lo + 4] += parts.indirectDiffuse.y;
+            lighting[lo + 5] += parts.indirectDiffuse.z;
+        }
+        if (any(parts.specular != float3(0.0)))
+        {
+            lighting[lo + 6] += parts.specular.x;
+            lighting[lo + 7] += parts.specular.y;
+            lighting[lo + 8] += parts.specular.z;
+        }
+        if (any(parts.transmission != float3(0.0)))
+        {
+            lighting[lo + 9] += parts.transmission.x;
+            lighting[lo + 10] += parts.transmission.y;
+            lighting[lo + 11] += parts.transmission.z;
+        }
+        if (any(parts.emission != float3(0.0)))
+        {
+            lighting[lo + 12] += parts.emission.x;
+            lighting[lo + 13] += parts.emission.y;
+            lighting[lo + 14] += parts.emission.z;
+        }
+        if (visLit != 0.0)
+            lighting[lo + 15] += visLit;
+        if (visTotal != 0.0)
+            lighting[lo + 16] += visTotal;
     }
+}
+
+// Adds one finished path directly to the running sums of its pixel (used by wavefront).
+void finishPath(PathState st, uint pixel)
+{
+    float3 accRad = float3(0.0);
+    finishPathInto(st, pixel, accRad);
+    uint o = 3 * pixel;
+    accum[o] += accRad.x;
+    accum[o + 1] += accRad.y;
+    accum[o + 2] += accRad.z;
 }

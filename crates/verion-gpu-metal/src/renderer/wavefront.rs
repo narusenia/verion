@@ -39,12 +39,13 @@ impl Pipelines {
         restir: bool,
         nrc: bool,
         sss: bool,
+        lighting: bool,
     ) -> Result<Self, Error> {
         Ok(Self {
             args: pipeline(ctx, ARGS_MSL, "wf_args")?,
-            extend: pipeline_with(ctx, EXTEND_MSL, "wf_extend", restir, nrc, sss)?,
-            shade: pipeline_with(ctx, SHADE_MSL, "wf_shade", restir, nrc, sss)?,
-            select: pipeline_with(ctx, SELECT_MSL, "wf_select", restir, nrc, sss)?,
+            extend: pipeline_with(ctx, EXTEND_MSL, "wf_extend", restir, nrc, sss, lighting)?,
+            shade: pipeline_with(ctx, SHADE_MSL, "wf_shade", restir, nrc, sss, lighting)?,
+            select: pipeline_with(ctx, SELECT_MSL, "wf_select", restir, nrc, sss, lighting)?,
         })
     }
 }
@@ -106,8 +107,13 @@ impl Renderer {
         let restir = self.restir.is_some();
         let nrc = self.nrc.is_some();
         let sss = self.has_sss;
-        let variant = usize::from(restir) | (usize::from(nrc) << 1) | (usize::from(sss) << 2);
-        let p = self.wavefront[variant].get_or_init(|| Pipelines::new(&self.ctx, restir, nrc, sss));
+        let lighting = acc.lighting.is_some();
+        let variant = usize::from(restir)
+            | (usize::from(nrc) << 1)
+            | (usize::from(sss) << 2)
+            | (usize::from(lighting) << 3);
+        let p = self.wavefront[variant]
+            .get_or_init(|| Pipelines::new(&self.ctx, restir, nrc, sss, lighting));
         let p = p.as_ref().map_err(Clone::clone)?;
         let timed = self.stage_timing;
         let (w, h) = (acc.width as usize, acc.height as usize);

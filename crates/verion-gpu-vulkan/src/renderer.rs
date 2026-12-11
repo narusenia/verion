@@ -96,9 +96,9 @@ pub struct Renderer {
     normals: Pipeline,
     aov: Pipeline,
     gbuffer: Pipeline,
-    /// Indexed by `restir` (bit 0) and `has_sss` (bit 1), so scenes without ReSTIR or SSS run
-    /// kernels without their registers. Compiled on first use.
-    pathtrace: [OnceCell<Result<Pipeline, Error>>; 4],
+    /// Indexed by `restir` (bit 0), `has_sss` (bit 1), and `lighting` (bit 2), so scenes without
+    /// ReSTIR, SSS, or LightingAOVs run kernels without their registers. Compiled on first use.
+    pathtrace: [OnceCell<Result<Pipeline, Error>>; 8],
     has_sss: bool,
     integrator: Integrator,
     /// Wavefront only: time extend and shade separately.
@@ -107,7 +107,7 @@ pub struct Renderer {
     restir: Option<Restir>,
     seed: u32,
     /// Compiled on first use, so megakernel-only users skip the compile; indexed like `pathtrace`.
-    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 4],
+    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 8],
     camera_rev: Cell<u64>,
     stylize_pipes: OnceCell<Result<stylize::Pipelines, Error>>,
     stylize_tables: RefCell<Option<stylize::StylizeTables>>,
@@ -139,7 +139,8 @@ impl Renderer {
         let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images)?;
         let blases = accel::build_blases(ctx, &positions, &indices, &packed.meshes)?;
         let tlas = accel::build_tlas(ctx, &blases, &packed.tlas)?;
-        let pipe = |name, dynamic| Pipeline::new(ctx, name, spirv(name), dynamic, false, false);
+        let pipe =
+            |name, dynamic| Pipeline::new(ctx, name, spirv(name), dynamic, false, false, false);
         Ok(Self {
             ctx: ctx.clone(),
             tlas,
@@ -777,7 +778,9 @@ impl RayTracingBackend for Renderer {
         let path = self.path_resources(acc, &params);
         let restir_on = self.restir.is_some();
         let sss_on = self.has_sss;
-        let variant = usize::from(restir_on) | (usize::from(sss_on) << 1);
+        let lighting_on = acc.lighting.is_some();
+        let variant =
+            usize::from(restir_on) | (usize::from(sss_on) << 1) | (usize::from(lighting_on) << 2);
         let mega_pipe = if wavefront {
             None
         } else {
@@ -791,6 +794,7 @@ impl RayTracingBackend for Renderer {
                             Some(PARAMS_BINDING),
                             restir_on,
                             sss_on,
+                            lighting_on,
                         )
                     })
                     .as_ref()
@@ -804,7 +808,9 @@ impl RayTracingBackend for Renderer {
         let wf_pipes = if wavefront {
             Some(
                 self.wavefront[variant]
-                    .get_or_init(|| wavefront::Pipelines::new(&self.ctx, restir_on, sss_on))
+                    .get_or_init(|| {
+                        wavefront::Pipelines::new(&self.ctx, restir_on, sss_on, lighting_on)
+                    })
                     .as_ref()
                     .map_err(Clone::clone)?,
             )

@@ -36,6 +36,7 @@ impl Pipeline {
         dynamic: Option<u32>,
         restir: bool,
         sss: bool,
+        lighting: bool,
     ) -> Result<Self, Error> {
         let bindings = reflect::bindings(spv).map_err(|e| Error::Shader(format!("{name}: {e}")))?;
         let words = reflect::words(spv);
@@ -98,10 +99,15 @@ impl Pipeline {
                     .constant_id(2)
                     .offset(4)
                     .size(4),
+                vk::SpecializationMapEntry::default()
+                    .constant_id(3)
+                    .offset(8)
+                    .size(4),
             ];
-            let mut data = [0u8; 8];
+            let mut data = [0u8; 12];
             data[0..4].copy_from_slice(&u32::from(restir).to_ne_bytes());
             data[4..8].copy_from_slice(&u32::from(sss).to_ne_bytes());
+            data[8..12].copy_from_slice(&u32::from(lighting).to_ne_bytes());
             let spec = vk::SpecializationInfo::default()
                 .map_entries(&entries)
                 .data(&data);

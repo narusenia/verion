@@ -109,28 +109,51 @@ uint sampleAlias(StructuredBuffer<float> table, uint base, uint n, float u)
     return f < table[base + 2u * i] ? i : asuint(table[base + 2u * i + 1u]);
 }
 
-float3 transformPoint(uint base, float3 p)
+struct InstXform
 {
-    float3 r;
-    for (uint row = 0u; row < 3u; row++)
-    {
-        uint o = base + 4u * row;
-        r[row] = asfloat(instances[o]) * p.x
-            + asfloat(instances[o + 1u]) * p.y
-            + asfloat(instances[o + 2u]) * p.z
-            + asfloat(instances[o + 3u]);
-    }
-    return r;
+    float4 r0;
+    float4 r1;
+    float4 r2;
+};
+
+struct NormalXform
+{
+    float3 c0;
+    float3 c1;
+    float3 c2;
+};
+
+InstXform loadInstXform(uint base)
+{
+    InstXform xf;
+    xf.r0 = float4(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]), asfloat(instances[base + 3u]));
+    xf.r1 = float4(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]), asfloat(instances[base + 7u]));
+    xf.r2 = float4(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]), asfloat(instances[base + 11u]));
+    return xf;
 }
 
-float3 transformNormal(uint base, float3 n)
+float3 xformPoint(InstXform xf, float3 p)
 {
-    float3 r0 = float3(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]));
-    float3 r1 = float3(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]));
-    float3 r2 = float3(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]));
-    float3 c0 = cross(r1, r2);
-    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0;
-    return s * float3(dot(c0, n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
+    return float3(
+        dot(xf.r0.xyz, p) + xf.r0.w,
+        dot(xf.r1.xyz, p) + xf.r1.w,
+        dot(xf.r2.xyz, p) + xf.r2.w);
+}
+
+NormalXform makeNormalXform(InstXform xf)
+{
+    float3 c0 = cross(xf.r1.xyz, xf.r2.xyz);
+    float s = dot(xf.r0.xyz, c0) < 0.0 ? -1.0 : 1.0;
+    NormalXform nx;
+    nx.c0 = s * c0;
+    nx.c1 = s * cross(xf.r2.xyz, xf.r0.xyz);
+    nx.c2 = s * cross(xf.r0.xyz, xf.r1.xyz);
+    return nx;
+}
+
+float3 xformNormal(NormalXform nx, float3 n)
+{
+    return float3(dot(nx.c0, n), dot(nx.c1, n), dot(nx.c2, n));
 }
 
 void basis(float3 n, out float3 t, out float3 b)
@@ -589,9 +612,10 @@ float3 traceRtBounce(
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
     uint i2 = indices[tri + 2u] + vo;
-    float3 p0 = transformPoint(inst + 4u, vertexPos(i0));
-    float3 p1 = transformPoint(inst + 4u, vertexPos(i1));
-    float3 p2 = transformPoint(inst + 4u, vertexPos(i2));
+    InstXform xf = loadInstXform(inst + 4u);
+    float3 p0 = xformPoint(xf, vertexPos(i0));
+    float3 p1 = xformPoint(xf, vertexPos(i1));
+    float3 p2 = xformPoint(xf, vertexPos(i2));
     float b1 = bary.x;
     float b2 = bary.y;
     float b0 = 1.0 - b1 - b2;
@@ -601,17 +625,23 @@ float3 traceRtBounce(
     bool outside = dot(ng, dir) <= 0.0;
     float3 nOut = outside ? ng : -ng;
     float3 ns = ng;
-    float3 nsObj = b0 * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
+    float3 vn0 = vertexNormal(i0);
+    float3 vn1 = vertexNormal(i1);
+    float3 vn2 = vertexNormal(i2);
+    float3 nsObj = b0 * vn0 + b1 * vn1 + b2 * vn2;
     if (dot(nsObj, nsObj) > 1.0e-12)
     {
-        ns = normalize(transformNormal(inst + 4u, nsObj));
+        NormalXform nxf = makeNormalXform(xf);
+        float3 wn0 = xformNormal(nxf, vn0);
+        float3 wn1 = xformNormal(nxf, vn1);
+        float3 wn2 = xformNormal(nxf, vn2);
+        ns = normalize(b0 * wn0 + b1 * wn1 + b2 * wn2);
         if (dot(ns, ng) < 0.0)
             ns = -ns;
+        // Rays from this hit leave from the smooth surface the vertex normals describe, not the flat facet.
+        hitP = shadingPointOffset(hitP, p0, p1, p2, wn0, wn1, wn2, b1, b2, nOut);
     }
     float3 hitN = outside ? ns : -ns;
-    // Rays from this hit leave from the smooth surface the vertex normals describe, not the flat facet.
-    hitP = shadingPointOffset(hitP, p0, p1, p2, transformNormal(inst + 4u, vertexNormal(i0)),
-        transformNormal(inst + 4u, vertexNormal(i1)), transformNormal(inst + 4u, vertexNormal(i2)), b1, b2, nOut);
 
     float3 hitAlb = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
     uint texBase = uint(materials[mi + 10u]);
@@ -682,9 +712,10 @@ float3 traceSpecularChain(
         uint i0 = indices[tri] + vo;
         uint i1 = indices[tri + 1u] + vo;
         uint i2 = indices[tri + 2u] + vo;
-        float3 p0 = transformPoint(inst + 4u, vertexPos(i0));
-        float3 p1 = transformPoint(inst + 4u, vertexPos(i1));
-        float3 p2 = transformPoint(inst + 4u, vertexPos(i2));
+        InstXform xf = loadInstXform(inst + 4u);
+        float3 p0 = xformPoint(xf, vertexPos(i0));
+        float3 p1 = xformPoint(xf, vertexPos(i1));
+        float3 p2 = xformPoint(xf, vertexPos(i2));
         float b1 = bary.x;
         float b2 = bary.y;
         float b0 = 1.0 - b1 - b2;
@@ -694,10 +725,21 @@ float3 traceSpecularChain(
         bool outside = dot(ng, curDir) <= 0.0;
         float3 ngFace = outside ? ng : -ng;
         float3 ns = ng;
-        float3 nsObj = b0 * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
-        if (dot(nsObj, nsObj) > 1.0e-12)
+        float3 vn0 = vertexNormal(i0);
+        float3 vn1 = vertexNormal(i1);
+        float3 vn2 = vertexNormal(i2);
+        float3 nsObj = b0 * vn0 + b1 * vn1 + b2 * vn2;
+        float3 wn0 = float3(0.0);
+        float3 wn1 = float3(0.0);
+        float3 wn2 = float3(0.0);
+        bool hasSmooth = dot(nsObj, nsObj) > 1.0e-12;
+        if (hasSmooth)
         {
-            ns = normalize(transformNormal(inst + 4u, nsObj));
+            NormalXform nxf = makeNormalXform(xf);
+            wn0 = xformNormal(nxf, vn0);
+            wn1 = xformNormal(nxf, vn1);
+            wn2 = xformNormal(nxf, vn2);
+            ns = normalize(b0 * wn0 + b1 * wn1 + b2 * wn2);
             if (dot(ns, ng) < 0.0)
                 ns = -ns;
         }
@@ -785,8 +827,8 @@ float3 traceSpecularChain(
 
         // 3. Opaque diffuse / emissive surface: shade with direct + multi-bounce hash cache.
         // Its rays leave from the smooth surface the vertex normals describe (glass above keeps the flat point).
-        hitP = shadingPointOffset(hitP, p0, p1, p2, transformNormal(inst + 4u, vertexNormal(i0)),
-            transformNormal(inst + 4u, vertexNormal(i1)), transformNormal(inst + 4u, vertexNormal(i2)), b1, b2, ngFace);
+        if (hasSmooth)
+            hitP = shadingPointOffset(hitP, p0, p1, p2, wn0, wn1, wn2, b1, b2, ngFace);
         // Surfaces occluded by glass/mirrors never get primary-camera hash deposits, so fill
         // cache misses (and refresh 25% of hits) via 1 cheap cosine-hemisphere GI bounce.
         float3 cachedIndirect = float3(0.0);
@@ -861,6 +903,20 @@ float evalGtao(
     float stepJit = 0.65 + 0.35 * hash01(seed + 547u);
     float occSum = 0.0;
 
+    // Precompute linear per-pixel unnormalized world ray basis:
+    // `camOrg + qZ * (rayBase + px * rayStepX + py * rayStepY)` equals `camOrg + qRayD * (qZ / -qCamD.z)`
+    // identically with zero per-tap `normalize()` or matrix multiplies.
+    float3 camR = float3(pf(21u), pf(25u), pf(29u));
+    float3 camU = float3(pf(22u), pf(26u), pf(30u));
+    float3 camF = float3(pf(23u), pf(27u), pf(31u));
+    float sx = (2.0 * aspect * tanHalf) / float(w);
+    float sy = (-2.0 * tanHalf) / float(h);
+    float3 rayStepX = camR * sx;
+    float3 rayStepY = camU * sy;
+    float3 rayBase = camR * ((-1.0 + pf(17u)) * aspect * tanHalf + 0.5 * sx)
+        + camU * ((1.0 + pf(18u)) * tanHalf + 0.5 * sy)
+        - camF;
+
     static const float STEP_FRACS[3] = { 0.22, 0.55, 1.0 };
 
     for (uint s = 0u; s < 4u; s++)
@@ -880,9 +936,7 @@ float evalGtao(
                 float qZ = curGuide.Load(int3(spP, 0)).w;
                 if (qZ > 1.0e-5)
                 {
-                    float3 qCamD;
-                    float3 qRayD = pixelRayDir(float2(float(spP.x) + 0.5, float(spP.y) + 0.5), w, h, tanHalf, aspect, qCamD);
-                    float3 qP = camOrg + qRayD * (qZ / max(-qCamD.z, 1.0e-5));
+                    float3 qP = camOrg + qZ * (rayBase + float(spP.x) * rayStepX + float(spP.y) * rayStepY);
                     float3 d = qP - p;
                     float d2 = dot(d, d);
                     float falloff = saturate(1.0 - d2 * invR2);
@@ -900,9 +954,7 @@ float evalGtao(
                 float qZ = curGuide.Load(int3(spN, 0)).w;
                 if (qZ > 1.0e-5)
                 {
-                    float3 qCamD;
-                    float3 qRayD = pixelRayDir(float2(float(spN.x) + 0.5, float(spN.y) + 0.5), w, h, tanHalf, aspect, qCamD);
-                    float3 qP = camOrg + qRayD * (qZ / max(-qCamD.z, 1.0e-5));
+                    float3 qP = camOrg + qZ * (rayBase + float(spN.x) * rayStepX + float(spN.y) * rayStepY);
                     float3 d = qP - p;
                     float d2 = dot(d, d);
                     float falloff = saturate(1.0 - d2 * invR2);
@@ -1086,9 +1138,10 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
                             uint ei = targetInst * 16u;
                             uint etri = instances[ei + 1u] + 3u * sq.CommittedPrimitiveIndex();
                             uint evo = instances[ei];
-                            float3 ep0 = transformPoint(ei + 4u, vertexPos(indices[etri] + evo));
-                            float3 ep1 = transformPoint(ei + 4u, vertexPos(indices[etri + 1u] + evo));
-                            float3 ep2 = transformPoint(ei + 4u, vertexPos(indices[etri + 2u] + evo));
+                            InstXform exf = loadInstXform(ei + 4u);
+                            float3 ep0 = xformPoint(exf, vertexPos(indices[etri] + evo));
+                            float3 ep1 = xformPoint(exf, vertexPos(indices[etri + 1u] + evo));
+                            float3 ep2 = xformPoint(exf, vertexPos(indices[etri + 2u] + evo));
                             float3 nExit = normalize(cross(ep1 - ep0, ep2 - ep0));
                             if (dot(wi, nExit) > 0.0)
                             {

@@ -17,6 +17,8 @@ void wf_shade(uint3 tid : SV_DispatchThreadID)
     h.inst = hits[4 * p + 1];
     h.prim = hits[4 * p + 2];
     h.t = asfloat(hits[4 * p + 3]);
+    h.bary = float2(0.0);
+    h.hasBary = false;
     if (shadePath(st, h, d, p) && d + 1 < params[7])
     {
         storePath(st, p);

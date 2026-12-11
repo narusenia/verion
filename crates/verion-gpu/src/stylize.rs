@@ -92,6 +92,11 @@ pub struct PackedStylize {
     pub texels: Vec<f32>,
     /// Whether any material has `HybridSurface::gi > 0`, which needs the ambient reduction pass.
     pub needs_ambient: bool,
+    /// Whether any material has an active `OutlineStyle` with `HybridSurface::outline > 0`.
+    pub needs_outline: bool,
+    /// Whether any material needs `uvSdf` or `tangent` G-Buffer channels (`FaceShadow`,
+    /// `HairHighlight`, or `OutlineStyle::width_mask`).
+    pub needs_uv_sdf_tangent: bool,
     /// Number of materials in `headers`.
     pub material_count: u32,
 }
@@ -133,6 +138,8 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
     let mut tex_info = Vec::new();
     let mut texels = Vec::new();
     let mut needs_ambient = false;
+    let mut needs_outline = false;
+    let mut needs_uv_sdf_tangent = false;
 
     let mut add_image = |id: ImageId| -> u32 {
         let idx = id.index();
@@ -163,6 +170,16 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
         }
         let layer_offset = (layers.len() / LAYER_WORDS) as u32;
         let mut layer_count = 0u32;
+        // Per-material bitmask packed into `h[18]` so `stylize.slang` skips unneeded buffer reads:
+        // bit 0: light slots, bit 1: view/normalView, bit 2: specular split,
+        // bit 3: normals, bit 4: albedo, bit 5: any stylization active.
+        let mut layer_flags = 0u32;
+        if hybrid.gi > 0.0 {
+            layer_flags |= (1 << 4) | (1 << 5);
+        }
+        if hybrid.reflection > 0.0 {
+            layer_flags |= (1 << 0) | (1 << 2) | (1 << 3) | (1 << 5);
+        }
         for layer in &m.stylization {
             let mut rec = [0u32; LAYER_WORDS];
             match layer {
@@ -174,6 +191,7 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     rec[2] = r.light_wrap.to_bits();
                     rec[3] = count;
                     rec[4] = off;
+                    layer_flags |= (1 << 0) | (1 << 5);
                 }
                 StylizationLayer::ShadowPalette(sp) => {
                     rec[0] = LAYER_SHADOW_PALETTE;
@@ -183,6 +201,7 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     rec[4] = sp.indirect.hue_shift.to_bits();
                     rec[5] = sp.indirect.saturation.to_bits();
                     rec[6] = sp.indirect.value.to_bits();
+                    layer_flags |= (1 << 0) | (1 << 5);
                 }
                 StylizationLayer::RimLight(rim) => {
                     rec[0] = LAYER_RIM_LIGHT;
@@ -193,12 +212,14 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     rec[5] = rim.feather.to_bits();
                     rec[6] = rim.follow_light.to_bits();
                     rec[7] = rim.strength.to_bits();
+                    layer_flags |= (1 << 0) | (1 << 1) | (1 << 3) | (1 << 5);
                 }
                 StylizationLayer::MatCap(mc) => {
                     rec[0] = LAYER_MATCAP;
                     rec[1] = add_image(mc.image);
                     rec[2] = mc.strength.to_bits();
                     rec[3] = mc.albedo.to_bits();
+                    layer_flags |= (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5);
                 }
                 StylizationLayer::StylizedSpecular(sp) => {
                     rec[0] = LAYER_STYLIZED_SPECULAR;
@@ -231,6 +252,7 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                         rec[13] = count;
                         rec[14] = off;
                     }
+                    layer_flags |= (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5);
                 }
                 StylizationLayer::FaceShadow(fs) => {
                     rec[0] = LAYER_FACE_SHADOW;
@@ -248,6 +270,8 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     rec[12] = fs.offset.to_bits();
                     rec[13] = fs.strength.to_bits();
                     rec[14] = u32::from(fs.flip);
+                    layer_flags |= (1 << 0) | (1 << 3) | (1 << 5);
+                    needs_uv_sdf_tangent = true;
                 }
                 StylizationLayer::HairHighlight(hh) => {
                     rec[0] = LAYER_HAIR_HIGHLIGHT;
@@ -266,6 +290,8 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     rec[13] = hh.secondary_color[2].to_bits();
                     rec[14] = hh.secondary_strength.to_bits();
                     rec[15] = hh.secondary_shift.to_bits();
+                    layer_flags |= (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5);
+                    needs_uv_sdf_tangent = true;
                 }
             }
             layers.extend_from_slice(&rec);
@@ -285,6 +311,10 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
         if op > 0.0
             && let Some(st) = style
         {
+            needs_outline = true;
+            if st.width_mask.is_some() {
+                needs_uv_sdf_tangent = true;
+            }
             h[8] = 1;
             h[9] = st.color[0].to_bits();
             h[10] = st.color[1].to_bits();
@@ -296,6 +326,7 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
             h[16] = st.distance_fade.to_bits();
             h[17] = st.width_mask.map_or(0, &mut add_image);
         }
+        h[18] = layer_flags;
         headers.extend_from_slice(&h);
     }
 
@@ -306,8 +337,38 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
         tex_info,
         texels,
         needs_ambient,
+        needs_outline,
+        needs_uv_sdf_tangent,
         material_count: materials.len() as u32,
     }
+}
+
+/// Bitmask of the 4 LightingAOV light slots that can carry non-zero energy in `scene`.
+pub fn active_slot_mask(scene: &Scene) -> u32 {
+    let mut punctual = 0u32;
+    let mut mask = 0u32;
+    for light in scene.lights() {
+        match light {
+            verion_scene::Light::Point { .. }
+            | verion_scene::Light::Directional { .. }
+            | verion_scene::Light::Spot { .. } => {
+                mask |= 1u32 << punctual.min(2);
+                punctual += 1;
+            }
+            verion_scene::Light::EnvironmentMap { .. } => {
+                mask |= 1u32 << 3;
+            }
+            verion_scene::Light::Environment { .. } => {}
+        }
+    }
+    if scene
+        .materials()
+        .iter()
+        .any(|m| m.base.emission_texture.is_some() || m.base.emission.iter().any(|&c| c > 0.0))
+    {
+        mask |= 1u32 << 3;
+    }
+    mask
 }
 
 /// Builds `stylizeParams` (`STYLIZE_PARAM_WORDS`) for `stylize_ambient`, `stylize` and `postprocess`.
@@ -360,8 +421,13 @@ pub fn stylize_params(
     p[32] = grade.sharpen.clamp(0.0, 1.0).to_bits();
     p[33] = 0.0f32.to_bits(); // dof_coc_scale (0 = off; set by Aerion when camera aperture > 0)
     p[34] = cam.focus_distance.max(1e-3).to_bits();
-    p[35] = 1u32; // bit 0: apply_outlines = 1 by default (Verion Stylized); bits 8..31: grain frame seed
+    let any_outline = scene.materials().iter().any(|m| {
+        let (op, st) = outline_of(m);
+        op > 0.0 && st.is_some()
+    });
+    p[35] = u32::from(any_outline); // bit 0: apply_outlines; bits 8..31: grain frame seed
     p[36] = 0.0f32.to_bits(); // motion_blur_scale (0 = off; set by Aerion when shutter > 0)
+    p[37] = (active_slot_mask(scene) & 0xFu32) | 0x10u32; // bit 4 = valid mask, bits 0..3 = active light slots
     p
 }
 

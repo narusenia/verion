@@ -36,43 +36,35 @@ float3 vertexPos(uint v) { return float3(positions[3u * v], positions[3u * v + 1
 float3 prevVertexPos(uint v) { return float3(prevPositions[3u * v], prevPositions[3u * v + 1u], prevPositions[3u * v + 2u]); }
 float3 vertexNormal(uint v) { return float3(vnormals[3u * v], vnormals[3u * v + 1u], vnormals[3u * v + 2u]); }
 
-float3 transformPoint(uint base, float3 p)
+struct InstXform
 {
-    float3 r;
-    for (uint row = 0u; row < 3u; row++)
-    {
-        uint o = base + 4u * row;
-        r[row] = asfloat(instances[o]) * p.x
-            + asfloat(instances[o + 1u]) * p.y
-            + asfloat(instances[o + 2u]) * p.z
-            + asfloat(instances[o + 3u]);
-    }
-    return r;
+    float4 r0;
+    float4 r1;
+    float4 r2;
+};
+
+InstXform loadInstXform(uint base)
+{
+    InstXform xf;
+    xf.r0 = float4(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]), asfloat(instances[base + 3u]));
+    xf.r1 = float4(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]), asfloat(instances[base + 7u]));
+    xf.r2 = float4(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]), asfloat(instances[base + 11u]));
+    return xf;
 }
 
-float3 prevTransformPoint(uint instIdx, float3 p)
+float3 xformPoint(InstXform xf, float3 p)
 {
-    uint base = instIdx * 12u;
-    float3 r;
-    for (uint row = 0u; row < 3u; row++)
-    {
-        uint o = base + 4u * row;
-        r[row] = prevInstances[o] * p.x
-            + prevInstances[o + 1u] * p.y
-            + prevInstances[o + 2u] * p.z
-            + prevInstances[o + 3u];
-    }
-    return r;
+    return float3(
+        dot(xf.r0.xyz, p) + xf.r0.w,
+        dot(xf.r1.xyz, p) + xf.r1.w,
+        dot(xf.r2.xyz, p) + xf.r2.w);
 }
 
-float3 transformNormal(uint base, float3 n)
+float3 xformNormal(InstXform xf, float3 n)
 {
-    float3 r0 = float3(asfloat(instances[base]), asfloat(instances[base + 1u]), asfloat(instances[base + 2u]));
-    float3 r1 = float3(asfloat(instances[base + 4u]), asfloat(instances[base + 5u]), asfloat(instances[base + 6u]));
-    float3 r2 = float3(asfloat(instances[base + 8u]), asfloat(instances[base + 9u]), asfloat(instances[base + 10u]));
-    float3 c0 = cross(r1, r2);
-    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0;
-    return s * float3(dot(c0, n), dot(cross(r2, r0), n), dot(cross(r0, r1), n));
+    float3 c0 = cross(xf.r1.xyz, xf.r2.xyz);
+    float s = dot(xf.r0.xyz, c0) < 0.0 ? -1.0 : 1.0;
+    return s * float3(dot(c0, n), dot(cross(xf.r2.xyz, xf.r0.xyz), n), dot(cross(xf.r0.xyz, xf.r1.xyz), n));
 }
 
 float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 camDir)
@@ -168,11 +160,11 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
         return;
 
     uint pixel = tid.y * w + tid.x;
+    bool needExtra = (params[47u] & 2u) != 0u;
     float tanHalf = pf(2u);
     float aspect = float(w) / float(h);
     float2 jitter = float2(pf(50u), pf(51u));
     float2 pxRay = float2(float(tid.x) + 0.5 - jitter.x, float(tid.y) + 0.5 - jitter.y);
-    float2 pxUnjittered = float2(float(tid.x) + 0.5, float(tid.y) + 0.5);
     float3 org = float3(pf(24u), pf(28u), pf(32u));
     float3 camDir;
     float3 rayDir = pixelRayDir(pxRay, w, h, tanHalf, aspect, camDir);
@@ -190,12 +182,15 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
         objectIds[pixel] = 0u;
         materialIds[pixel] = 0u;
         coverage[pixel] = 0.0;
-        uvSdfOut[3u * pixel] = 0.0;
-        uvSdfOut[3u * pixel + 1u] = 0.0;
-        uvSdfOut[3u * pixel + 2u] = -1.0;
-        tangentOut[3u * pixel] = 0.0;
-        tangentOut[3u * pixel + 1u] = 0.0;
-        tangentOut[3u * pixel + 2u] = 0.0;
+        if (needExtra)
+        {
+            uvSdfOut[3u * pixel] = 0.0;
+            uvSdfOut[3u * pixel + 1u] = 0.0;
+            uvSdfOut[3u * pixel + 2u] = -1.0;
+            tangentOut[3u * pixel] = 0.0;
+            tangentOut[3u * pixel + 1u] = 0.0;
+            tangentOut[3u * pixel + 2u] = 0.0;
+        }
         texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         texIdsOut[tid.xy] = uint2(0u, 0u);
         return;
@@ -213,9 +208,10 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     uint i1 = indices[tri + 1u] + vo;
     uint i2 = indices[tri + 2u] + vo;
 
-    float3 p0 = transformPoint(inst + 4u, vertexPos(i0));
-    float3 p1 = transformPoint(inst + 4u, vertexPos(i1));
-    float3 p2 = transformPoint(inst + 4u, vertexPos(i2));
+    InstXform xf = loadInstXform(inst + 4u);
+    float3 p0 = xformPoint(xf, vertexPos(i0));
+    float3 p1 = xformPoint(xf, vertexPos(i1));
+    float3 p2 = xformPoint(xf, vertexPos(i2));
     float3 e1 = p1 - p0;
     float3 e2 = p2 - p0;
 
@@ -228,20 +224,13 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     float b0 = 1.0 - b1 - b2;
     float depth = max(hitT, 0.0) * (-camDir.z);
 
-    float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-    float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-    float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
-    float2 d1 = uv1 - uv0;
-    float2 d2 = uv2 - uv0;
-    float2 uv = uv0 + b1 * d1 + b2 * d2;
-
     float3 ng = normalize(cross(e1, e2));
     bool outside = dot(ng, rayDir) <= 0.0;
     float3 ns = ng;
     float3 nsObj = b0 * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
     if (dot(nsObj, nsObj) > 1.0e-12)
     {
-        ns = normalize(transformNormal(inst + 4u, nsObj));
+        ns = normalize(xformNormal(xf, nsObj));
         if (dot(ns, ng) < 0.0)
             ns = -ns;
     }
@@ -250,6 +239,19 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
     uint texBase = uint(materials[mi + 10u]);
     uint texNm = uint(materials[mi + 13u]);
+    float2 uv0 = float2(0.0);
+    float2 d1 = float2(0.0);
+    float2 d2 = float2(0.0);
+    float2 uv = float2(0.0);
+    if (texBase > 0u || texNm > 0u || needExtra)
+    {
+        uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
+        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
+        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        d1 = uv1 - uv0;
+        d2 = uv2 - uv0;
+        uv = uv0 + b1 * d1 + b2 * d2;
+    }
     if (texBase > 0u || texNm > 0u)
     {
         float3 camDirX, camDirY;
@@ -292,25 +294,6 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    float faceSdf = -1.0;
-    float s0 = vfaceSdf[i0];
-    float s1 = vfaceSdf[i1];
-    float s2 = vfaceSdf[i2];
-    if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0)
-        faceSdf = b0 * s0 + b1 * s1 + b2 * s2;
-
-    float detT = d1.x * d2.y - d1.y * d2.x;
-    float3 tCand = float3(0.0);
-    if (abs(detT) > 1.0e-12)
-        tCand = (d1.x * e2 - d2.x * e1) / detT;
-    tCand = tCand - gbufNormal * dot(tCand, gbufNormal);
-    if (dot(tCand, tCand) <= 1.0e-12)
-    {
-        float3 fb = abs(gbufNormal.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
-        tCand = fb - gbufNormal * dot(fb, gbufNormal);
-    }
-    float3 strandTangent = normalize(tCand);
-
     normalsOut[3u * pixel] = gbufNormal.x;
     normalsOut[3u * pixel + 1u] = gbufNormal.y;
     normalsOut[3u * pixel + 2u] = gbufNormal.z;
@@ -321,12 +304,35 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     objectIds[pixel] = instance + 1u;
     materialIds[pixel] = matIdx + 1u;
     coverage[pixel] = 1.0;
-    uvSdfOut[3u * pixel] = uv.x;
-    uvSdfOut[3u * pixel + 1u] = uv.y;
-    uvSdfOut[3u * pixel + 2u] = faceSdf;
-    tangentOut[3u * pixel] = strandTangent.x;
-    tangentOut[3u * pixel + 1u] = strandTangent.y;
-    tangentOut[3u * pixel + 2u] = strandTangent.z;
     texGuideOut[tid.xy] = float4(gbufNormal, depth);
     texIdsOut[tid.xy] = uint2(instance + 1u, matIdx + 1u);
+
+    if (needExtra)
+    {
+        float faceSdf = -1.0;
+        float s0 = vfaceSdf[i0];
+        float s1 = vfaceSdf[i1];
+        float s2 = vfaceSdf[i2];
+        if (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0)
+            faceSdf = b0 * s0 + b1 * s1 + b2 * s2;
+
+        float detT = d1.x * d2.y - d1.y * d2.x;
+        float3 tCand = float3(0.0);
+        if (abs(detT) > 1.0e-12)
+            tCand = (d1.x * e2 - d2.x * e1) / detT;
+        tCand = tCand - gbufNormal * dot(tCand, gbufNormal);
+        if (dot(tCand, tCand) <= 1.0e-12)
+        {
+            float3 fb = abs(gbufNormal.y) < 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
+            tCand = fb - gbufNormal * dot(fb, gbufNormal);
+        }
+        float3 strandTangent = normalize(tCand);
+
+        uvSdfOut[3u * pixel] = uv.x;
+        uvSdfOut[3u * pixel + 1u] = uv.y;
+        uvSdfOut[3u * pixel + 2u] = faceSdf;
+        tangentOut[3u * pixel] = strandTangent.x;
+        tangentOut[3u * pixel + 1u] = strandTangent.y;
+        tangentOut[3u * pixel + 2u] = strandTangent.z;
+    }
 }
