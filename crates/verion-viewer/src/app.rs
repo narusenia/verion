@@ -609,11 +609,18 @@ impl App {
                 self.aerion.cull_stats = renderer.last_cull_stats();
                 self.aerion.timings = Some(timings);
                 self.aerion.beauty = renderer.read_beauty();
-                self.aerion.scheduler.record_and_adjust(
+                if self.aerion.scheduler.record_and_adjust(
                     gpu_ms,
                     self.aerion.adaptive,
                     &mut self.aerion.temporal,
-                );
+                ) {
+                    let settle = if self.aerion.temporal.enabled || self.aerion.gi.enabled {
+                        AERION_SETTLE_FRAMES
+                    } else {
+                        1
+                    };
+                    self.aerion.remaining_frames = self.aerion.remaining_frames.max(settle);
+                }
                 self.aerion.remaining_frames = self.aerion.remaining_frames.saturating_sub(1);
                 let pixels = self.width as usize * self.height as usize;
                 let need_aovs = self.view != View::Beauty
@@ -2377,8 +2384,21 @@ impl eframe::App for App {
         self.refresh_picture(&ctx);
         self.viewport(ui, &ctx);
         self.help(&ctx);
-        #[cfg(target_os = "macos")]
-        if self.engine == Engine::Aerion && !self.paused && self.aerion.remaining_frames > 0 {
+        // `logic()` runs before `ui()`, so camera zoom/orbit or inspector edits handled in `ui()`
+        // after a converged frame must explicitly schedule the next repaint for both engines.
+        let needs_repaint = if self.is_aerion() {
+            #[cfg(target_os = "macos")]
+            {
+                !self.paused && (self.aerion.remaining_frames > 0 || self.anim_playing)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                false
+            }
+        } else {
+            (!self.paused && !self.done()) || self.aov_stale || self.samples_dirty || self.dirty
+        };
+        if needs_repaint {
             ctx.request_repaint();
         }
     }
