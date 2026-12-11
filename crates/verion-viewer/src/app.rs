@@ -60,6 +60,7 @@ struct AerionState {
     scene: Option<aerion_metal::MetalRenderScene>,
     renderer: Option<aerion_metal::AerionRenderer>,
     temporal: aerion_core::TemporalOptions,
+    gi: aerion_core::GiOptions,
     beauty: Vec<[f32; 3]>,
     timings: Option<aerion_core::FrameTimings>,
     scene_dirty: bool,
@@ -362,6 +363,10 @@ impl App {
                 atrous_iterations: 1,
                 render_scale: 1.0,
             },
+            gi: aerion_core::GiOptions {
+                enabled: true,
+                ..aerion_core::GiOptions::default()
+            },
             beauty: Vec::new(),
             timings: None,
             scene_dirty: true,
@@ -551,6 +556,7 @@ impl App {
         opts.stylized = self.stylized;
         opts.multiscatter = self.multiscatter;
         opts.temporal = self.aerion.temporal;
+        opts.gi = self.aerion.gi;
         opts.grade = verion_gpu::PostGrade {
             exposure: self.grade.exposure,
             saturation: self.grade.saturation,
@@ -1304,6 +1310,8 @@ impl App {
                                             "visibility" => "V",
                                             "resolve_gbuffer" => "G",
                                             "resolve_direct" => "R",
+                                            "gi_trace" => "GI",
+                                            "gi_cache_resolve" => "HC",
                                             "svgf_temporal" => "T",
                                             "svgf_atrous" => "A",
                                             "upsample_lighting" => "U",
@@ -1541,7 +1549,21 @@ impl App {
     fn render_section(&mut self, ui: &mut egui::Ui) {
         #[cfg(target_os = "macos")]
         if self.engine == Engine::Aerion {
-            let before = self.aerion.temporal;
+            let before_t = self.aerion.temporal;
+            let before_gi = self.aerion.gi;
+            ui.checkbox(&mut self.aerion.gi.enabled, "Hybrid Dynamic GI")
+                .on_hover_text(
+                    "Lumen-like Screen-Space Trace + Hardware RayQuery + Spatial Hash Radiance Cache",
+                );
+            ui.add_enabled_ui(self.aerion.gi.enabled, |ui| {
+                ui.checkbox(&mut self.aerion.gi.screen_space_trace, "Screen-space trace");
+                ui.checkbox(
+                    &mut self.aerion.gi.specular_reflections,
+                    "Glossy reflections",
+                );
+                ui.checkbox(&mut self.aerion.gi.hash_cache, "Multi-bounce hash cache");
+            });
+            ui.separator();
             ui.checkbox(&mut self.aerion.temporal.enabled, "SVGF temporal stabilizer")
                 .on_hover_text(
                     "Motion-vector temporal reprojection + edge-avoiding A-Trous on lighting before stylization",
@@ -1558,7 +1580,7 @@ impl App {
                 0.5..=1.0,
                 "lighting scale",
             );
-            if before != self.aerion.temporal {
+            if before_t != self.aerion.temporal || before_gi != self.aerion.gi {
                 if let Some(r) = self.aerion.renderer.as_mut() {
                     r.reset_temporal_history();
                 }

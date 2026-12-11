@@ -48,6 +48,7 @@ pub struct MetalRenderScene {
     prev_view: Option<View>,
     camera_rev: u64,
     scene_rev: u64,
+    lighting_rev: u64,
 }
 
 impl MetalRenderScene {
@@ -122,6 +123,7 @@ impl MetalRenderScene {
             prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
             camera_rev: 1,
             scene_rev: 1,
+            lighting_rev: 1,
         };
 
         let bytes_uploaded = ctx.memory().uploaded.saturating_sub(before) as usize;
@@ -144,6 +146,10 @@ impl MetalRenderScene {
             self.camera_rev += 1;
             self.scene_rev += 1;
         }
+        if plan.full || plan.vertices || plan.materials || plan.lights || plan.emitters || plan.tlas
+        {
+            self.lighting_rev += 1;
+        }
         if plan.camera {
             self.view = View::new(scene.camera());
         }
@@ -158,6 +164,7 @@ impl MetalRenderScene {
             let (mut fresh, report) = Self::build(&self.ctx, scene, next_tex_rev)?;
             fresh.camera_rev = self.camera_rev;
             fresh.scene_rev = self.scene_rev;
+            fresh.lighting_rev = self.lighting_rev;
             *self = fresh;
             return Ok(report);
         }
@@ -424,6 +431,11 @@ impl MetalRenderScene {
 
     pub fn scene_rev(&self) -> u64 {
         self.scene_rev
+    }
+
+    /// Incremented on lighting, material, emitter, or geometry/transform edits (unchanged on camera-only moves).
+    pub fn lighting_rev(&self) -> u64 {
+        self.lighting_rev
     }
 
     pub fn camera_matrices(

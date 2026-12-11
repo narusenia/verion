@@ -6,8 +6,8 @@
 use std::{cell::OnceCell, collections::HashMap, ptr::NonNull};
 
 use aerion_core::{
-    CompiledGraph, FrameTimings, PassId, PassKind, RenderGraph, ResourceId, ResourceKind,
-    TemporalOptions, TextureFormat, halton_jitter,
+    CompiledGraph, FrameTimings, GiOptions, PassId, PassKind, RenderGraph, ResourceId,
+    ResourceKind, TemporalOptions, TextureFormat, halton_jitter,
 };
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSRange, NSString};
@@ -32,6 +32,8 @@ use crate::{Error, MetalContext, MetalGraphExecutor, MetalRenderScene, Obj, uplo
 const VBUFFER_MSL: &str = include_str!("../shaders/vbuffer.metal");
 const RESOLVE_GBUFFER_MSL: &str = include_str!("../shaders/resolve_gbuffer.metal");
 const RESOLVE_DIRECT_MSL: &str = include_str!("../shaders/resolve_direct.metal");
+const GI_TRACE_MSL: &str = include_str!("../shaders/gi_trace.metal");
+const GI_CACHE_RESOLVE_MSL: &str = include_str!("../shaders/gi_cache_resolve.metal");
 const SVGF_TEMPORAL_MSL: &str = include_str!("../shaders/svgf_temporal.metal");
 const SVGF_ATROUS_MSL: &str = include_str!("../shaders/svgf_atrous.metal");
 const UPSAMPLE_LIGHTING_MSL: &str = include_str!("../shaders/upsample_lighting.metal");
@@ -41,6 +43,8 @@ const STYLIZE_MSL: &str = include_str!("../../verion-gpu-metal/shaders/stylize.m
 const POSTPROCESS_MSL: &str = include_str!("../../verion-gpu-metal/shaders/postprocess.metal");
 
 const RESOLVE_PARAM_WORDS: usize = 52;
+const GI_PARAM_WORDS: usize = 56;
+const GI_HASH_CAPACITY: u32 = 262_144;
 const LIGHTING_STRIDE: usize = 65;
 
 /// Per-frame rendering configuration for [`AerionRenderer`].
@@ -60,6 +64,8 @@ pub struct RenderOptions {
     pub grade: PostGrade,
     /// Decoupled spatiotemporal SVGF stabilization + internal-resolution upscaling settings (A3).
     pub temporal: TemporalOptions,
+    /// Lumen-like Hybrid Dynamic GI & Reflections + Spatial Hash Grid Radiance Cache settings (A4).
+    pub gi: GiOptions,
     /// Alias-table sample count for large emissive triangle tables (> 8 emitters) or target total
     /// samples across small emitter sets.
     pub area_light_samples: u32,
@@ -80,6 +86,7 @@ impl RenderOptions {
             stylized: false,
             grade: PostGrade::default(),
             temporal: TemporalOptions::default(),
+            gi: GiOptions::default(),
             area_light_samples: 2,
             env_diffuse_scale: 1.0,
             multiscatter: true,
@@ -101,6 +108,7 @@ struct GraphKey {
     height: u32,
     low_w: u32,
     low_h: u32,
+    gi: bool,
     temporal: bool,
     atrous: bool,
     upscale: bool,
@@ -116,6 +124,8 @@ struct FrameGraph {
     p_vis: PassId,
     p_gbuf: Option<PassId>,
     p_resolve: PassId,
+    p_gi_trace: Option<PassId>,
+    p_gi_cache: Option<PassId>,
     p_temporal: Option<PassId>,
     p_atrous: Option<PassId>,
     p_upsample: Option<PassId>,
@@ -362,6 +372,53 @@ impl TemporalPipelines {
     }
 }
 
+struct GiPipelines {
+    trace: Obj<dyn MTLComputePipelineState>,
+    trace_tex_enc: Obj<dyn MTLArgumentEncoder>,
+    cache_resolve: Obj<dyn MTLComputePipelineState>,
+}
+
+impl GiPipelines {
+    fn new(ctx: &MetalContext) -> Result<Self, Error> {
+        let lib = ctx
+            .device()
+            .newLibraryWithSource_options_error(&NSString::from_str(GI_TRACE_MSL), None)
+            .map_err(|e| Error::Shader(e.to_string()))?;
+        let tfn = lib
+            .newFunctionWithName(&NSString::from_str("gi_trace"))
+            .ok_or_else(|| Error::Shader("gi_trace entry point not found".into()))?;
+        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
+        let trace_tex_enc = unsafe { tfn.newArgumentEncoderWithBufferIndex(0) };
+        let trace = ctx
+            .device()
+            .newComputePipelineStateWithFunction_error(&tfn)
+            .map_err(|e| Error::Shader(e.to_string()))?;
+        let cache_resolve = compile_compute(ctx, GI_CACHE_RESOLVE_MSL, "gi_cache_resolve")?;
+        Ok(Self {
+            trace,
+            trace_tex_enc,
+            cache_resolve,
+        })
+    }
+}
+
+struct GiCacheBuffers {
+    keys: Obj<dyn MTLBuffer>,
+    accum: Obj<dyn MTLBuffer>,
+    radiance: Obj<dyn MTLBuffer>,
+}
+
+impl GiCacheBuffers {
+    fn allocate(ctx: &MetalContext) -> Result<Self, Error> {
+        let cap = GI_HASH_CAPACITY as usize;
+        Ok(Self {
+            keys: alloc_private(ctx, cap * size_of::<u32>())?,
+            accum: alloc_private(ctx, cap * 4 * size_of::<u32>())?,
+            radiance: alloc_private(ctx, cap * 4 * size_of::<f32>())?,
+        })
+    }
+}
+
 struct StylizeTables {
     stylization_rev: u64,
     materials_rev: u64,
@@ -421,8 +478,14 @@ pub struct AerionRenderer {
     resolve_tex_enc: Obj<dyn MTLArgumentEncoder>,
     resolve_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     gbuf_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
+    gi_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     stylize_pipes: OnceCell<Result<StylizePipelines, Error>>,
     temporal_pipes: OnceCell<Result<TemporalPipelines, Error>>,
+    gi_pipes: OnceCell<Result<GiPipelines, Error>>,
+    gi_cache: Option<GiCacheBuffers>,
+    clear_gi_cache: bool,
+    gi_fast_decay_frames: u32,
+    last_scene_rev: u64,
     stylize_tables: Option<StylizeTables>,
     dummy_stats: Obj<dyn MTLBuffer>,
     graph: Option<FrameGraph>,
@@ -497,8 +560,14 @@ impl AerionRenderer {
             resolve_tex_enc,
             resolve_tex_cache: None,
             gbuf_tex_cache: None,
+            gi_tex_cache: None,
             stylize_pipes: OnceCell::new(),
             temporal_pipes: OnceCell::new(),
+            gi_pipes: OnceCell::new(),
+            gi_cache: None,
+            clear_gi_cache: true,
+            gi_fast_decay_frames: 0,
+            last_scene_rev: 0,
             stylize_tables: None,
             dummy_stats,
             graph: None,
@@ -512,10 +581,11 @@ impl AerionRenderer {
         })
     }
 
-    /// Drops accumulated SVGF temporal history (call on scene reload or camera cut).
+    /// Drops accumulated SVGF temporal history and clears the GI Spatial Hash Grid Cache.
     pub fn reset_temporal_history(&mut self) {
         self.has_history = false;
         self.last_view = None;
+        self.clear_gi_cache = true;
         self.frame_index = 0;
     }
 
@@ -533,6 +603,7 @@ impl AerionRenderer {
         }
         let (low_w, low_h) = opts.temporal.internal_size(w, h);
         let upscaling = low_w != w || low_h != h;
+        let gi_on = opts.gi.enabled;
         let temporal_on = opts.temporal.enabled;
         let compose = temporal_on || upscaling;
         let atrous_iters = if temporal_on {
@@ -547,6 +618,7 @@ impl AerionRenderer {
             low_w,
             low_h,
             opts.write_lighting,
+            gi_on,
             temporal_on,
             atrous_iters > 0,
             opts.stylized,
@@ -592,6 +664,27 @@ impl AerionRenderer {
                 self.gbuf_tex_cache = Some((tex_rev, buf));
             }
         }
+        if gi_on {
+            let gp = self
+                .gi_pipes
+                .get_or_init(|| GiPipelines::new(&self.ctx))
+                .as_ref()
+                .map_err(Clone::clone)?;
+            if self
+                .gi_tex_cache
+                .as_ref()
+                .is_none_or(|(rev, _)| *rev != tex_rev)
+            {
+                let buf = rscene
+                    .textures()
+                    .encode_argument_buffer(&self.ctx, &gp.trace_tex_enc)?;
+                self.gi_tex_cache = Some((tex_rev, buf));
+            }
+            if self.gi_cache.is_none() {
+                self.gi_cache = Some(GiCacheBuffers::allocate(&self.ctx)?);
+                self.clear_gi_cache = true;
+            }
+        }
         if opts.stylized {
             let rev = scene.revisions();
             let stale = self.stylize_tables.as_ref().is_none_or(|t| {
@@ -621,6 +714,12 @@ impl AerionRenderer {
 
         let prev_view = rscene.prev_view().or(self.last_view.as_ref());
 
+        let mut direct_opts = opts;
+        // When A4 Hybrid GI is active, it integrates exact sky/HDRI indirect light physically,
+        // so disable resolve_direct's placeholder ambient fill to prevent double counting.
+        if gi_on {
+            direct_opts.env_diffuse_scale = 0.0;
+        }
         let resolve_params = build_resolve_params(
             rscene,
             prev_view,
@@ -630,10 +729,55 @@ impl AerionRenderer {
             h,
             jitter_px,
             self.frame_index,
-            opts,
+            direct_opts,
             false,
         );
         let resolve_params_buf = upload_shared(&self.ctx, &resolve_params)?;
+
+        let lighting_changed =
+            self.last_scene_rev != 0 && self.last_scene_rev != rscene.lighting_rev();
+        if lighting_changed {
+            self.has_history = false;
+            self.clear_gi_cache = true;
+            self.gi_fast_decay_frames = 4;
+        }
+        let gi_cache_decay = if self.gi_fast_decay_frames > 0 {
+            opts.gi.cache_decay.min(0.45)
+        } else {
+            opts.gi.cache_decay.clamp(0.0, 0.98)
+        };
+        let clear_gi = self.clear_gi_cache;
+
+        let gi_params_buf = if gi_on {
+            let base_cell = if opts.gi.cell_size > 0.0 {
+                opts.gi.cell_size
+            } else {
+                scene.bounds().map_or(0.1, |(lo, hi)| {
+                    let ext = (0..3).map(|a| hi[a] - lo[a]).fold(0.5f32, f32::max);
+                    (ext / 40.0).clamp(0.05, 0.5)
+                })
+            };
+            let mut gi_opts = opts;
+            if clear_gi {
+                gi_opts.gi.hash_cache = false;
+            }
+            let gp = build_gi_params(
+                rscene,
+                low_w,
+                low_h,
+                w,
+                h,
+                jitter_px,
+                self.frame_index,
+                gi_opts,
+                compose,
+                base_cell,
+                temporal_on && self.has_history,
+            );
+            Some(upload_shared(&self.ctx, &gp)?)
+        } else {
+            None
+        };
 
         let gbuf_params_buf = if upscaling {
             let gp = build_resolve_params(
@@ -678,10 +822,13 @@ impl AerionRenderer {
         let vbuf_tex_arg = &self.vbuf_tex_cache.as_ref().unwrap().1;
         let resolve_tex_arg = &self.resolve_tex_cache.as_ref().unwrap().1;
         let gbuf_tex_arg = self.gbuf_tex_cache.as_ref().map(|(_, b)| b);
+        let gi_tex_arg = self.gi_tex_cache.as_ref().map(|(_, b)| b);
         let slot_mask = rscene.active_slot_mask();
         let vbuf_pipe = &self.vbuf_pipe;
         let depth_state = &self.depth_state;
         let resolve_pipe = &self.resolve_pipe;
+        let gi_pipes = self.gi_pipes.get().and_then(|r| r.as_ref().ok());
+        let gi_cache = self.gi_cache.as_ref();
         let temp_pipes = self.temporal_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_pipes = self.stylize_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_tables = self.stylize_tables.as_ref();
@@ -790,6 +937,104 @@ impl AerionRenderer {
                     low_w,
                     low_h,
                 )?;
+            } else if Some(pass.pass_id) == fg.p_gi_trace {
+                let pipes = gi_pipes.ok_or(Error::Resource("gi pipelines"))?;
+                let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
+                let gp = gi_params_buf
+                    .as_ref()
+                    .ok_or(Error::Resource("gi params"))?;
+                let tex_arg = gi_tex_arg.ok_or(Error::Resource("gi tex arg"))?;
+                let cur = &outs.slots[cur_slot];
+                let prev_hist = outs.slots[prev_slot].hist.as_ref();
+                let (prev_ind, prev_spc) = match prev_hist {
+                    Some(h) if has_history => (&h.indirect, &h.spec),
+                    _ => (&outs.raw_indirect, &outs.raw_spec),
+                };
+
+                let enc = pass
+                    .cmd
+                    .computeCommandEncoder()
+                    .ok_or(Error::Resource("compute encoder"))?;
+                enc.setComputePipelineState(&pipes.trace);
+                // SAFETY: texture(0..7) and buffer(0..18) match `gi_trace.metal`.
+                unsafe {
+                    enc.setTexture_atIndex(Some(&cur.gbuf.tex_guide), 0);
+                    enc.setTexture_atIndex(Some(&cur.gbuf.tex_ids), 1);
+                    enc.setTexture_atIndex(Some(&outs.raw_direct), 2);
+                    enc.setTexture_atIndex(Some(prev_ind), 3);
+                    enc.setTexture_atIndex(Some(prev_spc), 4);
+                    enc.setTexture_atIndex(Some(&outs.raw_emissive), 5);
+                    enc.setTexture_atIndex(Some(&outs.raw_indirect), 6);
+                    enc.setTexture_atIndex(Some(&outs.raw_spec), 7);
+
+                    enc.setBuffer_offset_atIndex(Some(tex_arg), 0, 0);
+                    enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 1);
+                    enc.setBuffer_offset_atIndex(Some(rscene.positions()), 0, 2);
+                    enc.setBuffer_offset_atIndex(Some(rscene.indices()), 0, 3);
+                    enc.setBuffer_offset_atIndex(Some(rscene.instances()), 0, 4);
+                    enc.setBuffer_offset_atIndex(Some(rscene.materials()), 0, 5);
+                    enc.setBuffer_offset_atIndex(Some(rscene.lights()), 0, 6);
+                    enc.setBuffer_offset_atIndex(Some(rscene.emitters()), 0, 7);
+                    enc.setBuffer_offset_atIndex(Some(rscene.emit_cdf()), 0, 8);
+                    enc.setBuffer_offset_atIndex(Some(&rscene.env().pixels), 0, 9);
+                    enc.setBuffer_offset_atIndex(Some(rscene.uvs()), 0, 10);
+                    enc.setBuffer_offset_atIndex(Some(rscene.vnormals()), 0, 11);
+                    enc.setBuffer_offset_atIndex(Some(&cur.gbuf.albedo_depth), 0, 12);
+                    enc.setBuffer_offset_atIndex(Some(gp), 0, 13);
+                    enc.setBuffer_offset_atIndex(Some(&cache.keys), 0, 14);
+                    enc.setBuffer_offset_atIndex(Some(&cache.accum), 0, 15);
+                    enc.setBuffer_offset_atIndex(Some(&cache.radiance), 0, 16);
+                    enc.setBuffer_offset_atIndex(Some(&outs.raw_beauty), 0, 17);
+                    enc.setBuffer_offset_atIndex(Some(&outs.raw_lighting), 0, 18);
+                }
+                rscene.textures().use_resources(&enc);
+                for blas in rscene.tlas().blases() {
+                    enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
+                }
+                dispatch_2d(&enc, low_w, low_h);
+                enc.endEncoding();
+            } else if Some(pass.pass_id) == fg.p_gi_cache {
+                let pipes = gi_pipes.ok_or(Error::Resource("gi pipelines"))?;
+                let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
+                let cparams: [u32; 8] = [
+                    GI_HASH_CAPACITY,
+                    self.frame_index,
+                    gi_cache_decay.to_bits(),
+                    u32::from(clear_gi),
+                    0,
+                    0,
+                    0,
+                    0,
+                ];
+                let enc = pass
+                    .cmd
+                    .computeCommandEncoder()
+                    .ok_or(Error::Resource("compute encoder"))?;
+                enc.setComputePipelineState(&pipes.cache_resolve);
+                // SAFETY: bindings 0..3 match `gi_cache_resolve.metal`.
+                unsafe {
+                    enc.setBytes_length_atIndex(
+                        NonNull::from(&cparams).cast(),
+                        size_of_val(&cparams),
+                        0,
+                    );
+                    enc.setBuffer_offset_atIndex(Some(&cache.keys), 0, 1);
+                    enc.setBuffer_offset_atIndex(Some(&cache.accum), 0, 2);
+                    enc.setBuffer_offset_atIndex(Some(&cache.radiance), 0, 3);
+                }
+                enc.dispatchThreadgroups_threadsPerThreadgroup(
+                    MTLSize {
+                        width: (GI_HASH_CAPACITY as usize).div_ceil(256),
+                        height: 1,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: 256,
+                        height: 1,
+                        depth: 1,
+                    },
+                );
+                enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_temporal {
                 let pipes = temp_pipes.ok_or(Error::Resource("temporal pipelines"))?;
                 let cur = &outs.slots[cur_slot];
@@ -1088,6 +1333,11 @@ impl AerionRenderer {
         self.last_composed = compose;
         self.last_gbuf_slot = cur_slot;
         self.last_view = Some(*rscene.view());
+        self.last_scene_rev = rscene.lighting_rev();
+        if gi_on {
+            self.clear_gi_cache = false;
+            self.gi_fast_decay_frames = self.gi_fast_decay_frames.saturating_sub(1);
+        }
         if temporal_on {
             self.cur_slot = 1 - cur_slot;
             self.has_history = true;
@@ -1199,6 +1449,7 @@ impl AerionRenderer {
         low_w: u32,
         low_h: u32,
         write_lighting: bool,
+        gi: bool,
         temporal: bool,
         atrous: bool,
         stylized: bool,
@@ -1210,6 +1461,7 @@ impl AerionRenderer {
             height,
             low_w,
             low_h,
+            gi,
             temporal,
             atrous,
             upscale,
@@ -1257,6 +1509,16 @@ impl AerionRenderer {
                 vec![depth, vbuf],
                 vec![cur_tok],
             );
+
+            let (p_gi_trace, p_gi_cache) = if gi {
+                let gi_tok = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
+                let p_gt = g.add_pass("gi_trace", PassKind::Compute, vec![cur_tok], vec![gi_tok]);
+                let p_gc = g.add_pass("gi_cache_resolve", PassKind::Compute, vec![gi_tok], vec![]);
+                cur_tok = gi_tok;
+                (Some(p_gt), Some(p_gc))
+            } else {
+                (None, None)
+            };
 
             let p_temporal = if temporal {
                 let next = g.add_transient("svgf_temporal_out", ResourceKind::Buffer { bytes: 4 });
@@ -1314,6 +1576,8 @@ impl AerionRenderer {
                 p_vis,
                 p_gbuf,
                 p_resolve,
+                p_gi_trace,
+                p_gi_cache,
                 p_temporal,
                 p_atrous,
                 p_upsample,
@@ -1647,6 +1911,55 @@ fn build_resolve_params(
     p[49] = vbuf_height;
     p[50] = jitter_px[0].to_bits();
     p[51] = jitter_px[1].to_bits();
+    p
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_gi_params(
+    rscene: &MetalRenderScene,
+    width: u32,
+    height: u32,
+    vbuf_width: u32,
+    vbuf_height: u32,
+    jitter_px: [f32; 2],
+    frame_index: u32,
+    opts: RenderOptions,
+    compose: bool,
+    base_cell: f32,
+    has_prev_screen: bool,
+) -> [u32; GI_PARAM_WORDS] {
+    let mut p = [0u32; GI_PARAM_WORDS];
+    let base = build_resolve_params(
+        rscene,
+        None,
+        width,
+        height,
+        vbuf_width,
+        vbuf_height,
+        jitter_px,
+        frame_index,
+        opts,
+        compose,
+    );
+    p[..RESOLVE_PARAM_WORDS].copy_from_slice(&base);
+    let cur_w2c = invert_rigid_3x4(&rscene.view().camera[4..16]);
+    for (i, v) in cur_w2c.iter().flatten().enumerate() {
+        p[33 + i] = v.to_bits();
+    }
+    let mut flags = 0u32;
+    if opts.gi.screen_space_trace {
+        flags |= 1u32;
+    }
+    if opts.gi.specular_reflections {
+        flags |= 2u32;
+    }
+    if opts.gi.hash_cache {
+        flags |= 4u32;
+    }
+    p[52] = flags;
+    p[53] = base_cell.to_bits();
+    p[54] = opts.gi.max_radiance.to_bits();
+    p[55] = u32::from(has_prev_screen);
     p
 }
 

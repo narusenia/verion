@@ -9,5 +9,6 @@ pub use graph::{
     ResourceDesc, ResourceId, ResourceKind, ResourceLifetime, TextureFormat,
 };
 pub use scene::{
-    CameraMatrices, DrawItem, FrameBudget, SceneSyncReport, TemporalOptions, halton_jitter,
+    CameraMatrices, DrawItem, FrameBudget, GiOptions, SceneSyncReport, TemporalOptions,
+    halton_jitter,
 };

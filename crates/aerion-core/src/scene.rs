@@ -50,6 +50,39 @@ impl TemporalOptions {
     }
 }
 
+/// Configuration for Aerion's Lumen-like Hybrid Dynamic GI & Reflections (A4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GiOptions {
+    /// Enable 1-ray/px Hybrid Diffuse GI (Screen-Space Trace + Hardware RayQuery + Spatial Hash Cache).
+    pub enabled: bool,
+    /// Attempt fast screen-space depth trace before Hardware RayQuery fallback.
+    pub screen_space_trace: bool,
+    /// Enable hybrid glossy/metallic specular reflection rays on smooth surfaces (`rough < 0.45` or metallic).
+    pub specular_reflections: bool,
+    /// Enable the world-space Spatial Hash Grid Radiance Cache for multi-bounce GI.
+    pub hash_cache: bool,
+    /// Base world-space cell size (meters) for the Spatial Hash Grid near the camera (auto-scaled with scene extent if `<= 0`).
+    pub cell_size: f32,
+    /// Indirect radiance firefly clamp (`0.0` = disabled, default `8.0`).
+    pub max_radiance: f32,
+    /// Temporal retention factor `[0.0, 0.98]` for the Spatial Hash Grid across frames (default `0.90`).
+    pub cache_decay: f32,
+}
+
+impl Default for GiOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            screen_space_trace: true,
+            specular_reflections: true,
+            hash_cache: true,
+            cell_size: 0.0,
+            max_radiance: 8.0,
+            cache_decay: 0.90,
+        }
+    }
+}
+
 /// Low-discrepancy 16-sample Halton(2, 3) sub-pixel offset centered in `[-0.5, +0.5]` pixels.
 pub fn halton_jitter(frame_index: u32) -> [f32; 2] {
     let n = (frame_index % 16) + 1;
