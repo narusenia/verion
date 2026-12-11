@@ -7,6 +7,7 @@
 #include "../include/sheen_albedo.slang"
 #include "../include/dielectric_albedo.slang"
 #include "../include/tex_heap.slang"
+#include "../include/terminator.slang"
 
 static const float PI = 3.14159265358979323846;
 static const uint SHEEN_ALBEDO_BASE = GGX_ALBEDO_N * GGX_ALBEDO_N;
@@ -849,7 +850,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         slots[k].wdWi = float3(0.0);
         slots[k].wdLit = 0.0;
     }
-    float3 shadowOrg = p + nOut * 1.0e-4;
+    // Shadow rays leave from the smooth surface the vertex normals describe, not the flat facet.
+    float3 shadowOrg = shadingPointOffset(p, p0, p1, p2, transformNormal(inst + 4u, vertexNormal(i0)),
+        transformNormal(inst + 4u, vertexNormal(i1)), transformNormal(inst + 4u, vertexNormal(i2)), b1, b2, nOut) + nOut * 1.0e-4;
     uint mask = recvMask(instance);
 
     // 1. Hardware RayQuery Direct Lighting: Delta Lights (Point / Directional / Spot / Virtual Main).

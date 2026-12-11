@@ -7,6 +7,7 @@
 // SVGF Temporal + Edge-Avoiding A-Trous + Joint-Bilateral Upsampler + Verion `stylize.slang`.
 
 #include "../include/tex_heap.slang"
+#include "../include/terminator.slang"
 
 static const float PI = 3.14159265358979323846;
 static const uint ALBEDO_WORDS = 1024u + 256u + 4608u;
@@ -608,6 +609,9 @@ float3 traceRtBounce(
             ns = -ns;
     }
     float3 hitN = outside ? ns : -ns;
+    // Rays from this hit leave from the smooth surface the vertex normals describe, not the flat facet.
+    hitP = shadingPointOffset(hitP, p0, p1, p2, transformNormal(inst + 4u, vertexNormal(i0)),
+        transformNormal(inst + 4u, vertexNormal(i1)), transformNormal(inst + 4u, vertexNormal(i2)), b1, b2, nOut);
 
     float3 hitAlb = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
     uint texBase = uint(materials[mi + 10u]);
@@ -780,6 +784,9 @@ float3 traceSpecularChain(
         }
 
         // 3. Opaque diffuse / emissive surface: shade with direct + multi-bounce hash cache.
+        // Its rays leave from the smooth surface the vertex normals describe (glass above keeps the flat point).
+        hitP = shadingPointOffset(hitP, p0, p1, p2, transformNormal(inst + 4u, vertexNormal(i0)),
+            transformNormal(inst + 4u, vertexNormal(i1)), transformNormal(inst + 4u, vertexNormal(i2)), b1, b2, ngFace);
         // Surfaces occluded by glass/mirrors never get primary-camera hash deposits, so fill
         // cache misses (and refresh 25% of hits) via 1 cheap cosine-hemisphere GI bounce.
         float3 cachedIndirect = float3(0.0);

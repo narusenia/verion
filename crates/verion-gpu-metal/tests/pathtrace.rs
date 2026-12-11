@@ -463,8 +463,8 @@ fn thin_lens_keeps_the_focal_plane_sharp() {
     assert!(img.iter().all(|p| (p[0] - 1.0).abs() < 1e-4));
 }
 
-/// Unit-radius-scaled icosphere with outward counter-clockwise faces.
-fn icosphere(radius: f32) -> Mesh {
+/// Icosahedron subdivided `levels` times, scaled to `radius`, with outward counter-clockwise faces.
+fn icosphere(radius: f32, levels: u32) -> Mesh {
     let t = (1.0 + 5.0f32.sqrt()) / 2.0;
     let mut v: Vec<[f32; 3]> = vec![
         [-1.0, t, 0.0],
@@ -487,7 +487,7 @@ fn icosphere(radius: f32) -> Mesh {
         [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
         [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
     ];
-    for _ in 0..2 {
+    for _ in 0..levels {
         let mut mids: HashMap<(u32, u32), u32> = HashMap::new();
         let mut mid = |a: u32, b: u32, v: &mut Vec<[f32; 3]>| -> u32 {
             *mids.entry((a.min(b), a.max(b))).or_insert_with(|| {
@@ -530,6 +530,121 @@ fn icosphere(radius: f32) -> Mesh {
         }
     }
     Mesh::new(v, None, None, faces.concat()).unwrap()
+}
+
+/// Radiance a smooth-shaded Lambert surface with albedo 1 under a sun of irradiance pi gives at the
+/// centre of pixel (x, y), ignoring every shadow: cos between the interpolated normal and `to_light`.
+/// `None` when the camera ray (pinhole at z = 3, default fov) misses the mesh.
+fn smooth_lambert(mesh: &Mesh, size: usize, x: f32, y: f32, to_light: [f32; 3]) -> Option<f32> {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let t = (Camera::default().vertical_fov * 0.5).tan();
+    let org = [0.0, 0.0, 3.0];
+    let dir = [
+        (2.0 * x / size as f32 - 1.0) * t,
+        (1.0 - 2.0 * y / size as f32) * t,
+        -1.0,
+    ];
+    let (p, n) = (mesh.positions(), mesh.normals().unwrap());
+    let mut best: Option<(f32, f32)> = None;
+    for f in mesh.indices().chunks(3) {
+        let [a, b, c] = [f[0], f[1], f[2]].map(|i| i as usize);
+        // Moller-Trumbore.
+        let (e1, e2) = (sub(p[b], p[a]), sub(p[c], p[a]));
+        let q = cross(dir, e2);
+        let det = dot(e1, q);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let s = sub(org, p[a]);
+        let u = dot(s, q) / det;
+        let r = cross(s, e1);
+        let v = dot(dir, r) / det;
+        let hit = dot(e2, r) / det;
+        if u < 0.0 || v < 0.0 || u + v > 1.0 || hit <= 0.0 || best.is_some_and(|(h, _)| h <= hit) {
+            continue;
+        }
+        let ns = [0, 1, 2].map(|k| (1.0 - u - v) * n[a][k] + u * n[b][k] + v * n[c][k]);
+        best = Some((hit, (dot(ns, to_light) / dot(ns, ns).sqrt()).max(0.0)));
+    }
+    best.map(|(_, l)| l)
+}
+
+#[test]
+fn smooth_shading_has_no_shadow_terminator_facets() {
+    let Some(ctx) = context() else { return };
+    // A bare icosahedron whose vertex normals are the sphere's: shading normals tilt up to 37 degrees
+    // from the facets. Lit from the side, shadow rays from the flat facets would hit the mesh itself
+    // wherever a facet faces away from the sun but its shading normal does not: dark triangles.
+    let ico = icosphere(1.0, 0);
+    let normals = ico.positions().to_vec();
+    let mesh = Mesh::new(
+        ico.positions().to_vec(),
+        Some(normals),
+        None,
+        ico.indices().to_vec(),
+    )
+    .unwrap();
+    // Off the icosahedron's symmetry axes, so some facets face away from the sun while their shading
+    // normals still face it.
+    let l: [f32; 3] = [1.0, 0.6, 0.3];
+    let len = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
+    let to_light = l.map(|c| c / len);
+    let mut s = Scene::new();
+    let m = s.add_mesh(mesh.clone());
+    let mat = s.add_material(material([1.0; 3], [0.0; 3]));
+    s.add_instance(Instance {
+        mesh: m,
+        material: mat,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_light(Light::Directional {
+        direction: to_light.map(|c| -c),
+        color: [1.0; 3],
+        intensity: std::f32::consts::PI,
+    });
+    s.set_camera(camera_at_z(3.0));
+    let size = 64;
+    let img = Renderer::new(&ctx, &s)
+        .unwrap()
+        .render(size as u32, size as u32, 16)
+        .unwrap();
+    let (mut lit, mut dark) = (0, 0);
+    for y in 0..size {
+        for x in 0..size {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            // Only pixels the mesh covers whole, so silhouettes and facet edges do not count.
+            let around = [
+                (0.0, 0.0),
+                (-0.5, -0.5),
+                (0.5, -0.5),
+                (-0.5, 0.5),
+                (0.5, 0.5),
+            ]
+            .map(|(dx, dy)| smooth_lambert(&mesh, size, fx + dx, fy + dy, to_light));
+            let Some(expected) = around[0] else { continue };
+            if expected < 0.2 || around.iter().any(Option::is_none) {
+                continue;
+            }
+            lit += 1;
+            if img[y * size + x][0] < 0.5 * expected {
+                dark += 1;
+            }
+        }
+    }
+    assert!(lit > 200, "lit {lit}");
+    assert!(
+        dark * 100 <= lit,
+        "{dark} of {lit} lit pixels are shadowed by the mesh's own facets"
+    );
 }
 
 /// Mean of the central `size` x `size` block of a `w` x `w` image.
@@ -749,7 +864,7 @@ fn dispersive_glass_furnace_conserves_energy() {
         dispersion: 2.0,
         ..BaseBsdf::default()
     });
-    let img = Renderer::new(&ctx, &sky_scene(icosphere(0.5), m, 3.0))
+    let img = Renderer::new(&ctx, &sky_scene(icosphere(0.5, 2), m, 3.0))
         .unwrap()
         .render(32, 32, 256)
         .unwrap();
@@ -785,7 +900,7 @@ fn glass_furnace_conserves_energy() {
             transmission: 1.0,
             ..BaseBsdf::default()
         });
-        let img = Renderer::new(&ctx, &sky_scene(icosphere(1.0), m, 4.0))
+        let img = Renderer::new(&ctx, &sky_scene(icosphere(1.0, 2), m, 4.0))
             .unwrap()
             .render(48, 48, 64)
             .unwrap();
@@ -1185,7 +1300,7 @@ fn sphere_furnace(ctx: &MetalContext, base: BaseBsdf) -> f32 {
 }
 
 fn sphere_furnace_with(ctx: &MetalContext, base: BaseBsdf, multiscatter: bool) -> f32 {
-    let scene = sky_scene(icosphere(1.0), bsdf(base), 4.0);
+    let scene = sky_scene(icosphere(1.0, 2), bsdf(base), 4.0);
     let mut renderer = Renderer::new(ctx, &scene).unwrap();
     renderer.set_multiscatter(multiscatter);
     center_mean(&renderer.render(32, 32, 2048).unwrap(), 32, 8)
@@ -1354,7 +1469,7 @@ fn lighting_parts_sum_to_the_beauty() {
     let scenes = [
         floor_scene(light, true),
         sky_scene(
-            icosphere(0.5),
+            icosphere(0.5, 2),
             bsdf(BaseBsdf {
                 metallic: 1.0,
                 roughness: 0.3,

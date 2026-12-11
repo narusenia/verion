@@ -9,6 +9,7 @@
 #include "sheen_albedo.slang"
 #include "dielectric_albedo.slang"
 #include "tex_heap.slang"
+#include "terminator.slang"
 
 RaytracingAccelerationStructure scene;
 StructuredBuffer<float> positions;  // xyz per vertex, all meshes concatenated
@@ -1508,6 +1509,11 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
             ns = normalize(transformNormal(inst + 4, nsObj));
             if (dot(ns, nOut) < 0.0)
                 ns = -ns;
+            // Shadow and reflected rays leave from the smooth surface, not the flat facet.
+            float3 n0 = transformNormal(inst + 4, vertexNormal(indices[tri] + vo));
+            float3 n1 = transformNormal(inst + 4, vertexNormal(indices[tri + 1] + vo));
+            float3 n2 = transformNormal(inst + 4, vertexNormal(indices[tri + 2] + vo));
+            p = shadingPointOffset(hit, p0, p1, p2, n0, n1, n2, b1, b2, ng) + ng * 1.0e-4;
         }
         float3 n = outside ? ns : -ns;
         float3 nPreBump = n;
@@ -2061,7 +2067,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float side = dot(dir, ng);
         if (refracted ? side >= 0.0 : side <= 0.0)
             { alive = false; break; }
-        org = hit + ng * (side > 0.0 ? 1.0e-4 : -1.0e-4);
+        org = side > 0.0 ? p : hit - ng * 1.0e-4;
         thr *= w;
 
         if (depth >= params[82])

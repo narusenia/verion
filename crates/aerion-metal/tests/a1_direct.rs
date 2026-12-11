@@ -255,6 +255,75 @@ fn rayquery_directional_shadow_is_exact_and_acne_free() {
 }
 
 #[test]
+fn smooth_shading_has_no_shadow_terminator_facets() {
+    let Some(ctx) = metal_ctx() else { return };
+    // A bare icosahedron whose vertex normals are the sphere's: shading normals tilt up to 37 degrees
+    // from the facets. It is convex and alone, so wherever its shading normal faces the sun the light
+    // must be fully visible; shadow rays leaving the flat facets would hit the mesh itself instead.
+    let t = (1.0 + 5.0f32.sqrt()) / 2.0;
+    let positions: Vec<[f32; 3]> = [
+        [-1.0, t, 0.0],
+        [1.0, t, 0.0],
+        [-1.0, -t, 0.0],
+        [1.0, -t, 0.0],
+        [0.0, -1.0, t],
+        [0.0, 1.0, t],
+        [0.0, -1.0, -t],
+        [0.0, 1.0, -t],
+        [t, 0.0, -1.0],
+        [t, 0.0, 1.0],
+        [-t, 0.0, -1.0],
+        [-t, 0.0, 1.0],
+    ]
+    .map(normalize)
+    .to_vec();
+    #[rustfmt::skip]
+    let indices = vec![
+        0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11,
+        1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+        3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9,
+        4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1,
+    ];
+    let mesh = Mesh::new(positions.clone(), Some(positions), None, indices).expect("mesh");
+    let mut scene = Scene::new();
+    let mesh = scene.add_mesh(mesh);
+    let mut mat = Material::default();
+    mat.base.roughness = 1.0;
+    let mat = scene.add_material(mat);
+    scene
+        .add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: IDENTITY,
+        })
+        .expect("instance");
+    // Off the icosahedron's symmetry axes, so some facets face away from the sun while their shading
+    // normals still face it.
+    scene.add_light(Light::Directional {
+        direction: normalize([-1.0, -0.6, -0.3]),
+        color: [1.0; 3],
+        intensity: std::f32::consts::PI,
+    });
+    let mut cam = Camera::default();
+    cam.transform[2][3] = 3.0;
+    scene.set_camera(cam);
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut aerion_r = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(64, 64);
+    opts.env_diffuse_scale = 0.0;
+    opts.write_lighting = true;
+    aerion_r.render(&rscene, &scene, opts).expect("render");
+    // Visibility is 1 where no light reaches the point, so a shadowed pixel is always a self-shadow.
+    let vis = aerion_r.read_lighting().expect("lighting").visibility;
+    let shadowed = vis.iter().filter(|&&v| v < 0.5).count();
+    assert!(
+        shadowed <= 10,
+        "{shadowed} pixels are shadowed by the mesh's own facets"
+    );
+}
+
+#[test]
 fn renders_cornell_box_1080p_above_60fps_with_pass_timings() {
     let Some(ctx) = metal_ctx() else { return };
     let path = Path::new(concat!(
