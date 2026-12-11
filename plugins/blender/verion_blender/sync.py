@@ -104,6 +104,11 @@ class Sync:
             # Bounding box in local space for Blender's `Generated` texture coordinates (`[0, 1]^3`).
             bb_min = co.min(axis=0) if len(co) else np.zeros(3, np.float32)
             bb_span = np.maximum(co.max(axis=0) - bb_min, 1e-6) if len(co) else np.ones(3, np.float32)
+            # Build per-slot UVs first, then apply true 3D vertex displacement across the whole mesh
+            # so vertices shared between material slots (e.g. cliff snow_01 & plateau snow_02) move
+            # together seamlessly with zero cracks along slot boundaries.
+            slot_entries = []
+            slot_disps = []
             for s in np.unique(slot):
                 sel = np.repeat(slot == s, 3)
                 bmat = self.slot_blender_material(ob, int(s))
@@ -131,13 +136,15 @@ class Sync:
                     part_uvs = materials.atlas_uvs(part_uvs, layout[1], layout[2])
                 if part_uvs is not None:
                     part_uvs = np.stack([part_uvs[:, 0], 1.0 - part_uvs[:, 1]], axis=1)  # images are stored top row first
-                part_co = co
                 part_tv = tv[sel]
-                part_n = np.ascontiguousarray(normals[sel])
                 dspec = node_eval.displacement_spec(bmat, self.materials._img_px)
-                if dspec is not None and part_uvs is not None:
-                    part_co, part_n = node_eval.displace_mesh(part_co, part_tv, part_n, part_uvs, *dspec)
-                parts.append((int(s), part_co, part_tv, part_n, part_uvs, part_sdf))
+                if dspec is not None and part_uvs is not None and len(part_tv):
+                    slot_disps.append((part_tv, part_uvs, *dspec))
+                slot_entries.append((int(s), sel, part_tv, part_uvs, part_sdf))
+
+            co_final, n_final = node_eval.displace_mesh_multi(co, tv, normals, slot_disps)
+            for s_idx, sel, part_tv, part_uvs, part_sdf in slot_entries:
+                parts.append((s_idx, co_final, part_tv, np.ascontiguousarray(n_final[sel]), part_uvs, part_sdf))
             return parts
         finally:
             ob.to_mesh_clear()

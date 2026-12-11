@@ -706,100 +706,106 @@ struct KernelContext_0
 #line 201
     }
 
-#line 228
+#line 230
     if(writeBeauty_0)
     {
 
-#line 228
+#line 230
         _S2 = _S14 != 0U;
 
-#line 228
+#line 230
     }
     else
     {
 
-#line 228
+#line 230
         _S2 = false;
 
-#line 228
+#line 230
     }
 
-#line 228
+#line 230
     if(_S2)
     {
 
-#line 228
+#line 230
         if((sumAlb_0.x) > 0.019999999552965164f)
         {
 
-#line 228
+#line 230
             _S2 = true;
 
-#line 228
+#line 230
         }
         else
         {
 
-#line 228
+#line 230
             _S2 = (sumAlb_0.y) > 0.019999999552965164f;
 
-#line 228
+#line 230
         }
 
-#line 228
+#line 230
         if(_S2)
         {
 
-#line 228
+#line 230
             _S2 = true;
 
-#line 228
+#line 230
         }
         else
         {
 
-#line 228
+#line 230
             _S2 = (sumAlb_0.z) > 0.019999999552965164f;
 
-#line 228
+#line 230
         }
 
-#line 228
+#line 230
     }
     else
     {
 
-#line 228
+#line 230
         _S2 = false;
 
-#line 228
+#line 230
     }
 
-#line 228
+#line 230
     if(_S2)
     {
-        float3 ratio_0 = clamp(hiAlb_0 / max(sumAlb_0, float3(0.019999999552965164f) ), float3(0.25f) , float3(4.0f) );
-        fDir_1.xyz = fDir_1.xyz * ratio_0;
-        fInd_1.xyz = fInd_1.xyz * ratio_0;
+        int3 _S47 = int3(bestCoord_0, int(0));
+        if(((((&kernelContext_0)->lowIds_0).read(vec<uint,2>(((_S47)).xy), uint(((_S47)).z)).xy).y) == (hiId_0.y))
+        {
+            float3 ratio_0 = clamp(hiAlb_0 / max(sumAlb_0, float3(0.019999999552965164f) ), float3(0.25f) , float3(4.0f) );
+            fDir_1.xyz = fDir_1.xyz * ratio_0;
+            fInd_1.xyz = fInd_1.xyz * ratio_0;
 
-#line 228
+#line 233
+        }
+
+#line 230
     }
 
-#line 235
+#line 241
     float3 tot_1 = fDir_1.xyz + fInd_1.xyz + fSpc_1.xyz + em_1;
     if(writeBeauty_0)
     {
-        uint _S47 = 3U * hiPx_0;
+        uint _S48 = 3U * hiPx_0;
 
-#line 238
-        *((&kernelContext_0)->hiBeauty_0+_S47) = tot_1.x;
-        *((&kernelContext_0)->hiBeauty_0+(_S47 + 1U)) = tot_1.y;
-        *((&kernelContext_0)->hiBeauty_0+(_S47 + 2U)) = tot_1.z;
+#line 244
+        *((&kernelContext_0)->hiBeauty_0+_S48) = tot_1.x;
+        *((&kernelContext_0)->hiBeauty_0+(_S48 + 1U)) = tot_1.y;
+        *((&kernelContext_0)->hiBeauty_0+(_S48 + 2U)) = tot_1.z;
 
-#line 236
+#line 242
     }
 
-#line 243
+#line 249
     if(writeLighting_0)
     {
         uint ho_1 = 65U * hiPx_0;
@@ -822,121 +828,121 @@ struct KernelContext_0
         if(visTot_1 > 9.99999997475242708e-07f)
         {
 
-#line 262
+#line 268
             rawRatio_0 = clamp(rawVisLit_1 / visTot_1, 0.0f, 1.0f);
 
-#line 262
+#line 268
         }
         else
         {
 
-#line 262
+#line 268
             rawRatio_0 = 1.0f;
 
-#line 262
+#line 268
         }
-        bool _S48 = rawRatio_0 > 9.9999997473787516e-05f;
+        bool _S49 = rawRatio_0 > 9.9999997473787516e-05f;
 
-#line 263
-        if(_S48)
+#line 269
+        if(_S49)
         {
 
-#line 263
+#line 269
             bestScore_0 = clamp(fDir_1.w / rawRatio_0, 0.0f, 4.0f);
 
-#line 263
+#line 269
         }
         else
         {
 
-#line 263
+#line 269
             bestScore_0 = 1.0f;
 
-#line 263
+#line 269
         }
         *((&kernelContext_0)->hiLighting_0+(ho_1 + 15U)) = fDir_1.w * visTot_1;
         *((&kernelContext_0)->hiLighting_0+(ho_1 + 16U)) = visTot_1;
 
-#line 265
+#line 271
         s_0 = 0U;
         for(;;)
         {
 
-#line 266
+#line 272
             if(s_0 < 4U)
             {
             }
             else
             {
 
-#line 266
+#line 272
                 break;
             }
             if((_S3 & (1U << s_0)) == 0U)
             {
 
-#line 269
+#line 275
                 s_0 = s_0 + 1U;
 
-#line 266
+#line 272
                 continue;
             }
 
 
             uint so_1 = 17U + 12U * s_0;
 
-#line 270
+#line 276
             uint k_0 = 0U;
             for(;;)
             {
 
-#line 271
+#line 277
                 if(k_0 < 12U)
                 {
                 }
                 else
                 {
 
-#line 271
+#line 277
                     break;
                 }
 
-#line 272
+#line 278
                 *((&kernelContext_0)->hiLighting_0+(ho_1 + so_1 + k_0)) = (&kernelContext_0)->lowLighting_0[lo_1 + so_1 + k_0];
 
-#line 271
+#line 277
                 k_0 = k_0 + 1U;
 
-#line 271
+#line 277
             }
 
-            if(_S48)
+            if(_S49)
             {
-                uint _S49 = ho_1 + so_1;
+                uint _S50 = ho_1 + so_1;
 
-#line 275
-                uint _S50 = lo_1 + so_1;
+#line 281
+                uint _S51 = lo_1 + so_1;
 
-#line 275
-                *((&kernelContext_0)->hiLighting_0+(_S49 + 4U)) = clamp((&kernelContext_0)->lowLighting_0[_S50 + 4U] * bestScore_0, 0.0f, (&kernelContext_0)->lowLighting_0[_S50 + 3U]);
-                float device* _S51 = (&kernelContext_0)->hiLighting_0+(_S49 + 11U);
+#line 281
+                *((&kernelContext_0)->hiLighting_0+(_S50 + 4U)) = clamp((&kernelContext_0)->lowLighting_0[_S51 + 4U] * bestScore_0, 0.0f, (&kernelContext_0)->lowLighting_0[_S51 + 3U]);
+                float device* _S52 = (&kernelContext_0)->hiLighting_0+(_S50 + 11U);
 
-#line 276
-                *_S51 = *_S51 * bestScore_0;
+#line 282
+                *_S52 = *_S52 * bestScore_0;
 
-#line 273
+#line 279
             }
 
-#line 266
+#line 272
             s_0 = s_0 + 1U;
 
-#line 266
+#line 272
         }
 
-#line 243
+#line 249
     }
 
-#line 280
+#line 286
     return;
 }
 

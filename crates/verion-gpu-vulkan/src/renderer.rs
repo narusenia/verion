@@ -96,9 +96,10 @@ pub struct Renderer {
     normals: Pipeline,
     aov: Pipeline,
     gbuffer: Pipeline,
-    /// Indexed by whether ReSTIR is compiled in (`restirCompiled`), so a renderer without it
-    /// runs a kernel without its registers. Compiled on first use.
-    pathtrace: [OnceCell<Result<Pipeline, Error>>; 2],
+    /// Indexed by `restir` (bit 0) and `has_sss` (bit 1), so scenes without ReSTIR or SSS run
+    /// kernels without their registers. Compiled on first use.
+    pathtrace: [OnceCell<Result<Pipeline, Error>>; 4],
+    has_sss: bool,
     integrator: Integrator,
     /// Wavefront only: time extend and shade separately.
     stage_timing: bool,
@@ -106,7 +107,7 @@ pub struct Renderer {
     restir: Option<Restir>,
     seed: u32,
     /// Compiled on first use, so megakernel-only users skip the compile; indexed like `pathtrace`.
-    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 2],
+    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 4],
     camera_rev: Cell<u64>,
     stylize_pipes: OnceCell<Result<stylize::Pipelines, Error>>,
     stylize_tables: RefCell<Option<stylize::StylizeTables>>,
@@ -138,7 +139,7 @@ impl Renderer {
         let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images)?;
         let blases = accel::build_blases(ctx, &positions, &indices, &packed.meshes)?;
         let tlas = accel::build_tlas(ctx, &blases, &packed.tlas)?;
-        let pipe = |name, dynamic| Pipeline::new(ctx, name, spirv(name), dynamic, false);
+        let pipe = |name, dynamic| Pipeline::new(ctx, name, spirv(name), dynamic, false, false);
         Ok(Self {
             ctx: ctx.clone(),
             tlas,
@@ -173,13 +174,17 @@ impl Renderer {
             normals: pipe("normals", None)?,
             aov: pipe("aov", None)?,
             gbuffer: pipe("gbuffer", None)?,
-            pathtrace: [OnceCell::new(), OnceCell::new()],
+            pathtrace: Default::default(),
+            has_sss: scene
+                .materials()
+                .iter()
+                .any(|m| m.base.subsurface > 0.0 || m.base.volume_density > 0.0),
             integrator: Integrator::default(),
             stage_timing: false,
             adaptive: None,
             restir: None,
             seed: 0,
-            wavefront: [OnceCell::new(), OnceCell::new()],
+            wavefront: Default::default(),
             camera_rev: Cell::new(1),
             stylize_pipes: OnceCell::new(),
             stylize_tables: RefCell::new(None),
@@ -495,6 +500,12 @@ impl RayTracingBackend for Renderer {
     fn update(&mut self, scene: &Scene, changes: &Changes) -> Result<UpdateReport, Error> {
         let plan = pack::UpdatePlan::new(changes);
         if !changes.is_empty() {
+            if changes.geometry || changes.instance_materials || !changes.materials.is_empty() {
+                self.has_sss = scene
+                    .materials()
+                    .iter()
+                    .any(|m| m.base.subsurface > 0.0 || m.base.volume_density > 0.0);
+            }
             self.camera_rev.set(self.camera_rev.get() + 1);
             *self.stylize_tables.get_mut() = None;
         }
@@ -765,7 +776,8 @@ impl RayTracingBackend for Renderer {
         let desc = Descriptors::new(&self.ctx, 8)?;
         let path = self.path_resources(acc, &params);
         let restir_on = self.restir.is_some();
-        let variant = usize::from(restir_on);
+        let sss_on = self.has_sss;
+        let variant = usize::from(restir_on) | (usize::from(sss_on) << 1);
         let mega_pipe = if wavefront {
             None
         } else {
@@ -778,6 +790,7 @@ impl RayTracingBackend for Renderer {
                             spirv("pathtrace"),
                             Some(PARAMS_BINDING),
                             restir_on,
+                            sss_on,
                         )
                     })
                     .as_ref()
@@ -791,7 +804,7 @@ impl RayTracingBackend for Renderer {
         let wf_pipes = if wavefront {
             Some(
                 self.wavefront[variant]
-                    .get_or_init(|| wavefront::Pipelines::new(&self.ctx, restir_on))
+                    .get_or_init(|| wavefront::Pipelines::new(&self.ctx, restir_on, sss_on))
                     .as_ref()
                     .map_err(Clone::clone)?,
             )

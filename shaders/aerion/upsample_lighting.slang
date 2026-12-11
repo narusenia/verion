@@ -225,11 +225,17 @@ void upsample_lighting(uint3 tid : SV_DispatchThreadID)
     }
 
     // Preserve native texture detail on diffuse lobes via safe albedo demod/remod (physical mode).
+    // Guard by matching material ID so transparent overlays (e.g. white birds/foam over teal water)
+    // are never demodulated by a completely different background material's albedo.
     if (writeBeauty && hiId.x != 0u && (loAlb.x > 0.02 || loAlb.y > 0.02 || loAlb.z > 0.02))
     {
-        float3 ratio = clamp(hiAlb / max(loAlb, float3(0.02)), float3(0.25), float3(4.0));
-        fDir.rgb *= ratio;
-        fInd.rgb *= ratio;
+        uint2 bestId = lowIds.Load(int3(bestCoord, 0));
+        if (bestId.y == hiId.y)
+        {
+            float3 ratio = clamp(hiAlb / max(loAlb, float3(0.02)), float3(0.25), float3(4.0));
+            fDir.rgb *= ratio;
+            fInd.rgb *= ratio;
+        }
     }
 
     float3 tot = fDir.rgb + fInd.rgb + fSpc.rgb + em;

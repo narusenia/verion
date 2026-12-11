@@ -18,7 +18,7 @@ pub struct Pipelines {
 }
 
 impl Pipelines {
-    pub fn new(ctx: &VulkanContext, restir: bool) -> Result<Self, Error> {
+    pub fn new(ctx: &VulkanContext, restir: bool, sss: bool) -> Result<Self, Error> {
         let make = |name: &str| {
             Pipeline::new(
                 ctx,
@@ -26,6 +26,7 @@ impl Pipelines {
                 crate::shaders::spirv(name),
                 Some(PARAMS_BINDING),
                 restir,
+                sss,
             )
         };
         Ok(Self {

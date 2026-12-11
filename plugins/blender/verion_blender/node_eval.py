@@ -582,13 +582,9 @@ def displacement_spec(material, image_cache):
     return h2d, mid, scale
 
 
-def displace_mesh(co, tv, normals, uvs, height_2d, midlevel, scale):
-    """Applies true Cycles-style vertex displacement along smooth vertex normals and recomputes
-    smooth displaced corner normals. `uvs` are top-row-first `(N_corners, 2)`."""
-    if uvs is None or len(tv) == 0 or len(co) == 0:
-        return co, normals
+def sample_height_bilinear(height_2d, uvs):
+    """Bilinear repeat-wrapped height lookup at top-row-first corner UVs `(N, 2)`."""
     hh, ww = height_2d.shape[:2]
-    # Bilinear repeat-wrapped height lookup at each corner UV.
     u = np.mod(uvs[:, 0], 1.0) * ww - 0.5
     v = np.mod(uvs[:, 1], 1.0) * hh - 0.5
     x0 = np.floor(u).astype(np.int32)
@@ -599,34 +595,39 @@ def displace_mesh(co, tv, normals, uvs, height_2d, midlevel, scale):
     y0 %= hh
     x1 = (x0 + 1) % ww
     y1 = (y0 + 1) % hh
-    h00 = height_2d[y0, x0]
-    h10 = height_2d[y0, x1]
-    h01 = height_2d[y1, x0]
-    h11 = height_2d[y1, x1]
-    h_c = (h00 * (1.0 - fx) + h10 * fx) * (1.0 - fy) + (h01 * (1.0 - fx) + h11 * fx) * fy
+    return (height_2d[y0, x0] * (1.0 - fx) + height_2d[y0, x1] * fx) * (1.0 - fy) + (
+        height_2d[y1, x0] * (1.0 - fx) + height_2d[y1, x1] * fx
+    ) * fy
 
-    # Accumulate smooth vertex normal and average height per shared vertex index (crack-free!).
+
+def displace_mesh_multi(co, tv, normals, slot_disps):
+    """Applies crack-free Cycles-style vertex displacement across all material slots of a mesh,
+    averaging displacement at shared vertices between slots, and recomputes smooth corner normals.
+
+    `slot_disps` is a list of `(part_tv, part_uvs, height_2d, midlevel, scale)` tuples."""
     n_verts = len(co)
-    v_norm = np.zeros((n_verts, 3), np.float32)
-    v_h = np.zeros(n_verts, np.float32)
-    v_cnt = np.zeros(n_verts, np.float32)
-    np.add.at(v_norm, tv, normals)
-    np.add.at(v_h, tv, h_c)
-    np.add.at(v_cnt, tv, 1.0)
-    used = v_cnt > 0.0
-    v_len = np.maximum(np.linalg.norm(v_norm, axis=1, keepdims=True), 1e-8)
-    v_norm = np.where(used[:, None], v_norm / v_len, 0.0)
-    v_disp = np.where(used, (v_h / np.maximum(v_cnt, 1.0) - float(midlevel)) * float(scale), 0.0)
+    if not slot_disps or n_verts == 0 or len(tv) == 0:
+        return co, normals
+    disp_sum = np.zeros(n_verts, np.float32)
+    disp_cnt = np.zeros(n_verts, np.float32)
+    for part_tv, part_uvs, height_2d, midlevel, scale in slot_disps:
+        if part_uvs is None or len(part_tv) == 0:
+            continue
+        hc = sample_height_bilinear(height_2d, part_uvs)
+        np.add.at(disp_sum, part_tv, (hc - float(midlevel)) * float(scale))
+        np.add.at(disp_cnt, part_tv, 1.0)
+    if not np.any(disp_cnt > 0.0):
+        return co, normals
 
+    v_norm = np.zeros((n_verts, 3), np.float32)
+    np.add.at(v_norm, tv, normals)
+    v_len = np.maximum(np.linalg.norm(v_norm, axis=1, keepdims=True), 1e-8)
+    v_norm = v_norm / v_len
+    v_disp = np.where(disp_cnt > 0.0, disp_sum / np.maximum(disp_cnt, 1.0), 0.0)
     co_disp = (co + v_norm * v_disp[:, None]).astype(np.float32)
 
-    # Recompute area-weighted smooth vertex normals on the displaced mesh so lighting & shadows
-    # match the 3D displaced ice crags cleanly.
     tris = tv.reshape(-1, 3)
-    p0 = co_disp[tris[:, 0]]
-    p1 = co_disp[tris[:, 1]]
-    p2 = co_disp[tris[:, 2]]
-    fn = np.cross(p1 - p0, p2 - p0)
+    fn = np.cross(co_disp[tris[:, 1]] - co_disp[tris[:, 0]], co_disp[tris[:, 2]] - co_disp[tris[:, 0]])
     new_vn = np.zeros((n_verts, 3), np.float32)
     np.add.at(new_vn, tris[:, 0], fn)
     np.add.at(new_vn, tris[:, 1], fn)
@@ -634,6 +635,13 @@ def displace_mesh(co, tv, normals, uvs, height_2d, midlevel, scale):
     nl = np.maximum(np.linalg.norm(new_vn, axis=1, keepdims=True), 1e-8)
     new_vn = (new_vn / nl).astype(np.float32)
     return co_disp, np.ascontiguousarray(new_vn[tv])
+
+
+def displace_mesh(co, tv, normals, uvs, height_2d, midlevel, scale):
+    """Applies true Cycles-style vertex displacement to a single-slot mesh."""
+    if uvs is None or len(tv) == 0 or len(co) == 0:
+        return co, normals
+    return displace_mesh_multi(co, tv, normals, [(tv, uvs, height_2d, midlevel, scale)])
 
 
 # -- Volume node extraction -----------------------------------------------------------------------

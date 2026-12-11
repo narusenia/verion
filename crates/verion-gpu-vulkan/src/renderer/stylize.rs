@@ -26,7 +26,7 @@ pub(super) struct Pipelines {
 
 impl Pipelines {
     pub(super) fn new(ctx: &VulkanContext) -> Result<Self, Error> {
-        let make = |name: &str| Pipeline::new(ctx, name, spirv(name), None, false);
+        let make = |name: &str| Pipeline::new(ctx, name, spirv(name), None, false, false);
         Ok(Self {
             ambient: make("stylize_ambient")?,
             stylize: make("stylize")?,

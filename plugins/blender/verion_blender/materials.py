@@ -183,15 +183,18 @@ class Converter:
         scale = float(dn.inputs["Scale"].default_value) if "Scale" in dn.inputs else 0.1
         if abs(scale) <= 1e-6:
             return
-        # When `sync.py` already applied true 3D vertex displacement, add only subtle sub-vertex micro-bump.
+        # When `sync.py` already applied true 3D vertex displacement, keep sub-vertex micro-bump
+        # detail so 2k/4k displacement maps retain crisp grooves finer than the vertex grid.
         geom_disp = getattr(material, "displacement_method", "BUMP") in {"DISPLACEMENT", "BOTH"}
         sss = float(p.get("subsurface", 0.0))
-        detail_mult = 0.35 if geom_disp else 1.0
-        strength = (0.85 * (1.0 - 0.55 * sss) if abs(scale) < 0.03 else 0.9) * detail_mult
+        detail_mult = 0.85 if geom_disp else 1.0
+        strength = (0.85 * (1.0 - 0.35 * sss) if abs(scale) < 0.03 else 0.95) * detail_mult
         disp_nm = node_eval.height_to_normal(h, strength=strength, distance=abs(scale) * 2.5, invert=scale < 0.0)
         if self._normal_px is not None:
             base_str = float(p.get("normal_scale", 1.0))
-            eff_base = min(base_str, 5.0) * (1.0 - 0.40 * sss if base_str <= 2.0 else 1.0)
+            # Cap normal map amplification so baked maps with slight XY mean bias don't tilt flat
+            # plateaus away from grazing sunlight; zero-mean displacement gradients carry crisp micro-relief.
+            eff_base = min(base_str, 2.5) * (1.0 - 0.35 * sss)
             merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=eff_base, detail_strength=1.0)
             self._normal_px = merged
             p["normal_texture"] = self.scene.add_image(merged)
@@ -295,11 +298,15 @@ class Converter:
                 return a
             solid, w = (b, 1.0 - f) if a.get("_clear") else (a, f)
             return blend_clear(solid, w)
-        keys = {"metallic", "roughness", "transmission", "ior", "clearcoat", "clearcoat_roughness", "sheen_roughness"}
+        keys = {
+            "metallic", "roughness", "transmission", "ior",
+            "clearcoat", "clearcoat_roughness", "sheen_roughness", "subsurface",
+        }
+        vec_keys = {"base_color", "emission", "sheen_color", "subsurface_radius"}
         out = {}
         for k in set(a) | set(b):
             va, vb = a.get(k, DEFAULT.get(k)), b.get(k, DEFAULT.get(k))
-            if k in keys or k in {"base_color", "emission", "sheen_color"}:
+            if k in keys or k in vec_keys:
                 va = va if va is not None else (0.0 if k in keys else [0.0] * 3)
                 vb = vb if vb is not None else (0.0 if k in keys else [0.0] * 3)
                 out[k] = (np.array(va) * (1 - f) + np.array(vb) * f).tolist() if k not in keys else float(va * (1 - f) + vb * f)
@@ -343,9 +350,9 @@ class Converter:
                     scale = float(np.mean(sc_val)) if sc_val is not None else 0.5
                 else:
                     scale = float(scale_sock.default_value)
-            # Blender 4.x Principled BSDF scales Radius by Subsurface Scale (default 0.05; linked maps ~0.5..1.0).
-            eff_scale = max(scale, 0.05) if (scale_sock is not None and scale_sock.is_linked) else max(scale, 0.0)
-            p["subsurface_radius"] = [max(0.0, r * max(eff_scale, 0.25)) for r in rad]
+            # Blender 4.x Principled BSDF multiplies Subsurface Radius by Subsurface Scale in world units.
+            eff_scale = max(scale, 0.0)
+            p["subsurface_radius"] = [max(0.0, r * eff_scale) for r in rad]
         alpha = get("Alpha")
         alpha_tex = self.alpha_of(alpha, material) if alpha is not None else None
         p["base_color"] = self.color(i["Base Color"], material, True)
@@ -653,8 +660,8 @@ class Converter:
                     detail = float(src.inputs["Detail"].default_value) if "Detail" in src.inputs else 2.0
                     rough = float(src.inputs["Roughness"].default_value) if "Roughness" in src.inputs else 0.5
                     distort = float(src.inputs["Distortion"].default_value) if "Distortion" in src.inputs else 0.0
-                    h = node_eval.tileable_noise_height(512, freq=64, detail=detail, roughness=rough, distortion=distort)
-                    bump_px = node_eval.height_to_normal(h, strength=strength * 0.55, distance=min(distance, 1.8), invert=invert)
+                    h = node_eval.tileable_noise_height(1024, freq=88, detail=detail, roughness=rough, distortion=distort)
+                    bump_px = node_eval.height_to_normal(h, strength=strength * 0.60, distance=min(distance, 1.8), invert=invert)
                 else:
                     h = node_eval.eval_socket(h_sock, self._img_px)
                     if h is not None and np.ndim(h) >= 2:

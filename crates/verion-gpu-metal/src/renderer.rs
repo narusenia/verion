@@ -86,19 +86,21 @@ pub(crate) struct Pipeline {
 }
 
 pub(crate) fn pipeline(ctx: &MetalContext, msl: &str, entry: &str) -> Result<Pipeline, Error> {
-    pipeline_with(ctx, msl, entry, true, true)
+    pipeline_with(ctx, msl, entry, true, true, true)
 }
 
 /// `restir_compiled` is the `restirCompiled` specialization constant (function constant 0) of the
 /// kernels that carry ReSTIR: false compiles it out, so a renderer without it pays nothing for its
-/// registers. `nrc_compiled` (function constant 1) does the same for the neural radiance cache. The other
-/// kernels do not declare them and ignore the values.
+/// registers. `nrc_compiled` (function constant 1) does the same for the neural radiance cache, and
+/// `sss_compiled` (function constant 2) compiles out Random-Walk SSS and volume-water probing when
+/// the scene has no subsurface/volume materials.
 fn pipeline_with(
     ctx: &MetalContext,
     msl: &str,
     entry: &str,
     restir_compiled: bool,
     nrc_compiled: bool,
+    sss_compiled: bool,
 ) -> Result<Pipeline, Error> {
     let lib = ctx
         .device
@@ -119,6 +121,13 @@ fn pipeline_with(
                 MTLDataType::Bool,
                 1,
             );
+            if msl.contains("function_constant(2)") {
+                values.setConstantValue_type_atIndex(
+                    NonNull::from(&sss_compiled).cast(),
+                    MTLDataType::Bool,
+                    2,
+                );
+            }
         }
         lib.newFunctionWithName_constantValues_error(&name, &values)
             .map_err(|e| Error::Shader(e.to_string()))?
@@ -181,9 +190,10 @@ pub struct Renderer {
     normals: OnceCell<Result<Pipeline, Error>>,
     aov: OnceCell<Result<Pipeline, Error>>,
     gbuffer: OnceCell<Result<Pipeline, Error>>,
-    /// Indexed by whether ReSTIR is compiled in (`restirCompiled`); compiled on first use.
-    /// Indexed by `variant`: ReSTIR in bit 0, the neural radiance cache in bit 1.
-    pathtrace: [OnceCell<Result<Pipeline, Error>>; 4],
+    /// Indexed by `variant`: ReSTIR in bit 0, NRC in bit 1, SSS/volume in bit 2.
+    pathtrace: [OnceCell<Result<Pipeline, Error>>; 8],
+    /// True when any scene material uses subsurface scattering or volume absorption.
+    has_sss: bool,
     /// Bound in place of the lighting buffer when an accumulation has none.
     no_lighting: Obj<dyn MTLBuffer>,
     integrator: Integrator,
@@ -193,7 +203,7 @@ pub struct Renderer {
     restir: Option<Restir>,
     seed: u32,
     /// Compiled on first use, so megakernel-only users skip the compile.
-    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 4],
+    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 8],
     nrc: Option<NrcSettings>,
     /// The cache's network, made when the first accumulation needs it and dropped when the scene is edited.
     nrc_net: RefCell<Option<NrcNet>>,
@@ -288,6 +298,10 @@ impl Renderer {
             aov: pipelines.1,
             gbuffer: pipelines.2,
             pathtrace: pipelines.3,
+            has_sss: scene
+                .materials()
+                .iter()
+                .any(|m| m.base.subsurface > 0.0 || m.base.volume_density > 0.0),
             no_lighting: upload::<f32>(ctx, &[])?,
             integrator: Integrator::default(),
             stage_timing: false,
@@ -319,6 +333,10 @@ impl Renderer {
         if !changes.is_empty() {
             if changes.geometry || changes.instance_materials || !changes.materials.is_empty() {
                 *self.nrc_net.get_mut() = None;
+                self.has_sss = scene
+                    .materials()
+                    .iter()
+                    .any(|m| m.base.subsurface > 0.0 || m.base.volume_density > 0.0);
             }
             *self.nrc_val.get_mut() = Validation::default();
             self.camera_rev.set(self.camera_rev.get() + 1);
@@ -640,9 +658,9 @@ impl Renderer {
                 steps += s.warmup_steps;
             }
         }
-        let pipe = self
-            .collect
-            .get_or_init(|| pipeline_with(&self.ctx, COLLECT_MSL, "nrc_collect", false, true));
+        let pipe = self.collect.get_or_init(|| {
+            pipeline_with(&self.ctx, COLLECT_MSL, "nrc_collect", false, true, false)
+        });
         let pipe = pipe.as_ref().map_err(Clone::clone)?;
         let len = s.batch as usize * crate::NRC_SAMPLE_WORDS * size_of::<f32>();
         self.ctx.check_fits(len)?;
@@ -696,9 +714,9 @@ impl Renderer {
         params: &mut [u32; PARAM_WORDS],
         trust: f64,
     ) -> Result<(), Error> {
-        let pipe = self
-            .validate
-            .get_or_init(|| pipeline_with(&self.ctx, VALIDATE_MSL, "nrc_validate", false, true));
+        let pipe = self.validate.get_or_init(|| {
+            pipeline_with(&self.ctx, VALIDATE_MSL, "nrc_validate", false, true, false)
+        });
         let pipe = pipe.as_ref().map_err(Clone::clone)?;
         let out = self
             .ctx
@@ -1382,8 +1400,9 @@ impl RayTracingBackend for Renderer {
         if wavefront {
             self.run_wavefront(acc, &mut params, samples)?;
         } else {
-            let variant =
-                usize::from(self.restir.is_some()) | (usize::from(self.nrc.is_some()) << 1);
+            let variant = usize::from(self.restir.is_some())
+                | (usize::from(self.nrc.is_some()) << 1)
+                | (usize::from(self.has_sss) << 2);
             let pipe = self.pathtrace[variant].get_or_init(|| {
                 pipeline_with(
                     &self.ctx,
@@ -1391,6 +1410,7 @@ impl RayTracingBackend for Renderer {
                     "pathtrace",
                     variant & 1 != 0,
                     variant & 2 != 0,
+                    variant & 4 != 0,
                 )
             });
             let (cb, enc) = self.open_encoder(acc, pipe.as_ref().map_err(Clone::clone)?)?;

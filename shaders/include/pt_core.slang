@@ -57,6 +57,9 @@ RWStructuredBuffer<float> pixelStats; // used only when params[32] != 0; 3 float
 [SpecializationConstant] const bool restirCompiled = true;
 // Likewise for the neural radiance cache (M7): false compiles its query and the path cut out.
 [SpecializationConstant] const bool nrcCompiled = true;
+// Likewise for volumetric Random-Walk SSS and Beer-Lambert volume absorption: false compiles them
+// out completely so non-SSS scenes pay zero register overhead.
+[SpecializationConstant] const bool sssCompiled = true;
 
 RWStructuredBuffer<float> restir;   // used only when params[36] != 0 (ReSTIR, REQ-ACC-002): 80 floats per pixel: two halves of
                                     // 28, the current frame's and the previous one's, swapped by sample parity, then 24 of scratch.
@@ -723,6 +726,215 @@ Hit traceClosest(float3 org, float3 dir)
     return h;
 }
 
+float3 triOutwardNormal(uint instIdx, uint primIdx)
+{
+    uint inst = instIdx * 16;
+    uint tri = instances[inst + 1] + 3 * primIdx;
+    uint vo = instances[inst];
+    float3 p0 = transformPoint(inst + 4, vertexPos(indices[tri] + vo));
+    float3 p1 = transformPoint(inst + 4, vertexPos(indices[tri + 1] + vo));
+    float3 p2 = transformPoint(inst + 4, vertexPos(indices[tri + 2] + vo));
+    float3 c = cross(p1 - p0, p2 - p0);
+    float l2 = dot(c, c);
+    return l2 > 1.0e-20 ? c * rsqrt(l2) : float3(0.0, 1.0, 0.0);
+}
+
+// Traces inside a single instance (`targetInst`) for up to `tMax`, ignoring other instances
+// (so open terrain sheets sitting over water never stop at the water plane) and only exiting
+// when crossing from inside to outside (`dot(rd, ngT) > 0`).
+bool traceSameInstanceExit(
+    uint targetInst,
+    float3 ro,
+    float3 rd,
+    float tMax,
+    out float tHit,
+    out float3 nExit,
+    out uint exitPrim,
+    out float2 exitBary
+)
+{
+    float walked = 0.0;
+    tHit = 0.0;
+    nExit = float3(0.0, 1.0, 0.0);
+    exitPrim = 0u;
+    exitBary = float2(0.0);
+    for (uint hop = 0; hop < 4; hop++)
+    {
+        float rem = tMax - walked;
+        if (rem <= 1.0e-5)
+            return false;
+        RayDesc r;
+        r.Origin = ro + rd * walked;
+        r.Direction = rd;
+        r.TMin = 0.0;
+        r.TMax = rem;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, 0, 0xFF, r);
+        while (q.Proceed()) { }
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            return false;
+        float dt = q.CommittedRayT();
+        if (q.CommittedInstanceIndex() == targetInst)
+        {
+            uint prim = q.CommittedPrimitiveIndex();
+            float3 ngT = triOutwardNormal(targetInst, prim);
+            if (dot(rd, ngT) > 0.0)
+            {
+                tHit = walked + dt;
+                nExit = ngT;
+                exitPrim = prim;
+                exitBary = q.CommittedTriangleBarycentrics();
+                return true;
+            }
+        }
+        walked += dt + 2.0e-4;
+    }
+    return false;
+}
+
+// Smooth vertex normal + optional normal map at a Random-Walk SSS exit triangle so fine cliff/ice
+// micro-relief stays crisp while subsurface radiance scatters volumetrically underneath.
+float3 sssExitShadingNormal(uint instIdx, uint primIdx, float2 bary, float3 ngOut, float bumpWeight)
+{
+    uint inst = instIdx * 16;
+    uint tri = instances[inst + 1] + 3 * primIdx;
+    uint vo = instances[inst];
+    uint i0 = indices[tri] + vo;
+    uint i1 = indices[tri + 1] + vo;
+    uint i2 = indices[tri + 2] + vo;
+    float b1 = bary.x;
+    float b2 = bary.y;
+    float b0 = 1.0 - b1 - b2;
+    float3 nsObj = b0 * vertexNormal(i0) + b1 * vertexNormal(i1) + b2 * vertexNormal(i2);
+    float3 ns = ngOut;
+    if (dot(nsObj, nsObj) > 1.0e-12)
+    {
+        ns = normalize(transformNormal(inst + 4, nsObj));
+        if (dot(ns, ngOut) < 0.0)
+            ns = -ns;
+    }
+    uint mi = instances[inst + 2] * 32;
+    uint texNm = uint(materials[mi + 13]);
+    if (texNm > 0 && bumpWeight > 0.01)
+    {
+        float3 p0 = transformPoint(inst + 4, vertexPos(i0));
+        float3 p1 = transformPoint(inst + 4, vertexPos(i1));
+        float3 p2 = transformPoint(inst + 4, vertexPos(i2));
+        float3 e1 = p1 - p0;
+        float3 e2 = p2 - p0;
+        float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
+        float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
+        float2 uv2 = float2(uvs[2 * i2], uvs[2 * i2 + 1]);
+        float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
+        float2 d1 = uv1 - uv0;
+        float2 d2 = uv2 - uv0;
+        float det = d1.x * d2.y - d2.x * d1.y;
+        float3 dPdu = (e1 * d2.y - e2 * d1.y) / det;
+        float3 dPdv = (e2 * d1.x - e1 * d2.x) / det;
+        float3 tg = dPdu - ns * dot(ns, dPdu);
+        if (abs(det) > 1.0e-20 && dot(tg, tg) > 1.0e-20)
+        {
+            tg = normalize(tg);
+            float3 bt = cross(ns, tg);
+            if (dot(bt, dPdv) > 0.0)
+                bt = -bt;
+            float3 nt = sampleTexture(texNm - 1, uv, 0.0) * 2.0 - 1.0;
+            float sc = materials[mi + 14] * bumpWeight;
+            ns = normalize(nt.x * sc * tg + nt.y * sc * bt + nt.z * ns);
+        }
+    }
+    if (dot(ns, ngOut) < 0.15)
+        ns = normalize(lerp(ns, ngOut, 0.5));
+    return ns;
+}
+
+// Physical volumetric Random-Walk Subsurface Scattering (Chiang et al. 2016 / Cycles Random Walk).
+// Uses single-scattering albedo inversion `alpha(A)` and unbiased channel-MIS free-flight sampling.
+bool randomWalkSss(
+    uint targetInst,
+    float3 hitPos,
+    float3 ngIn,
+    float3 albedo,
+    float3 sssRad,
+    inout Rng rng,
+    out float3 pExit,
+    out float3 ngExitOut,
+    out float3 nExitShade,
+    out float3 rwThr
+)
+{
+    pExit = hitPos;
+    ngExitOut = ngIn;
+    nExitShade = ngIn;
+    rwThr = float3(1.0);
+    float3 a = clamp(albedo, float3(0.001), float3(0.999));
+    // Chiang et al. 2016 Eq. 4: maps desired diffuse reflectance `A` to isotropic single-scattering albedo.
+    float3 sssAlpha = 1.0 - exp(a * (-5.09406 + a * (2.61188 - a * 4.31805)));
+    float3 sigmaT = 1.0 / max(sssRad, float3(1.0e-4));
+    float avgR = (sssRad.x + sssRad.y + sssRad.z) * (1.0 / 3.0);
+    float bumpW = clamp(1.0 - avgR * 9.0, 0.20, 0.55);
+
+    // Enter just inside the geometric surface along a cosine-weighted inward hemisphere.
+    float3 pos = hitPos - ngIn * 5.0e-4;
+    float3 tIn, bIn;
+    basis(-ngIn, tIn, bIn);
+    float3 dLoc = cosineLocal(rng.next(), rng.next());
+    float3 rd = normalize(dLoc.x * tIn + dLoc.y * bIn + dLoc.z * (-ngIn));
+
+    for (uint step = 0; step < 48; step++)
+    {
+        float3 cw = max(rwThr, float3(0.0));
+        float csum = cw.x + cw.y + cw.z;
+        if (csum <= 1.0e-6)
+            return false;
+        float3 cpdf = cw / csum;
+        float uc = rng.next();
+        uint ch = uc < cpdf.x ? 0u : (uc < cpdf.x + cpdf.y ? 1u : 2u);
+        float sigCh = sigmaT[ch];
+        float tStep = -log(max(1.0 - rng.next(), 1.0e-6)) / sigCh;
+
+        float tHit;
+        float3 ngExit;
+        uint exitPrim;
+        float2 exitBary;
+        if (traceSameInstanceExit(targetInst, pos, rd, tStep, tHit, ngExit, exitPrim, exitBary))
+        {
+            float3 tr = exp(-sigmaT * tHit);
+            float pdfExit = dot(cpdf, tr);
+            if (pdfExit <= 1.0e-8)
+                return false;
+            rwThr *= tr / pdfExit;
+            pExit = pos + rd * tHit;
+            ngExitOut = ngExit;
+            nExitShade = sssExitShadingNormal(targetInst, exitPrim, exitBary, ngExit, bumpW);
+            return true;
+        }
+
+        pos += rd * tStep;
+        float3 tr = exp(-sigmaT * tStep);
+        float pdfScat = dot(cpdf, sigmaT * tr);
+        if (pdfScat <= 1.0e-8)
+            return false;
+        rwThr *= (sigmaT * sssAlpha * tr) / pdfScat;
+
+        // Isotropic scattering phase function.
+        float cosT = 1.0 - 2.0 * rng.next();
+        float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+        float phi = 2.0 * PI * rng.next();
+        rd = float3(sinT * cos(phi), sinT * sin(phi), cosT);
+
+        // Unbiased Russian roulette after step 6 to keep walk cost low while remaining energy-conserving.
+        if (step >= 6)
+        {
+            float pr = clamp(max(rwThr.x, max(rwThr.y, rwThr.z)), 0.05, 0.96);
+            if (rng.next() > pr)
+                return false;
+            rwThr /= pr;
+        }
+    }
+    return false;
+}
+
 // ReSTIR DI (REQ-ACC-002, ADR-0016). Surfaces rougher than this take emitter samples from
 // reservoirs; sharper ones keep light sampling with BSDF MIS, which resolves their highlights better.
 static const float RESTIR_MIN_ALPHA = 0.15;
@@ -1208,7 +1420,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
             {
                 uint miPass = instances[inst + 2] * 32;
                 float volDens = materials[miPass + 31];
-                if (volDens > 0.0 && outside)
+                if (sssCompiled && volDens > 0.0 && outside)
                 {
                     float3 volAbs = float3(materials[miPass + 28], materials[miPass + 29], materials[miPass + 30]);
                     float3 sigmaA = ((float3(1.0) - volAbs) * 0.34 + 0.05) * volDens;
@@ -1394,18 +1606,11 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float alpha = max(rough * rough, 1.0e-3);
         float eta = outside ? ior : 1.0 / ior; // relative index n_transmitted / n_incident
 
-        float sss = materials[mi + 24];
-        float3 sssRad = float3(materials[mi + 25], materials[mi + 26], materials[mi + 27]);
-        float sssAvgR = (sssRad.x + sssRad.y + sssRad.z) * (1.0 / 3.0);
-        float sssSoft = clamp(sss * sssAvgR * 8.0, 0.0, 0.72);
-        float3 nSss = sss > 0.001 ? normalize(lerp(n, nPreBump, sssSoft)) : n;
-        if (dot(nSss, wo) < 0.05)
-            nSss = normalize(nSss + wo * (0.05 - dot(nSss, wo)));
-        float sssWrap = clamp(sss * (0.28 + 4.8 * sssAvgR), 0.0, 0.72);
+        float sss = sssCompiled ? materials[mi + 24] : 0.0;
+        float3 sssRad = sssCompiled ? float3(materials[mi + 25], materials[mi + 26], materials[mi + 27]) : float3(0.0);
         float sssMaxR = max(sssRad.x, max(sssRad.y, sssRad.z));
-        float3 sssRadNorm = sssMaxR > 1.0e-5 ? (sssRad / sssMaxR) : float3(1.0);
-        if (sssSoft > 0.01)
-            n = normalize(lerp(n, nPreBump, sssSoft * 0.65));
+        bool useRwSss = sssCompiled && outside && sss > 0.001 && sssMaxR > 1.0e-5 && metallic < 0.999 && transmission < 0.999;
+        float sssEff = useRwSss ? clamp(sss, 0.0, 1.0) : 0.0;
 
         float3 T, B;
         basis(n, T, B);
@@ -1434,11 +1639,53 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float sheenR = max(materials[mi + 17], 0.07);
         surf.sheenAlpha = sheenR * sheenR;
         surf.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, sheenR) : 0.0;
+
+        // Partition diffuse vs subsurface BEFORE NEE so the exit point reuses the single NEE &
+        // bounce path below with zero duplicated RayQuery/light loops (keeps non-SSS occupancy high).
+        float diffSurfaceShare = 1.0;
+        float neeSurfaceScale = 1.0;
+        float pSssBranch = 0.0;
+        if (sssCompiled && sssEff > 0.0)
+        {
+            float pDiff = (1.0 - surf.coatP) * (1.0 - surf.sheenP) * (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSel);
+            pSssBranch = pDiff * sssEff;
+            if (rng.next() < pSssBranch)
+            {
+                float3 pExit, ngExit, nExit, rwThr;
+                if (!randomWalkSss(hq.inst, hit, ng, albedo, sssRad, rng, pExit, ngExit, nExit, rwThr))
+                    { alive = false; break; }
+                hit = pExit;
+                ng = ngExit;
+                n = nExit;
+                p = pExit + ngExit * 5.0e-4;
+                basis(n, T, B);
+                woL = float3(0.0, 0.0, 1.0);
+                thr *= rwThr;
+                albedo = float3(1.0);
+                metallic = 0.0;
+                transmission = 0.0;
+                fSel = 0.0;
+                surf.albedo = float3(1.0);
+                surf.metallic = 0.0;
+                surf.transmission = 0.0;
+                surf.fSel = 0.0;
+                surf.coat = 0.0;
+                surf.coatP = 0.0;
+                surf.sheenP = 0.0;
+                surf.sheenColor = float3(0.0);
+                pSssBranch = 0.0;
+            }
+            else
+            {
+                diffSurfaceShare = 1.0 - sssEff;
+                neeSurfaceScale = 1.0 / max(1.0 - pSssBranch, 1.0e-4);
+            }
+        }
         // Neural radiance cache: the second vertex of a path whose first bounce was diffuse, on a surface that is only
         // diffuse (plus a specular coat the cache leaves out), ends the path; the cache stands in for the rest. Light
         // sampling there then takes the whole weight (no BSDF-sampled continuation to share it with).
         bool nrcCut = nrcCompiled && params[44] != 0 && depth == 1 && cls == 0 && !st.gi && !nrcFallback(pixel)
-            && metallic == 0.0 && transmission == 0.0 && surf.coat == 0.0 && surf.sheenP == 0.0;
+            && metallic == 0.0 && transmission == 0.0 && surf.coat == 0.0 && surf.sheenP == 0.0 && sssEff <= 0.01;
 
         // Next-event estimation for delta lights (no MIS: sampling can never hit them). Includes the
         // reflective lobes only; rough transmission of a delta light is not evaluated.
@@ -1480,38 +1727,19 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                 }
             }
             float c = dot(n, wi);
-            float cSssRaw = dot(nSss, wi);
-            float cWrap = sss > 0.001 ? max(0.0, (cSssRaw + sssWrap) / ((1.0 + sssWrap) * (1.0 + sssWrap))) : max(c, 0.0);
-            if (c > 0.0 || (sss > 0.001 && cWrap > 0.0))
+            if (c > 0.0)
             {
                 bool occ = occluded(p, wi, dist - 1.0e-3);
                 bool track = lightingOn && depth == 0;
-                float sssLift = sss > 0.001 ? (sss * clamp(sssAvgR * 2.6, 0.0, 0.22)) : 0.0;
-                float diffVis = occ ? (sss > 0.001 ? sssLift * sss : 0.0) : 1.0;
-                if (!occ || track || diffVis > 0.0)
+                if (!occ || track)
                 {
-                    Lobes l;
-                    l.diffuse = float3(0.0);
-                    l.specular = float3(0.0);
-                    if (c > 0.0)
-                        l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
-                    if (sss > 0.001 && cWrap > 0.0)
-                    {
-                        float3 kD = surf.albedo * ((1.0 - surf.metallic) * (1.0 - surf.transmission) * (1.0 - surf.fSel) * (1.0 - surf.coatP) / PI);
-                        float3 tint = lerp(float3(1.0), 0.7 + 0.3 * sssRadNorm, sss * (1.0 - saturate(cSssRaw)));
-                        float3 sssDiff = kD * cWrap * tint;
-                        l.diffuse = lerp(l.diffuse, sssDiff, sss);
-                    }
-                    float3 cd = thr * l.diffuse * li_;
-                    float3 cs = thr * l.specular * li_;
-                    if (!virt)
-                    {
-                        float3 addD = cd * diffVis;
-                        float3 addS = occ ? float3(0.0) : cs;
-                        if (any(addD > 0.0) || any(addS > 0.0))
-                            st.parts.addLight(depth, cls, addD + addS, addD, addS);
-                    }
-                    if (track && c > 0.0)
+                    Lobes l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                    l.diffuse *= diffSurfaceShare;
+                    float3 cd = thr * l.diffuse * li_ * neeSurfaceScale;
+                    float3 cs = thr * l.specular * li_ * neeSurfaceScale;
+                    if (!occ && !virt)
+                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                    if (track)
                     {
                         float vv = virt ? 0.0 : lum(cd + cs);
                         st.visTotal += vv;
@@ -1531,7 +1759,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float camDepth = max(dot(p - camOrg, camFwd), 0.0);
         if (restirCompiled && depth == 0 && params[36] != 0)
         {
-            bool suits = pf(3) == 0.0 && transmission == 0.0 && surf.alpha >= RESTIR_MIN_ALPHA
+            bool suits = pf(3) == 0.0 && transmission == 0.0 && sssEff <= 0.01 && surf.alpha >= RESTIR_MIN_ALPHA
                 && (surf.coat == 0.0 || surf.coatAlpha >= RESTIR_MIN_ALPHA);
             reDI = suits && (params[36] & 1u) != 0 && emitterCount > 0;
             // ReSTIR GI replaces the path's own indirect light, which the lighting split cannot follow.
@@ -1610,10 +1838,11 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                     float wl = nrcCut ? 1.0 : pl * pl / (pl * pl + qb * qb);
                     float3 le = float3(emitters[e + 9], emitters[e + 10], emitters[e + 11]);
                     Lobes l = evalLobes(surf, woL, wiL);
-                    float3 cd = thr * l.diffuse * le / pl * wl;
-                    float3 cs = thr * l.specular * le / pl * wl;
+                    l.diffuse *= diffSurfaceShare;
+                    float3 cd = thr * l.diffuse * le / pl * wl * neeSurfaceScale;
+                    float3 cs = thr * l.specular * le / pl * wl * neeSurfaceScale;
                     if (!occ)
-                        st.parts.addLight(depth, cls, thr * evalReflective(surf, woL, wiL) * le / pl * wl, cd, cs);
+                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
                     if (track)
                     {
                         float vv = lum(cd + cs);
@@ -1646,10 +1875,11 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                     float qb = reflectivePdf(surf, woL, wiL);
                     float wl = nrcCut ? 1.0 : pl * pl / (pl * pl + qb * qb);
                     Lobes l = evalLobes(surf, woL, wiL);
-                    float3 cd = thr * l.diffuse * leE / pl * wl;
-                    float3 cs = thr * l.specular * leE / pl * wl;
+                    l.diffuse *= diffSurfaceShare;
+                    float3 cd = thr * l.diffuse * leE / pl * wl * neeSurfaceScale;
+                    float3 cs = thr * l.specular * leE / pl * wl * neeSurfaceScale;
                     if (!occ)
-                        st.parts.addLight(depth, cls, thr * evalReflective(surf, woL, wiL) * leE / pl * wl, cd, cs);
+                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
                     if (track)
                     {
                         float vv = lum(cd + cs);
@@ -1681,66 +1911,138 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         bool ok = true;
         bool refracted = false;
         uint lobeCls = 1;
-        float uc = surf.coat > 0.0 ? rng.next() : 1.0;
-        float us = surf.sheenP > 0.0 ? rng.next() : 1.0;
-        if (uc < surf.coatP)
+        if (sssCompiled && pSssBranch > 0.0)
         {
-            float3 h = sampleVndf(woL, surf.coatAlpha, u1, u2);
-            float woh = dot(woL, h);
-            wiL = 2.0 * woh * h - woL;
-            ok = wiL.z > 0.0;
-            w = float3(fresnelDielectric(woh, 1.5) / coatF * G1(max(wiL.z, 0.0), surf.coatAlpha));
-        }
-        else if (us < surf.sheenP)
-        {
-            // Cosine sampling: f * cos / pdf = D * V * pi, divided by the chance of taking this lobe.
-            wiL = cosineLocal(u1, u2);
-            float3 hh = normalize(woL + wiL);
-            w = surf.sheenColor * sheenCore(woL.z, wiL.z, hh.z, surf.sheenAlpha) * PI / (wiL.z * surf.sheenP);
-        }
-        else if (lobe < metallic)
-        {
-            float3 h = sampleVndf(woL, alpha, u1, u2);
-            float woh = dot(woL, h);
-            wiL = 2.0 * woh * h - woL;
-            ok = wiL.z > 0.0;
-            w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1(max(wiL.z, 0.0), alpha);
-        }
-        else if (lobe < metallic + (1.0 - metallic) * transmission)
-        {
-            float3 h = sampleVndf(woL, alpha, u1, u2);
-            float woh = dot(woL, h);
-            if (u3 < fresnelDielectric(woh, eta))
+            // Surface-reflection branch of an SSS material: pick among remaining surface lobes
+            // in exact proportion to their weights (summing to 1 - pSssBranch).
+            float pBase = (1.0 - surf.coatP) * (1.0 - surf.sheenP);
+            float pCoat = surf.coatP;
+            float pSheen = (1.0 - surf.coatP) * surf.sheenP;
+            float pMetal = pBase * metallic;
+            float pTrans = pBase * (1.0 - metallic) * transmission;
+            float pSpec = pBase * (1.0 - metallic) * (1.0 - transmission) * fSel;
+            float uLobe = lobe * max(1.0 - pSssBranch, 1.0e-4);
+            if (uLobe < pCoat)
             {
+                float3 h = sampleVndf(woL, surf.coatAlpha, u1, u2);
+                float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
-                w = float3(G1(max(wiL.z, 0.0), alpha) * surf.tComp);
+                w = float3(fresnelDielectric(woh, 1.5) / coatF * G1(max(wiL.z, 0.0), surf.coatAlpha));
+            }
+            else if (uLobe < pCoat + pSheen)
+            {
+                wiL = cosineLocal(u1, u2);
+                float3 hh = normalize(woL + wiL);
+                w = surf.sheenColor * sheenCore(woL.z, wiL.z, hh.z, surf.sheenAlpha) * PI / (wiL.z * surf.sheenP);
+            }
+            else if (uLobe < pCoat + pSheen + pMetal)
+            {
+                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float woh = dot(woL, h);
+                wiL = 2.0 * woh * h - woL;
+                ok = wiL.z > 0.0;
+                w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1(max(wiL.z, 0.0), alpha);
+            }
+            else if (uLobe < pCoat + pSheen + pMetal + pTrans)
+            {
+                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float woh = dot(woL, h);
+                if (u3 < fresnelDielectric(woh, eta))
+                {
+                    wiL = 2.0 * woh * h - woL;
+                    ok = wiL.z > 0.0;
+                    w = float3(G1(max(wiL.z, 0.0), alpha) * surf.tComp);
+                }
+                else
+                {
+                    float r = 1.0 / eta;
+                    float k = 1.0 - r * r * (1.0 - woh * woh);
+                    wiL = -woL * r + (r * woh - sqrt(max(k, 0.0))) * h;
+                    ok = wiL.z < 0.0 && k > 0.0;
+                    refracted = true;
+                    lobeCls = 2;
+                    w = albedo * G1(max(-wiL.z, 0.0), alpha) * r * r * surf.tComp;
+                }
+            }
+            else if (uLobe < pCoat + pSheen + pMetal + pTrans + pSpec)
+            {
+                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float woh = dot(woL, h);
+                wiL = 2.0 * woh * h - woL;
+                ok = wiL.z > 0.0;
+                w = float3(fresnelDielectric(woh, ior) / fSel * G1(max(wiL.z, 0.0), alpha));
             }
             else
             {
-                float r = 1.0 / eta;
-                float k = 1.0 - r * r * (1.0 - woh * woh);
-                wiL = -woL * r + (r * woh - sqrt(max(k, 0.0))) * h;
-                ok = wiL.z < 0.0 && k > 0.0;
-                refracted = true;
-                lobeCls = 2;
-                // Radiance scales by (n_incident / n_transmitted)^2 across the interface.
-                w = albedo * G1(max(-wiL.z, 0.0), alpha) * r * r * surf.tComp;
+                wiL = cosineLocal(u1, u2);
+                w = albedo;
+                lobeCls = 0;
             }
-        }
-        else if (u3 < fSel)
-        {
-            float3 h = sampleVndf(woL, alpha, u1, u2);
-            float woh = dot(woL, h);
-            wiL = 2.0 * woh * h - woL;
-            ok = wiL.z > 0.0;
-            w = float3(fresnelDielectric(woh, ior) / fSel * G1(max(wiL.z, 0.0), alpha));
         }
         else
         {
-            wiL = cosineLocal(u1, u2);
-            w = albedo;
-            lobeCls = 0;
+            float uc = surf.coat > 0.0 ? rng.next() : 1.0;
+            float us = surf.sheenP > 0.0 ? rng.next() : 1.0;
+            if (uc < surf.coatP)
+            {
+                float3 h = sampleVndf(woL, surf.coatAlpha, u1, u2);
+                float woh = dot(woL, h);
+                wiL = 2.0 * woh * h - woL;
+                ok = wiL.z > 0.0;
+                w = float3(fresnelDielectric(woh, 1.5) / coatF * G1(max(wiL.z, 0.0), surf.coatAlpha));
+            }
+            else if (us < surf.sheenP)
+            {
+                // Cosine sampling: f * cos / pdf = D * V * pi, divided by the chance of taking this lobe.
+                wiL = cosineLocal(u1, u2);
+                float3 hh = normalize(woL + wiL);
+                w = surf.sheenColor * sheenCore(woL.z, wiL.z, hh.z, surf.sheenAlpha) * PI / (wiL.z * surf.sheenP);
+            }
+            else if (lobe < metallic)
+            {
+                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float woh = dot(woL, h);
+                wiL = 2.0 * woh * h - woL;
+                ok = wiL.z > 0.0;
+                w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1(max(wiL.z, 0.0), alpha);
+            }
+            else if (lobe < metallic + (1.0 - metallic) * transmission)
+            {
+                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float woh = dot(woL, h);
+                if (u3 < fresnelDielectric(woh, eta))
+                {
+                    wiL = 2.0 * woh * h - woL;
+                    ok = wiL.z > 0.0;
+                    w = float3(G1(max(wiL.z, 0.0), alpha) * surf.tComp);
+                }
+                else
+                {
+                    float r = 1.0 / eta;
+                    float k = 1.0 - r * r * (1.0 - woh * woh);
+                    wiL = -woL * r + (r * woh - sqrt(max(k, 0.0))) * h;
+                    ok = wiL.z < 0.0 && k > 0.0;
+                    refracted = true;
+                    lobeCls = 2;
+                    // Radiance scales by (n_incident / n_transmitted)^2 across the interface.
+                    w = albedo * G1(max(-wiL.z, 0.0), alpha) * r * r * surf.tComp;
+                }
+            }
+            else if (u3 < fSel)
+            {
+                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float woh = dot(woL, h);
+                wiL = 2.0 * woh * h - woL;
+                ok = wiL.z > 0.0;
+                w = float3(fresnelDielectric(woh, ior) / fSel * G1(max(wiL.z, 0.0), alpha));
+            }
+            else
+            {
+                wiL = cosineLocal(u1, u2);
+                w = albedo;
+                lobeCls = 0;
+            }
         }
         if (!ok)
             { alive = false; break; }

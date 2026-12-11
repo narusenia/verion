@@ -703,17 +703,28 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     }
 
     float sss = materials[mi + 24u];
-    float3 sssRad = float3(materials[mi + 25u], materials[mi + 26u], materials[mi + 27u]);
-    float sssAvgR = (sssRad.x + sssRad.y + sssRad.z) * (1.0 / 3.0);
-    float sssSoft = clamp(sss * sssAvgR * 8.0, 0.0, 0.72);
-    float3 nSss = sss > 0.001 ? normalize(lerp(n, nPreBump, sssSoft)) : n;
-    if (sssSoft > 0.01)
+    float3 sssDiffLen = float3(0.0);
+    float sssDiffMax = 0.0;
+    float3 nSss = n;
+    float sssWrap = 0.0;
+    float3 sssRadNorm = float3(1.0);
+    if (sss > 0.001)
     {
-        gbufNormal = normalize(lerp(n, nPreBump, sssSoft * 0.75));
+        float3 sssRad = float3(materials[mi + 25u], materials[mi + 26u], materials[mi + 27u]);
+        float3 aSss = clamp(albedo, float3(0.001), float3(0.999));
+        // Chiang et al. 2016 single-scattering albedo and multi-scatter diffusion length (meters per channel).
+        float3 sssAlpha = 1.0 - exp(aSss * (-5.09406 + aSss * (2.61188 - aSss * 4.31805)));
+        sssDiffLen = sssRad * rsqrt(max(float3(1.0) - sssAlpha, float3(0.015))) * 1.15;
+        sssDiffMax = max(sssDiffLen.x, max(sssDiffLen.y, sssDiffLen.z));
+        float sssSoft = clamp(sss * (0.45 + sssDiffMax * 1.1), 0.0, 0.85);
+        nSss = normalize(lerp(n, nPreBump, sssSoft));
+        if (sssSoft > 0.01)
+        {
+            gbufNormal = normalize(lerp(n, nPreBump, sssSoft * 0.75));
+        }
+        sssWrap = clamp(sss * (0.22 + 0.55 * sssDiffMax), 0.0, 0.55);
+        sssRadNorm = sssDiffMax > 1.0e-5 ? (sssDiffLen / sssDiffMax) : float3(1.0);
     }
-    float sssWrap = clamp(sss * (0.28 + 4.8 * sssAvgR), 0.0, 0.72);
-    float sssMaxR = max(sssRad.x, max(sssRad.y, sssRad.z));
-    float3 sssRadNorm = sssMaxR > 1.0e-5 ? (sssRad / sssMaxR) : float3(1.0);
     float3 volAbs = float3(materials[mi + 28u], materials[mi + 29u], materials[mi + 30u]);
     float volDensity = materials[mi + 31u];
 
@@ -882,12 +893,12 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         }
         float c = dot(n, wi);
         float cSssRaw = dot(nSss, wi);
-        float cWrap = sss > 0.001 ? max(0.0, (cSssRaw + sssWrap) / ((1.0 + sssWrap) * (1.0 + sssWrap))) : max(c, 0.0);
-        if (c > 0.0 || (sss > 0.001 && cWrap > 0.0))
+        float cWrap = sss > 0.001 ? max(0.0, (cSssRaw + sssWrap) / ((1.0 + sssWrap) * (1.0 + 0.5 * sssWrap))) : max(c, 0.0);
+        bool hasSssVol = sss > 0.001 && sssDiffMax > 1.0e-4 && outside;
+        float3 kD = surf.albedo * ((1.0 - surf.metallic) * (1.0 - surf.transmission) * (1.0 - surf.fSel) * (1.0 - surf.coatP) / PI);
+        if (c > 0.0 || (hasSssVol && cWrap > 0.0))
         {
             float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
-            float sssLift = sss > 0.001 ? (sss * clamp(sssAvgR * 2.6, 0.0, 0.22)) : 0.0;
-            float diffTr = sss > 0.001 ? lerp(tr, max(tr, sssLift), sss * 0.70) : tr;
             Lobes l;
             l.diffuse = float3(0.0);
             l.specular = float3(0.0);
@@ -896,17 +907,16 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 float3 wiL = float3(dot(wi, T), dot(wi, B), c);
                 l = evalLobes(surf, woL, wiL);
             }
-            if (sss > 0.001 && cWrap > 0.0)
+            if (hasSssVol && cWrap > 0.0)
             {
-                float3 kD = surf.albedo * ((1.0 - surf.metallic) * (1.0 - surf.transmission) * (1.0 - surf.fSel) * (1.0 - surf.coatP) / PI);
-                float3 tint = lerp(float3(1.0), 0.7 + 0.3 * sssRadNorm, sss * (1.0 - saturate(cSssRaw)));
+                float3 tint = lerp(float3(1.0), 0.72 + 0.28 * sssRadNorm, sss * (1.0 - saturate(cSssRaw)));
                 l.diffuse = lerp(l.diffuse, kD * cWrap * tint, sss);
             }
             float3 cd = l.diffuse * liRad;
             float3 cs = l.specular * liRad;
             if (!virt)
             {
-                directDiffuse += cd * diffTr;
+                directDiffuse += cd * tr;
                 specular += cs * tr;
             }
             if (writeLighting && c > 0.0)
@@ -1366,9 +1376,10 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             {
                 float lDepth = max(curT, 0.0) * (-camDir.z);
                 float3 lGuideN = lSss > 0.001 ? normalize(lerp(lN, lNpre, clamp(lSss * 0.65, 0.0, 0.75))) : lN;
-                albedoDepth[4u * pixel] = lAlb.x;
-                albedoDepth[4u * pixel + 1u] = lAlb.y;
-                albedoDepth[4u * pixel + 2u] = lAlb.z;
+                float3 compAlb = lerp(lAlb, albedo, primOp);
+                albedoDepth[4u * pixel] = compAlb.x;
+                albedoDepth[4u * pixel + 1u] = compAlb.y;
+                albedoDepth[4u * pixel + 2u] = compAlb.z;
                 albedoDepth[4u * pixel + 3u] = lDepth;
                 texGuideOut[tid.xy] = float4(lGuideN, lDepth);
                 texIdsOut[tid.xy] = uint2(lInstIdx + 1u, lMatIdx + 1u);

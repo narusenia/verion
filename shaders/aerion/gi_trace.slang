@@ -1015,8 +1015,94 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
 
         indirectDiffuse = kD * albedo * incomingDiff;
     }
-    float gtao = (useAo && giW > 1.0e-3 && volDensity <= 0.0)
-        ? evalGtao(tid.xy, p, n, depth, w, h, aspect, tanHalf, camOrg, aoRadius, aoStrength, seed)
+    float sssMat = materials[mi + 24u];
+    // Real-time Hardware RayQuery backlit subsurface transmission (flows through SVGF for smooth glow).
+    if (sssMat > 0.001 && kD > 1.0e-3 && giW > 1.0e-3 && volDensity <= 0.0)
+    {
+        float3 sssRad = float3(materials[mi + 25u], materials[mi + 26u], materials[mi + 27u]);
+        float3 aSss = clamp(albedo, float3(0.001), float3(0.999));
+        float3 sssAlpha = 1.0 - exp(aSss * (-5.09406 + aSss * (2.61188 - aSss * 4.31805)));
+        float3 sssDiffLen = sssRad * rsqrt(max(float3(1.0) - sssAlpha, float3(0.015))) * 1.15;
+        float sssDiffMax = max(sssDiffLen.x, max(sssDiffLen.y, sssDiffLen.z));
+        if (sssDiffMax > 1.0e-4)
+        {
+            uint targetInst = hid.x - 1u;
+            uint mask = recvMask(targetInst);
+            uint lightCount = params[5u];
+            for (uint li = 0u; li < lightCount; li++)
+            {
+                uint o = li * 16u;
+                uint kind = lights[o];
+                if (kind == 3u || (lights[o + 14u] & mask) == 0u)
+                    continue;
+                float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+                float3 wi;
+                float dist;
+                float3 liRad;
+                if (kind == 1u)
+                {
+                    wi = -normalize(vec);
+                    dist = 1.0e30;
+                    liRad = col;
+                }
+                else
+                {
+                    float3 toL = vec - p;
+                    float d2 = dot(toL, toL);
+                    dist = sqrt(d2);
+                    wi = toL / max(dist, 1.0e-5);
+                    liRad = col / max(d2, 1.0e-4);
+                    if (kind == 2u)
+                    {
+                        float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                        float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                        liRad *= att * att;
+                    }
+                }
+                if (dot(n, wi) < 0.05)
+                {
+                    // Probe straight through the solid toward the light to measure ridge thickness.
+                    RayDesc sr;
+                    sr.Origin = p - n * 4.0e-3;
+                    sr.Direction = wi;
+                    sr.TMin = 0.0;
+                    sr.TMax = sssDiffMax * 3.0;
+                    RayQuery<RAY_FLAG_FORCE_OPAQUE> sq;
+                    sq.TraceRayInline(scene, 0, 0xFF, sr);
+                    while (sq.Proceed()) { }
+                    if (sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && sq.CommittedInstanceIndex() == targetInst)
+                    {
+                        float thick = sq.CommittedRayT();
+                        if (thick > 4.0e-3)
+                        {
+                            uint ei = targetInst * 16u;
+                            uint etri = instances[ei + 1u] + 3u * sq.CommittedPrimitiveIndex();
+                            uint evo = instances[ei];
+                            float3 ep0 = transformPoint(ei + 4u, vertexPos(indices[etri] + evo));
+                            float3 ep1 = transformPoint(ei + 4u, vertexPos(indices[etri + 1u] + evo));
+                            float3 ep2 = transformPoint(ei + 4u, vertexPos(indices[etri + 2u] + evo));
+                            float3 nExit = normalize(cross(ep1 - ep0, ep2 - ep0));
+                            if (dot(wi, nExit) > 0.0)
+                            {
+                                float3 pExit = sr.Origin + wi * thick;
+                                float exitLit = shadowTransmittanceGi(pExit + nExit * 3.0e-3, wi, dist * (1.0 - 1.0e-3));
+                                if (exitLit > 0.0)
+                                {
+                                    float3 sssTrans = exp(-thick / max(sssDiffLen, float3(1.0e-3)));
+                                    float exitCos = 0.30 + 0.70 * saturate(dot(nExit, wi));
+                                    indirectDiffuse += (kD * albedo / PI) * sssMat * sssTrans * exitLit * exitCos * liRad;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    float effAoStrength = aoStrength * (1.0 - 0.55 * clamp(sssMat, 0.0, 1.0));
+    float gtao = (useAo && effAoStrength > 1.0e-3 && giW > 1.0e-3 && volDensity <= 0.0)
+        ? evalGtao(tid.xy, p, n, depth, w, h, aspect, tanHalf, camOrg, aoRadius, effAoStrength, seed)
         : 1.0;
     if (gtao < 0.999)
     {
