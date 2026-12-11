@@ -32,9 +32,18 @@ def _node_scale(light):
         return 1.0
     s = float(em.inputs["Strength"].default_value) if not em.inputs["Strength"].is_linked else 1.0
     # Procedural caustic / gobo masks (Voronoi/Noise -> ColorRamp -> Emission.Color) block most of
-    # the beam; attenuate uniform fallback so they don't flood the scene with unmasked intensity.
+    # the beam; attenuate uniform fallback so they don't flood shadowed surfaces with unmasked intensity.
     if em.inputs["Color"].is_linked:
-        s *= 0.28
+        nt_types = {n.bl_idname for n in light.node_tree.nodes}
+        has_diff = any(
+            getattr(n, "blend_type", "") == "DIFFERENCE"
+            for n in light.node_tree.nodes
+            if n.bl_idname in {"ShaderNodeMix", "ShaderNodeMixRGB"}
+        )
+        if has_diff and "ShaderNodeTexVoronoi" in nt_types:
+            s *= 0.12
+        else:
+            s *= 0.24
     return max(s, 0.0)
 
 

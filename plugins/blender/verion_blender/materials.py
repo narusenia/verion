@@ -192,9 +192,9 @@ class Converter:
         disp_nm = node_eval.height_to_normal(h, strength=strength, distance=abs(scale) * 2.5, invert=scale < 0.0)
         if self._normal_px is not None:
             base_str = float(p.get("normal_scale", 1.0))
-            # Cap normal map amplification so baked maps with slight XY mean bias don't tilt flat
-            # plateaus away from grazing sunlight; zero-mean displacement gradients carry crisp micro-relief.
-            eff_base = min(base_str, 2.5) * (1.0 - 0.35 * sss)
+            # Preserve strong artist normal-map relief (DC XY tilt bias is removed inside
+            # `blend_normals_rnm`), so grazing plateaus stay sunlit while steep ridges keep deep crevices.
+            eff_base = min(base_str, 5.5)
             merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=eff_base, detail_strength=1.0)
             self._normal_px = merged
             p["normal_texture"] = self.scene.add_image(merged)

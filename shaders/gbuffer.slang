@@ -222,6 +222,29 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
             albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).rgb;
         }
 
+        // Apply tangent-space normal map so OIDN denoising and stylization receive true micro-relief normals
+        // (matching `pt_core.slang` and Aerion's `resolve_gbuffer.slang`).
+        float2 duv1 = uv1 - uv0;
+        float2 duv2 = uv2 - uv0;
+        float det = duv1.x * duv2.y - duv1.y * duv2.x;
+        uint texNm = uint(materials[mi + 13]);
+        if (texNm > 0 && abs(det) > 1.0e-20)
+        {
+            float3 dPdu = (e1 * duv2.y - e2 * duv1.y) / det;
+            float3 dPdv = (e2 * duv1.x - e1 * duv2.x) / det;
+            float3 tg = dPdu - n * dot(n, dPdu);
+            if (dot(tg, tg) > 1.0e-20)
+            {
+                tg = normalize(tg);
+                float3 bt = cross(n, tg);
+                if (dot(bt, dPdv) > 0.0)
+                    bt = -bt;
+                float3 nt = texHeap.textures[NonUniformResourceIndex(texNm - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).rgb * 2.0 - 1.0;
+                float sc = materials[mi + 14];
+                n = normalize(nt.x * sc * tg + nt.y * sc * bt + nt.z * n);
+            }
+        }
+
         float s0 = vfaceSdf[i0];
         float s1 = vfaceSdf[i1];
         float s2 = vfaceSdf[i2];
@@ -231,9 +254,6 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
         }
 
         // Derive world-space hair strand tangent along UV +V (dP/dv), orthogonalized against shading normal.
-        float2 duv1 = uv1 - uv0;
-        float2 duv2 = uv2 - uv0;
-        float det = duv1.x * duv2.y - duv1.y * duv2.x;
         float3 tCand = float3(0.0);
         if (abs(det) > 1.0e-12)
         {

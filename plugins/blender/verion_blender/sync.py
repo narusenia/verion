@@ -109,9 +109,21 @@ class Sync:
             # together seamlessly with zero cracks along slot boundaries.
             slot_entries = []
             slot_disps = []
+            # Group material slots that reference the exact same Blender material into one mesh part
+            # so Random-Walk SSS never hits artificial instance seams inside a single surface.
+            mat_groups = {}
             for s in np.unique(slot):
-                sel = np.repeat(slot == s, 3)
                 bmat = self.slot_blender_material(ob, int(s))
+                gkey = None if bmat is None else bmat.as_pointer()
+                if gkey not in mat_groups:
+                    mat_groups[gkey] = (int(s), bmat, [int(s)])
+                else:
+                    mat_groups[gkey][2].append(int(s))
+            for rep_slot, bmat, grouped_slots in mat_groups.values():
+                if len(grouped_slots) == 1:
+                    sel = np.repeat(slot == rep_slot, 3)
+                else:
+                    sel = np.repeat(np.isin(slot, grouped_slots), 3)
                 mp = node_eval.find_uv_mapping(bmat)
                 part_uvs = None if uvs is None else np.ascontiguousarray(uvs[sel])
                 if mp is not None:
@@ -140,7 +152,7 @@ class Sync:
                 dspec = node_eval.displacement_spec(bmat, self.materials._img_px)
                 if dspec is not None and part_uvs is not None and len(part_tv):
                     slot_disps.append((part_tv, part_uvs, *dspec))
-                slot_entries.append((int(s), sel, part_tv, part_uvs, part_sdf))
+                slot_entries.append((rep_slot, sel, part_tv, part_uvs, part_sdf))
 
             co_final, n_final = node_eval.displace_mesh_multi(co, tv, normals, slot_disps)
             for s_idx, sel, part_tv, part_uvs, part_sdf in slot_entries:

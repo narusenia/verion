@@ -843,8 +843,8 @@ float3 sssExitShadingNormal(uint instIdx, uint primIdx, float2 bary, float3 ngOu
             ns = normalize(nt.x * sc * tg + nt.y * sc * bt + nt.z * ns);
         }
     }
-    if (dot(ns, ngOut) < 0.15)
-        ns = normalize(lerp(ns, ngOut, 0.5));
+    if (dot(ns, ngOut) < 0.05)
+        ns = normalize(lerp(ns, ngOut, 0.35));
     return ns;
 }
 
@@ -870,9 +870,13 @@ bool randomWalkSss(
     float3 a = clamp(albedo, float3(0.001), float3(0.999));
     // Chiang et al. 2016 Eq. 4: maps desired diffuse reflectance `A` to isotropic single-scattering albedo.
     float3 sssAlpha = 1.0 - exp(a * (-5.09406 + a * (2.61188 - a * 4.31805)));
-    float3 sigmaT = 1.0 / max(sssRad, float3(1.0e-4));
+    // Invert the diffusion length l_d = 1 / (sigma_t * sqrt(3 * (1 - alpha))) so high-albedo snow
+    // (alpha ~ 0.98) diffuses over the requested `sssRad` instead of 3-4x wider.
+    float3 diffScale = clamp(sqrt(max(3.0 * (float3(1.0) - sssAlpha), float3(1.0e-4))), float3(0.18), float3(1.0));
+    float3 sigmaT = 1.0 / max(sssRad * diffScale, float3(1.0e-4));
     float avgR = (sssRad.x + sssRad.y + sssRad.z) * (1.0 / 3.0);
-    float bumpW = clamp(1.0 - avgR * 9.0, 0.20, 0.55);
+    // Preserve high-frequency normal-mapped micro-relief on short-radius snow/ice while softening deep wax.
+    float bumpW = clamp(1.0 - avgR * 4.5, 0.45, 0.95);
 
     // Enter just inside the geometric surface along a cosine-weighted inward hemisphere.
     float3 pos = hitPos - ngIn * 5.0e-4;

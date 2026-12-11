@@ -2274,13 +2274,13 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
 
         float3 sssDiffLen_0 = float3((&kernelContext_23)->materials_0[mi_1 + 25U], (&kernelContext_23)->materials_0[mi_1 + 26U], (&kernelContext_23)->materials_0[mi_1 + 27U]) * rsqrt(max(_S165 - (float3(1.0f)  - exp(aSss_0 * (float3(-5.094059944152832f)  + aSss_0 * (float3(2.6118800640106201f)  - aSss_0 * float3(4.3180499076843262f) )))), float3(0.014999999664723873f) )) * float3(1.1499999761581421f) ;
         float _S173 = max(sssDiffLen_0.x, max(sssDiffLen_0.y, sssDiffLen_0.z));
-        float sssSoft_0 = clamp(sss_0 * (0.44999998807907104f + _S173 * 1.1000000238418579f), 0.0f, 0.85000002384185791f);
+        float sssSoft_0 = clamp(sss_0 * (0.18000000715255737f + _S173 * 0.64999997615814209f), 0.0f, 0.5f);
         float3 _S174 = normalize(mix(n_5, n_4, float3(sssSoft_0) ));
         if(sssSoft_0 > 0.0099999997764825821f)
         {
 
 #line 721
-            gbufNormal_0 = normalize(mix(n_5, n_4, float3((sssSoft_0 * 0.75f)) ));
+            gbufNormal_0 = normalize(mix(n_5, n_4, float3((sssSoft_0 * 0.55000001192092896f)) ));
 
 #line 721
         }

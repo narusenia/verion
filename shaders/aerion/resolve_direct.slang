@@ -716,11 +716,11 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         float3 sssAlpha = 1.0 - exp(aSss * (-5.09406 + aSss * (2.61188 - aSss * 4.31805)));
         sssDiffLen = sssRad * rsqrt(max(float3(1.0) - sssAlpha, float3(0.015))) * 1.15;
         sssDiffMax = max(sssDiffLen.x, max(sssDiffLen.y, sssDiffLen.z));
-        float sssSoft = clamp(sss * (0.45 + sssDiffMax * 1.1), 0.0, 0.85);
+        float sssSoft = clamp(sss * (0.18 + sssDiffMax * 0.65), 0.0, 0.50);
         nSss = normalize(lerp(n, nPreBump, sssSoft));
         if (sssSoft > 0.01)
         {
-            gbufNormal = normalize(lerp(n, nPreBump, sssSoft * 0.75));
+            gbufNormal = normalize(lerp(n, nPreBump, sssSoft * 0.55));
         }
         sssWrap = clamp(sss * (0.22 + 0.55 * sssDiffMax), 0.0, 0.55);
         sssRadNorm = sssDiffMax > 1.0e-5 ? (sssDiffLen / sssDiffMax) : float3(1.0);

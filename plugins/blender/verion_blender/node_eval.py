@@ -385,6 +385,12 @@ def blend_normals_rnm(base_rgba, detail_rgba, base_strength=1.0, detail_strength
     """Reoriented Normal Mapping blend of two tangent-space normal maps `(H, W, 4)`."""
     a, b = _match_shapes(base_rgba, detail_rgba)
     t = a[..., :3] * 2.0 - 1.0
+    # Remove constant DC XY tilt bias from baked tileable normal maps (e.g. PolyHaven snow maps
+    # whose average RGB is `(0.58, 0.59, 0.98)`) so high normal strengths preserve sharp micro-relief
+    # without tilting entire flat plateaus away from low grazing sunlight.
+    mean_xy = np.mean(t[..., :2], axis=(0, 1), keepdims=True)
+    if float(np.max(np.abs(mean_xy))) > 0.04:
+        t[..., :2] -= mean_xy
     t[..., :2] *= float(base_strength)
     t_len = np.maximum(np.linalg.norm(t, axis=2, keepdims=True), 1e-6)
     t = t / t_len
