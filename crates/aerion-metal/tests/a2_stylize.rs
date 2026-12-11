@@ -53,7 +53,7 @@ fn stylized_toon_compare_matches_verion_direct_stylized_look() {
     let ae_img = aerion_r.read_beauty();
     let phys_img = aerion_r.read_physical_beauty();
 
-    assert_eq!(timings.passes.len(), 4);
+    assert_eq!(timings.passes.len(), 6);
     let mut mae_sum = 0.0f64;
     let mut stylize_diff_sum = 0.0f64;
     let mut non_zero = 0usize;
@@ -121,11 +121,18 @@ fn renders_toon_compare_1080p_stylized_above_60fps() {
         t.cpu_ms,
         t.passes
     );
-    assert_eq!(t.passes.len(), 4);
-    assert_eq!(t.passes[0].name, "visibility");
-    assert_eq!(t.passes[1].name, "resolve_direct");
-    assert_eq!(t.passes[2].name, "stylize");
-    assert_eq!(t.passes[3].name, "postprocess");
+    let names: Vec<&str> = t.passes.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "cull_indirect",
+            "visibility",
+            "hiz_downsample",
+            "resolve_direct",
+            "stylize",
+            "postprocess",
+        ]
+    );
     assert!(
         t.total_gpu_ms > 0.0 && t.total_gpu_ms < FrameBudget::default().max_frame_ms(),
         "1080p stylized exceeded 60 FPS budget: {:.3} ms",

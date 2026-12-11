@@ -287,7 +287,7 @@ fn renders_cornell_box_1080p_above_60fps_with_pass_timings() {
         t.cpu_ms,
         t.passes
     );
-    assert_eq!(t.passes.len(), 2);
+    assert_eq!(t.passes.len(), 4);
     assert!(
         t.total_gpu_ms > 0.0 && t.total_gpu_ms < FrameBudget::default().max_frame_ms(),
         "1080p A1 exceeded 60 FPS budget: {:.3} ms",

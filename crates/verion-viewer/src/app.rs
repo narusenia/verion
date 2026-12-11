@@ -64,6 +64,10 @@ struct AerionState {
     renderer: Option<aerion_metal::AerionRenderer>,
     temporal: aerion_core::TemporalOptions,
     gi: aerion_core::GiOptions,
+    adaptive: aerion_core::AdaptiveQualityOptions,
+    scheduler: aerion_core::AdaptiveQualityScheduler,
+    gpu_culling: bool,
+    cull_stats: aerion_core::CullStats,
     beauty: Vec<[f32; 3]>,
     timings: Option<aerion_core::FrameTimings>,
     scene_dirty: bool,
@@ -382,6 +386,10 @@ impl App {
                 enabled: true,
                 ..aerion_core::GiOptions::default()
             },
+            adaptive: aerion_core::AdaptiveQualityOptions::default(),
+            scheduler: aerion_core::AdaptiveQualityScheduler::new(1.0, 1),
+            gpu_culling: true,
+            cull_stats: aerion_core::CullStats::default(),
             beauty: Vec::new(),
             timings: None,
             scene_dirty: true,
@@ -578,6 +586,8 @@ impl App {
         opts.multiscatter = self.multiscatter;
         opts.temporal = self.aerion.temporal;
         opts.gi = self.aerion.gi;
+        opts.gpu_culling = self.aerion.gpu_culling;
+        opts.hiz_culling = self.aerion.gpu_culling;
         opts.grade = verion_gpu::PostGrade {
             exposure: self.grade.exposure,
             saturation: self.grade.saturation,
@@ -589,8 +599,15 @@ impl App {
         };
         match renderer.render(rscene, &self.scene, opts) {
             Ok(timings) => {
+                let gpu_ms = timings.total_gpu_ms;
+                self.aerion.cull_stats = renderer.last_cull_stats();
                 self.aerion.timings = Some(timings);
                 self.aerion.beauty = renderer.read_beauty();
+                self.aerion.scheduler.record_and_adjust(
+                    gpu_ms,
+                    self.aerion.adaptive,
+                    &mut self.aerion.temporal,
+                );
                 self.aerion.remaining_frames = self.aerion.remaining_frames.saturating_sub(1);
                 let pixels = self.width as usize * self.height as usize;
                 let need_aovs = self.view != View::Beauty
@@ -1628,7 +1645,28 @@ impl App {
                 0.5..=1.0,
                 "lighting scale",
             );
-            if before_t != self.aerion.temporal || before_gi != self.aerion.gi {
+            ui.separator();
+            ui.checkbox(&mut self.aerion.adaptive.enabled, "Auto 60 FPS quality")
+                .on_hover_text(
+                    "Automatically adjust lighting scale and A-Trous passes to hold 60 FPS",
+                );
+            let before_cull = self.aerion.gpu_culling;
+            ui.checkbox(&mut self.aerion.gpu_culling, "GPU Frustum + Hi-Z culling");
+            let cs = self.aerion.cull_stats;
+            if cs.total_instances > 0 {
+                kv(
+                    ui,
+                    "instances",
+                    format!(
+                        "{} / {} (frust -{}, hiz -{})",
+                        cs.visible_instances, cs.total_instances, cs.frustum_culled, cs.hiz_culled
+                    ),
+                );
+            }
+            if before_t != self.aerion.temporal
+                || before_gi != self.aerion.gi
+                || before_cull != self.aerion.gpu_culling
+            {
                 if let Some(r) = self.aerion.renderer.as_mut() {
                     r.reset_temporal_history();
                 }

@@ -6,19 +6,20 @@
 use std::{cell::OnceCell, collections::HashMap, ptr::NonNull};
 
 use aerion_core::{
-    CompiledGraph, FrameTimings, GiOptions, PassId, PassKind, RenderGraph, ResourceId,
+    CompiledGraph, CullStats, FrameTimings, GiOptions, PassId, PassKind, RenderGraph, ResourceId,
     ResourceKind, TemporalOptions, TextureFormat, halton_jitter,
 };
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSRange, NSString};
 use objc2_metal::{
-    MTLArgumentEncoder, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer,
-    MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState,
-    MTLDevice, MTLFunction, MTLIndexType, MTLLibrary, MTLLoadAction, MTLPixelFormat,
-    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLArgumentEncoder, MTLBarrierScope, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor,
+    MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
+    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCullMode, MTLDepthStencilDescriptor,
+    MTLDepthStencilState, MTLDevice, MTLFunction, MTLIndexType, MTLLibrary, MTLLoadAction,
+    MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLResourceUsage,
-    MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage,
 };
 use verion_gpu::{
     Aovs, LightingAovs, PostGrade,
@@ -29,6 +30,8 @@ use verion_scene::Scene;
 
 use crate::{Error, MetalContext, MetalGraphExecutor, MetalRenderScene, Obj, upload_shared};
 
+const CULL_INDIRECT_MSL: &str = include_str!("../shaders/cull_indirect.metal");
+const HIZ_DOWNSAMPLE_MSL: &str = include_str!("../shaders/hiz_downsample.metal");
 const VBUFFER_MSL: &str = include_str!("../shaders/vbuffer.metal");
 const RESOLVE_GBUFFER_MSL: &str = include_str!("../shaders/resolve_gbuffer.metal");
 const RESOLVE_DIRECT_MSL: &str = include_str!("../shaders/resolve_direct.metal");
@@ -42,6 +45,7 @@ const STYLIZE_AMBIENT_MSL: &str =
 const STYLIZE_MSL: &str = include_str!("../../verion-gpu-metal/shaders/stylize.metal");
 const POSTPROCESS_MSL: &str = include_str!("../../verion-gpu-metal/shaders/postprocess.metal");
 
+const CULL_PARAM_WORDS: usize = 48;
 const RESOLVE_PARAM_WORDS: usize = 52;
 const GI_PARAM_WORDS: usize = 56;
 const GI_HASH_CAPACITY: u32 = 262_144;
@@ -73,6 +77,10 @@ pub struct RenderOptions {
     pub env_diffuse_scale: f32,
     /// Enable GGX multiple-scattering energy compensation.
     pub multiscatter: bool,
+    /// Enable GPU-driven frustum culling and Indirect Draw commands (A5).
+    pub gpu_culling: bool,
+    /// Enable previous-frame Hi-Z depth pyramid occlusion culling when `gpu_culling` is enabled (A5).
+    pub hiz_culling: bool,
 }
 
 impl RenderOptions {
@@ -90,6 +98,8 @@ impl RenderOptions {
             area_light_samples: 2,
             env_diffuse_scale: 1.0,
             multiscatter: true,
+            gpu_culling: true,
+            hiz_culling: true,
         }
     }
 }
@@ -108,6 +118,7 @@ struct GraphKey {
     height: u32,
     low_w: u32,
     low_h: u32,
+    cull: bool,
     gi: bool,
     temporal: bool,
     atrous: bool,
@@ -121,7 +132,9 @@ struct FrameGraph {
     compiled: CompiledGraph,
     depth: ResourceId,
     vbuf: ResourceId,
+    p_cull: Option<PassId>,
     p_vis: PassId,
+    p_hiz: Option<PassId>,
     p_gbuf: Option<PassId>,
     p_resolve: PassId,
     p_gi_trace: Option<PassId>,
@@ -131,6 +144,72 @@ struct FrameGraph {
     p_upsample: Option<PassId>,
     p_stylize: Option<PassId>,
     p_post: Option<PassId>,
+}
+
+struct CullPipelines {
+    cull: Obj<dyn MTLComputePipelineState>,
+    hiz: Obj<dyn MTLComputePipelineState>,
+}
+
+impl CullPipelines {
+    fn new(ctx: &MetalContext) -> Result<Self, Error> {
+        Ok(Self {
+            cull: compile_compute(ctx, CULL_INDIRECT_MSL, "cull_indirect")?,
+            hiz: compile_compute(ctx, HIZ_DOWNSAMPLE_MSL, "hiz_downsample")?,
+        })
+    }
+}
+
+/// Conservative max-depth `R32Float` Hi-Z mip pyramid built from the Visibility Buffer depth.
+struct HiZPyramid {
+    tex: Obj<dyn MTLTexture>,
+    mips: Vec<(u32, u32, Obj<dyn MTLTexture>)>,
+    width: u32,
+    height: u32,
+}
+
+impl HiZPyramid {
+    fn allocate(ctx: &MetalContext, screen_w: u32, screen_h: u32) -> Result<Self, Error> {
+        let width = (screen_w / 2).max(1);
+        let height = (screen_h / 2).max(1);
+        let mip_count = (width.max(height).ilog2() + 1) as usize;
+        let desc = MTLTextureDescriptor::new();
+        desc.setPixelFormat(MTLPixelFormat::R32Float);
+        // SAFETY: `width`, `height`, and `mip_count` are positive (`>= 1`).
+        unsafe {
+            desc.setWidth(width as usize);
+            desc.setHeight(height as usize);
+            desc.setMipmapLevelCount(mip_count);
+        }
+        desc.setStorageMode(MTLStorageMode::Private);
+        desc.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
+        let tex = ctx
+            .device()
+            .newTextureWithDescriptor(&desc)
+            .ok_or(Error::Resource("hiz pyramid"))?;
+        let mut mips = Vec::with_capacity(mip_count);
+        for level in 0..mip_count {
+            let mw = (width >> level).max(1);
+            let mh = (height >> level).max(1);
+            // SAFETY: `level < mip_count` and single slice `0..1` on a 2D texture.
+            let view = unsafe {
+                tex.newTextureViewWithPixelFormat_textureType_levels_slices(
+                    MTLPixelFormat::R32Float,
+                    MTLTextureType::Type2D,
+                    NSRange::new(level, 1),
+                    NSRange::new(0, 1),
+                )
+            }
+            .ok_or(Error::Resource("hiz mip view"))?;
+            mips.push((mw, mh, view));
+        }
+        Ok(Self {
+            tex,
+            mips,
+            width,
+            height,
+        })
+    }
 }
 
 struct GbufSet {
@@ -214,6 +293,8 @@ struct FrameOutputs {
     /// Stylization scratch (`StorageModePrivate`) and final postprocessed output.
     out_color: Obj<dyn MTLBuffer>,
     out_beauty: Obj<dyn MTLBuffer>,
+    /// Conservative max-depth Hi-Z pyramid for GPU occlusion culling (A5).
+    hiz: HiZPyramid,
 }
 
 impl FrameOutputs {
@@ -319,6 +400,7 @@ impl FrameOutputs {
             final_lighting,
             out_color,
             out_beauty,
+            hiz: HiZPyramid::allocate(ctx, width, height)?,
         })
     }
 }
@@ -482,6 +564,12 @@ pub struct AerionRenderer {
     stylize_pipes: OnceCell<Result<StylizePipelines, Error>>,
     temporal_pipes: OnceCell<Result<TemporalPipelines, Error>>,
     gi_pipes: OnceCell<Result<GiPipelines, Error>>,
+    cull_pipes: OnceCell<Result<CullPipelines, Error>>,
+    indirect_args: Option<(usize, Obj<dyn MTLBuffer>)>,
+    cull_counters: Obj<dyn MTLBuffer>,
+    last_view_proj: Option<[[f32; 4]; 4]>,
+    hiz_valid: bool,
+    last_cull_stats: CullStats,
     gi_cache: Option<GiCacheBuffers>,
     clear_gi_cache: bool,
     gi_fast_decay_frames: u32,
@@ -548,6 +636,7 @@ impl AerionRenderer {
             .map_err(|e| Error::Shader(e.to_string()))?;
 
         let dummy_stats = upload_shared::<u32>(ctx, &[])?;
+        let cull_counters = upload_shared::<u32>(ctx, &[0u32; 4])?;
 
         Ok(Self {
             ctx: ctx.clone(),
@@ -564,6 +653,12 @@ impl AerionRenderer {
             stylize_pipes: OnceCell::new(),
             temporal_pipes: OnceCell::new(),
             gi_pipes: OnceCell::new(),
+            cull_pipes: OnceCell::new(),
+            indirect_args: None,
+            cull_counters,
+            last_view_proj: None,
+            hiz_valid: false,
+            last_cull_stats: CullStats::default(),
             gi_cache: None,
             clear_gi_cache: true,
             gi_fast_decay_frames: 0,
@@ -585,8 +680,15 @@ impl AerionRenderer {
     pub fn reset_temporal_history(&mut self) {
         self.has_history = false;
         self.last_view = None;
+        self.last_view_proj = None;
+        self.hiz_valid = false;
         self.clear_gi_cache = true;
         self.frame_index = 0;
+    }
+
+    /// Returns the GPU frustum / Hi-Z occlusion culling counts recorded during the last frame.
+    pub fn last_cull_stats(&self) -> CullStats {
+        self.last_cull_stats
     }
 
     /// Executes one frame of Aerion's pipeline and returns exact per-pass GPU timings.
@@ -603,6 +705,7 @@ impl AerionRenderer {
         }
         let (low_w, low_h) = opts.temporal.internal_size(w, h);
         let upscaling = low_w != w || low_h != h;
+        let cull_on = opts.gpu_culling && !rscene.draw_items().is_empty();
         let gi_on = opts.gi.enabled;
         let temporal_on = opts.temporal.enabled;
         let compose = temporal_on || upscaling;
@@ -618,11 +721,32 @@ impl AerionRenderer {
             low_w,
             low_h,
             opts.write_lighting,
+            cull_on,
             gi_on,
             temporal_on,
             atrous_iters > 0,
             opts.stylized,
         )?;
+        if cull_on {
+            self.cull_pipes
+                .get_or_init(|| CullPipelines::new(&self.ctx))
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let inst_count = rscene.draw_items().len();
+            let need_args = self
+                .indirect_args
+                .as_ref()
+                .is_none_or(|(cap, _)| *cap < inst_count);
+            if need_args {
+                let cap = inst_count.next_power_of_two().max(64);
+                let buf = alloc_private(&self.ctx, cap * 5 * size_of::<u32>())?;
+                self.indirect_args = Some((cap, buf));
+            }
+            // SAFETY: `cull_counters` is a 16-byte `StorageModeShared` buffer and no GPU work is active.
+            unsafe {
+                std::ptr::write_bytes(self.cull_counters.contents().as_ptr().cast::<u32>(), 0, 4);
+            }
+        }
 
         let tex_rev = rscene.textures().rev();
         if self
@@ -738,9 +862,28 @@ impl AerionRenderer {
             self.last_scene_rev != 0 && self.last_scene_rev != rscene.lighting_rev();
         if lighting_changed {
             self.has_history = false;
+            self.hiz_valid = false;
             self.clear_gi_cache = true;
             self.gi_fast_decay_frames = 4;
         }
+        let cull_params: [u32; CULL_PARAM_WORDS] = if cull_on {
+            let outs_ref = self.outputs.as_ref().unwrap();
+            let use_hiz = opts.hiz_culling && self.hiz_valid && self.last_view_proj.is_some();
+            let prev_vp = self.last_view_proj.unwrap_or(cam_mats.view_proj);
+            build_cull_params(
+                &cam_mats,
+                &prev_vp,
+                rscene.draw_items().len() as u32,
+                true,
+                use_hiz,
+                outs_ref.hiz.width,
+                outs_ref.hiz.height,
+                outs_ref.hiz.mips.len() as u32,
+                2.0e-5,
+            )
+        } else {
+            [0; CULL_PARAM_WORDS]
+        };
         let gi_cache_decay = if self.gi_fast_decay_frames > 0 {
             opts.gi.cache_decay.min(0.45)
         } else {
@@ -829,6 +972,9 @@ impl AerionRenderer {
         let resolve_pipe = &self.resolve_pipe;
         let gi_pipes = self.gi_pipes.get().and_then(|r| r.as_ref().ok());
         let gi_cache = self.gi_cache.as_ref();
+        let cull_pipes = self.cull_pipes.get().and_then(|r| r.as_ref().ok());
+        let indirect_args = self.indirect_args.as_ref().map(|(_, b)| b);
+        let cull_counters = &self.cull_counters;
         let temp_pipes = self.temporal_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_pipes = self.stylize_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_tables = self.stylize_tables.as_ref();
@@ -836,7 +982,42 @@ impl AerionRenderer {
         let empty_ext = HashMap::new();
 
         let timings = self.executor.execute(&fg.compiled, &empty_ext, |pass| {
-            if pass.pass_id == fg.p_vis {
+            if Some(pass.pass_id) == fg.p_cull {
+                let pipes = cull_pipes.ok_or(Error::Resource("cull pipelines"))?;
+                let ind_buf = indirect_args.ok_or(Error::Resource("indirect args"))?;
+                let inst_count = rscene.draw_items().len();
+                let enc = pass
+                    .cmd
+                    .computeCommandEncoder()
+                    .ok_or(Error::Resource("compute encoder"))?;
+                enc.setComputePipelineState(&pipes.cull);
+                // SAFETY: buffer(0..4) and texture(0) match `cull_indirect.metal`.
+                unsafe {
+                    enc.setBytes_length_atIndex(
+                        NonNull::from(&cull_params).cast(),
+                        size_of_val(&cull_params),
+                        0,
+                    );
+                    enc.setBuffer_offset_atIndex(Some(rscene.gpu_draw_items()), 0, 1);
+                    enc.setBuffer_offset_atIndex(Some(rscene.instance_bounds()), 0, 2);
+                    enc.setBuffer_offset_atIndex(Some(ind_buf), 0, 3);
+                    enc.setBuffer_offset_atIndex(Some(cull_counters), 0, 4);
+                    enc.setTexture_atIndex(Some(&outs.hiz.tex), 0);
+                }
+                enc.dispatchThreads_threadsPerThreadgroup(
+                    MTLSize {
+                        width: inst_count.max(1),
+                        height: 1,
+                        depth: 1,
+                    },
+                    MTLSize {
+                        width: 64,
+                        height: 1,
+                        depth: 1,
+                    },
+                );
+                enc.endEncoding();
+            } else if pass.pass_id == fg.p_vis {
                 let rpd = MTLRenderPassDescriptor::renderPassDescriptor();
                 // SAFETY: color attachment 0 always exists on a newly allocated descriptor.
                 let ca0 = unsafe { rpd.colorAttachments().objectAtIndexedSubscript(0) };
@@ -884,23 +1065,77 @@ impl AerionRenderer {
                 rscene.textures().use_resources_render(&enc);
 
                 let idx_buf = rscene.indices();
-                for item in rscene.draw_items() {
-                    if item.index_count == 0 {
-                        continue;
+                if cull_on {
+                    let ind_buf = indirect_args.ok_or(Error::Resource("indirect args"))?;
+                    let n = rscene.draw_items().len();
+                    for i in 0..n {
+                        // SAFETY: `ind_buf` holds `n` valid 20-byte `MTLDrawIndexedPrimitivesIndirectArguments`
+                        // entries populated by `cull_indirect`, referencing valid ranges of `idx_buf`.
+                        unsafe {
+                            enc.drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(
+                                MTLPrimitiveType::Triangle,
+                                MTLIndexType::UInt32,
+                                idx_buf,
+                                0,
+                                ind_buf,
+                                i * 5 * size_of::<u32>(),
+                            );
+                        }
                     }
-                    // SAFETY: index ranges were packed from valid mesh indices.
+                } else {
+                    for item in rscene.draw_items() {
+                        if item.index_count == 0 {
+                            continue;
+                        }
+                        // SAFETY: index ranges were packed from valid mesh indices.
+                        unsafe {
+                            enc.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
+                                MTLPrimitiveType::Triangle,
+                                item.index_count as usize,
+                                MTLIndexType::UInt32,
+                                idx_buf,
+                                (item.index_offset as usize) * size_of::<u32>(),
+                                1,
+                                0,
+                                item.instance_index as usize,
+                            );
+                        }
+                    }
+                }
+                enc.endEncoding();
+            } else if Some(pass.pass_id) == fg.p_hiz {
+                let pipes = cull_pipes.ok_or(Error::Resource("cull pipelines"))?;
+                let depth_tex = pass.resources.texture(fg.depth)?;
+                let enc = pass
+                    .cmd
+                    .computeCommandEncoder()
+                    .ok_or(Error::Resource("compute encoder"))?;
+                enc.setComputePipelineState(&pipes.hiz);
+                let mut src_w = w;
+                let mut src_h = h;
+                for (level, &(mw, mh, ref dst_view)) in outs.hiz.mips.iter().enumerate() {
+                    let src_tex: &ProtocolObject<dyn MTLTexture> = if level == 0 {
+                        depth_tex
+                    } else {
+                        &outs.hiz.mips[level - 1].2
+                    };
+                    let hp: [u32; 4] = [mw, mh, src_w, src_h];
+                    // SAFETY: buffer(0) and texture(0..1) match `hiz_downsample.metal`.
                     unsafe {
-                        enc.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
-                            MTLPrimitiveType::Triangle,
-                            item.index_count as usize,
-                            MTLIndexType::UInt32,
-                            idx_buf,
-                            (item.index_offset as usize) * size_of::<u32>(),
-                            1,
+                        enc.setBytes_length_atIndex(
+                            NonNull::from(&hp).cast(),
+                            size_of_val(&hp),
                             0,
-                            item.instance_index as usize,
                         );
+                        enc.setTexture_atIndex(Some(src_tex), 0);
+                        enc.setTexture_atIndex(Some(dst_view), 1);
                     }
+                    dispatch_2d(&enc, mw, mh);
+                    if level + 1 < outs.hiz.mips.len() {
+                        enc.memoryBarrierWithScope(MTLBarrierScope::Textures);
+                    }
+                    src_w = mw;
+                    src_h = mh;
                 }
                 enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_gbuf {
@@ -1334,6 +1569,29 @@ impl AerionRenderer {
         self.last_gbuf_slot = cur_slot;
         self.last_view = Some(*rscene.view());
         self.last_scene_rev = rscene.lighting_rev();
+        if cull_on {
+            // SAFETY: `cull_counters` is 16 bytes `StorageModeShared` and command buffer completed.
+            let c = unsafe {
+                std::slice::from_raw_parts(self.cull_counters.contents().as_ptr().cast::<u32>(), 4)
+            };
+            self.last_cull_stats = CullStats {
+                total_instances: c[0],
+                visible_instances: c[1],
+                frustum_culled: c[2],
+                hiz_culled: c[3],
+            };
+            self.last_view_proj = Some(cam_mats.view_proj);
+            self.hiz_valid = true;
+        } else {
+            let n = rscene.draw_items().len() as u32;
+            self.last_cull_stats = CullStats {
+                total_instances: n,
+                visible_instances: n,
+                frustum_culled: 0,
+                hiz_culled: 0,
+            };
+            self.hiz_valid = false;
+        }
         if gi_on {
             self.clear_gi_cache = false;
             self.gi_fast_decay_frames = self.gi_fast_decay_frames.saturating_sub(1);
@@ -1449,6 +1707,7 @@ impl AerionRenderer {
         low_w: u32,
         low_h: u32,
         write_lighting: bool,
+        cull: bool,
         gi: bool,
         temporal: bool,
         atrous: bool,
@@ -1461,6 +1720,7 @@ impl AerionRenderer {
             height,
             low_w,
             low_h,
+            cull,
             gi,
             temporal,
             atrous,
@@ -1470,6 +1730,13 @@ impl AerionRenderer {
         };
         if self.graph.as_ref().is_none_or(|g| g.key != key) {
             let mut g = RenderGraph::new();
+            let (p_cull, cull_tok) = if cull {
+                let tok = g.add_transient("indirect_args", ResourceKind::Buffer { bytes: 4 });
+                let p = g.add_pass("cull_indirect", PassKind::Compute, vec![], vec![tok]);
+                (Some(p), Some(tok))
+            } else {
+                (None, None)
+            };
             let depth = g.add_transient(
                 "depth",
                 ResourceKind::Texture {
@@ -1486,7 +1753,13 @@ impl AerionRenderer {
                     height,
                 },
             );
-            let p_vis = g.add_pass("visibility", PassKind::Raster, vec![], vec![depth, vbuf]);
+            let vis_reads: Vec<_> = cull_tok.into_iter().collect();
+            let p_vis = g.add_pass("visibility", PassKind::Raster, vis_reads, vec![depth, vbuf]);
+            let p_hiz = if cull {
+                Some(g.add_pass("hiz_downsample", PassKind::Compute, vec![depth], vec![]))
+            } else {
+                None
+            };
 
             let hi_gbuf_tok = if upscale {
                 Some(g.add_transient("hi_gbuf", ResourceKind::Buffer { bytes: 4 }))
@@ -1573,7 +1846,9 @@ impl AerionRenderer {
                 compiled,
                 depth,
                 vbuf,
+                p_cull,
                 p_vis,
+                p_hiz,
                 p_gbuf,
                 p_resolve,
                 p_gi_trace,
@@ -1608,6 +1883,7 @@ impl AerionRenderer {
                 stylized,
             )?);
             self.has_history = false;
+            self.hiz_valid = false;
             self.cur_slot = 0;
         }
         Ok(())
@@ -1856,6 +2132,40 @@ fn compile_compute(
     ctx.device()
         .newComputePipelineStateWithFunction_error(&func)
         .map_err(|e| Error::Shader(e.to_string()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cull_params(
+    cam_mats: &aerion_core::CameraMatrices,
+    prev_vp: &[[f32; 4]; 4],
+    instance_count: u32,
+    enable_frustum: bool,
+    enable_hiz: bool,
+    hiz_w: u32,
+    hiz_h: u32,
+    hiz_mips: u32,
+    hiz_bias: f32,
+) -> [u32; CULL_PARAM_WORDS] {
+    let mut p = [0u32; CULL_PARAM_WORDS];
+    let planes = cam_mats.frustum_planes();
+    for (pi, pl) in planes.iter().enumerate() {
+        for c in 0..4 {
+            p[pi * 4 + c] = pl[c].to_bits();
+        }
+    }
+    for (col, v) in prev_vp.iter().enumerate() {
+        for row in 0..4 {
+            p[24 + col * 4 + row] = v[row].to_bits();
+        }
+    }
+    p[40] = instance_count;
+    p[41] = u32::from(enable_frustum);
+    p[42] = u32::from(enable_hiz);
+    p[43] = hiz_w;
+    p[44] = hiz_h;
+    p[45] = hiz_mips;
+    p[46] = hiz_bias.to_bits();
+    p
 }
 
 #[allow(clippy::too_many_arguments)]

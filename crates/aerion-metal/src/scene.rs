@@ -1,6 +1,6 @@
 //! GPU-resident scene representation synced differentially from `verion_scene::Scene`.
 
-use aerion_core::{CameraMatrices, DrawItem, SceneSyncReport};
+use aerion_core::{CameraMatrices, DrawItem, InstanceBounds, SceneSyncReport};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
 use verion_gpu::pack::{self, MeshRange, SceneInfo, View};
@@ -23,7 +23,10 @@ pub struct MetalRenderScene {
     tlas: Tlas,
     blases: Vec<Blas>,
     meshes: Vec<MeshRange>,
+    mesh_bounds: Vec<([f32; 3], [f32; 3])>,
     draw_items: Vec<DrawItem>,
+    gpu_draw_items: Obj<dyn MTLBuffer>,
+    instance_bounds: Obj<dyn MTLBuffer>,
     triangle_count: usize,
     texture_images: Vec<usize>,
     env_key: Option<(usize, u32)>,
@@ -82,7 +85,11 @@ impl MetalRenderScene {
         let tlas = Tlas::build(ctx, &blas_refs, &tlas_instances)?;
         let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images, tex_rev)?;
 
+        let mesh_bounds = compute_mesh_bounds(scene);
         let (draw_items, triangle_count) = build_draw_items(scene, &packed.meshes);
+        let gpu_draw_items = upload_shared(ctx, &pack_gpu_draw_items(&draw_items))?;
+        let instance_bounds =
+            upload_shared(ctx, &build_instance_bounds(&draw_items, &mesh_bounds))?;
         let blas_count = blases.len();
         let mesh_count = scene.meshes().len();
         let instance_count = draw_items.len();
@@ -99,7 +106,10 @@ impl MetalRenderScene {
             tlas,
             blases,
             meshes: packed.meshes,
+            mesh_bounds,
             draw_items,
+            gpu_draw_items,
+            instance_bounds,
             triangle_count,
             texture_images: packed.texture_images,
             env_key: pack::env_key(scene),
@@ -229,7 +239,14 @@ impl MetalRenderScene {
                 }
                 report.bytes_uploaded += r.vertex_count as usize * 36;
                 self.blases[m] = Blas::build(&self.ctx, mesh.positions(), mesh.indices())?;
+                self.mesh_bounds[m] = mesh_aabb(mesh.positions());
                 report.blases_rebuilt += 1;
+            }
+            if !plan.instances {
+                self.instance_bounds = upload_shared(
+                    &self.ctx,
+                    &build_instance_bounds(&self.draw_items, &self.mesh_bounds),
+                )?;
             }
         } else {
             self.prev_positions = None;
@@ -299,6 +316,9 @@ impl MetalRenderScene {
             report.bytes_uploaded += size_of_val(&table[..]);
             self.instances = upload_shared(&self.ctx, &table)?;
             let (items, tris) = build_draw_items(scene, &self.meshes);
+            self.gpu_draw_items = upload_shared(&self.ctx, &pack_gpu_draw_items(&items))?;
+            self.instance_bounds =
+                upload_shared(&self.ctx, &build_instance_bounds(&items, &self.mesh_bounds))?;
             self.draw_items = items;
             self.triangle_count = tris;
             report.instances = self.draw_items.len();
@@ -326,6 +346,16 @@ impl MetalRenderScene {
 
     pub fn draw_items(&self) -> &[DrawItem] {
         &self.draw_items
+    }
+
+    /// Packed 4-word GPU draw descriptors (`[index_count, index_offset, vertex_offset, instance_index]`).
+    pub fn gpu_draw_items(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.gpu_draw_items
+    }
+
+    /// Conservative world-space AABBs (`InstanceBounds`, 32 bytes/instance) for GPU frustum/Hi-Z culling.
+    pub fn instance_bounds(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self.instance_bounds
     }
 
     pub fn mesh_count(&self) -> usize {
@@ -494,4 +524,53 @@ fn build_draw_items(scene: &Scene, meshes: &[MeshRange]) -> (Vec<DrawItem>, usiz
         });
     }
     (items, triangles)
+}
+
+fn mesh_aabb(positions: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
+    if positions.is_empty() {
+        return ([0.0; 3], [0.0; 3]);
+    }
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for p in positions {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    (lo, hi)
+}
+
+fn compute_mesh_bounds(scene: &Scene) -> Vec<([f32; 3], [f32; 3])> {
+    scene
+        .meshes()
+        .iter()
+        .map(|m| mesh_aabb(m.positions()))
+        .collect()
+}
+
+fn pack_gpu_draw_items(items: &[DrawItem]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(items.len() * 4);
+    for it in items {
+        out.extend_from_slice(&[
+            it.index_count,
+            it.index_offset,
+            it.vertex_offset,
+            it.instance_index,
+        ]);
+    }
+    out
+}
+
+fn build_instance_bounds(
+    items: &[DrawItem],
+    mesh_bounds: &[([f32; 3], [f32; 3])],
+) -> Vec<InstanceBounds> {
+    items
+        .iter()
+        .map(|it| {
+            let (lo, hi) = mesh_bounds[it.mesh_index as usize];
+            InstanceBounds::from_local_aabb(lo, hi, &it.transform)
+        })
+        .collect()
 }

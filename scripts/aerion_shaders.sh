@@ -12,7 +12,7 @@ slangc shaders/aerion/vbuffer.slang \
   -entry fsMain -stage fragment \
   -o "$metal/vbuffer.metal"
 
-for name in resolve_gbuffer resolve_direct gi_trace gi_cache_resolve svgf_temporal svgf_atrous upsample_lighting; do
+for name in cull_indirect hiz_downsample resolve_gbuffer resolve_direct gi_trace gi_cache_resolve svgf_temporal svgf_atrous upsample_lighting; do
   slangc "shaders/aerion/$name.slang" \
     -target metal \
     -entry "$name" -stage compute \

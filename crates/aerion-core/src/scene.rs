@@ -113,6 +113,194 @@ impl FrameBudget {
     }
 }
 
+/// World-space axis-aligned bounding box of one scene instance, padded to 32 bytes for GPU upload.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InstanceBounds {
+    pub min_xyz: [f32; 3],
+    pub _pad0: f32,
+    pub max_xyz: [f32; 3],
+    pub _pad1: f32,
+}
+
+impl InstanceBounds {
+    /// Computes the conservative world-space AABB of a local-space `[min, max]` box transformed by
+    /// a row-major 3x4 affine `Transform`.
+    pub fn from_local_aabb(local_min: [f32; 3], local_max: [f32; 3], xform: &Transform) -> Self {
+        let mut wmin = [f32::INFINITY; 3];
+        let mut wmax = [f32::NEG_INFINITY; 3];
+        for i in 0..8 {
+            let lx = if (i & 1) != 0 {
+                local_max[0]
+            } else {
+                local_min[0]
+            };
+            let ly = if (i & 2) != 0 {
+                local_max[1]
+            } else {
+                local_min[1]
+            };
+            let lz = if (i & 4) != 0 {
+                local_max[2]
+            } else {
+                local_min[2]
+            };
+            for r in 0..3 {
+                let v = xform[r][0] * lx + xform[r][1] * ly + xform[r][2] * lz + xform[r][3];
+                wmin[r] = wmin[r].min(v);
+                wmax[r] = wmax[r].max(v);
+            }
+        }
+        Self {
+            min_xyz: wmin,
+            _pad0: 0.0,
+            max_xyz: wmax,
+            _pad1: 0.0,
+        }
+    }
+}
+
+/// GPU culling counters reported by the `cull_indirect` pass (A5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CullStats {
+    pub total_instances: u32,
+    pub visible_instances: u32,
+    pub frustum_culled: u32,
+    pub hiz_culled: u32,
+}
+
+/// Configuration for Aerion's Frame-Budget Adaptive Quality Scheduler (A5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdaptiveQualityOptions {
+    pub enabled: bool,
+    pub target_fps: f32,
+    pub min_render_scale: f32,
+    pub max_render_scale: f32,
+    pub allow_atrous_scaling: bool,
+}
+
+impl Default for AdaptiveQualityOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            target_fps: 60.0,
+            min_render_scale: 0.5,
+            max_render_scale: 1.0,
+            allow_atrous_scaling: true,
+        }
+    }
+}
+
+/// Smooth EMA + hysteresis scheduler that adjusts Aerion's internal lighting `render_scale` and
+/// optional A-Trous pass count to hold the target frame budget without frame-to-frame oscillation.
+#[derive(Clone, Debug)]
+pub struct AdaptiveQualityScheduler {
+    ema_gpu_ms: f64,
+    cooldown: u32,
+    current_scale: f32,
+    current_atrous: u32,
+    base_atrous: u32,
+}
+
+impl Default for AdaptiveQualityScheduler {
+    fn default() -> Self {
+        Self::new(1.0, 1)
+    }
+}
+
+impl AdaptiveQualityScheduler {
+    pub fn new(initial_scale: f32, base_atrous: u32) -> Self {
+        Self {
+            ema_gpu_ms: 0.0,
+            cooldown: 0,
+            current_scale: initial_scale.clamp(0.5, 1.0),
+            current_atrous: base_atrous,
+            base_atrous,
+        }
+    }
+
+    pub fn ema_gpu_ms(&self) -> f64 {
+        self.ema_gpu_ms
+    }
+
+    pub fn current_scale(&self) -> f32 {
+        self.current_scale
+    }
+
+    pub fn current_atrous(&self) -> u32 {
+        self.current_atrous
+    }
+
+    /// Feeds the measured GPU frame time (`gpu_ms`) and updates `temporal` when enabled.
+    /// Returns `true` if `temporal` changed (caller should note internal resolution changes).
+    pub fn record_and_adjust(
+        &mut self,
+        gpu_ms: f64,
+        opts: AdaptiveQualityOptions,
+        temporal: &mut TemporalOptions,
+    ) -> bool {
+        if !gpu_ms.is_finite() || gpu_ms <= 0.0 {
+            return false;
+        }
+        self.ema_gpu_ms = if self.ema_gpu_ms <= 0.0 {
+            gpu_ms
+        } else {
+            self.ema_gpu_ms * 0.75 + gpu_ms * 0.25
+        };
+        if !opts.enabled {
+            return false;
+        }
+        let budget_ms = FrameBudget {
+            target_fps: opts.target_fps,
+        }
+        .max_frame_ms();
+        let min_s = opts.min_render_scale.clamp(0.5, 1.0);
+        let max_s = opts.max_render_scale.clamp(min_s, 1.0);
+        self.current_scale = temporal.render_scale.clamp(min_s, max_s);
+
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return false;
+        }
+
+        let mut changed = false;
+        if self.ema_gpu_ms > budget_ms * 1.06 {
+            // Over budget: step internal lighting scale down first, then reduce A-Trous passes.
+            let next_scale = ((self.current_scale - 0.08).max(min_s) * 100.0).round() / 100.0;
+            if (next_scale - self.current_scale).abs() > 1e-3 {
+                self.current_scale = next_scale;
+                temporal.render_scale = next_scale;
+                changed = true;
+            } else if opts.allow_atrous_scaling && temporal.atrous_iterations > 0 {
+                temporal.atrous_iterations -= 1;
+                self.current_atrous = temporal.atrous_iterations;
+                changed = true;
+            }
+            if changed {
+                self.cooldown = 4;
+            }
+        } else if self.ema_gpu_ms < budget_ms * 0.78 {
+            // Generous headroom: restore A-Trous passes first, then step lighting scale up.
+            if opts.allow_atrous_scaling && temporal.atrous_iterations < self.base_atrous {
+                temporal.atrous_iterations += 1;
+                self.current_atrous = temporal.atrous_iterations;
+                changed = true;
+            } else {
+                let next_scale = ((self.current_scale + 0.05).min(max_s) * 100.0).round() / 100.0;
+                if (next_scale - self.current_scale).abs() > 1e-3 {
+                    self.current_scale = next_scale;
+                    temporal.render_scale = next_scale;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.cooldown = 8;
+            }
+        }
+        changed
+    }
+}
+
 /// One indexed mesh instance draw item (ready for both direct indexed draws in A1 and indirect
 /// GPU-driven draws / frustum culling in A5).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -211,6 +399,31 @@ impl CameraMatrices {
         let iw = 1.0 / w;
         [x * iw, y * iw, z * iw]
     }
+
+    /// Extracts the 6 inward-pointing normalized view-frustum planes `(a, b, c, d)` (`a*x+b*y+c*z+d >= 0`
+    /// inside) from column-major `view_proj` for Metal/Vulkan `[0, 1]` Z NDC (Gribb-Hartmann).
+    pub fn frustum_planes(&self) -> [[f32; 4]; 6] {
+        let m = &self.view_proj;
+        let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]];
+        let r0 = row(0);
+        let r1 = row(1);
+        let r2 = row(2);
+        let r3 = row(3);
+        let add = |a: [f32; 4], b: [f32; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+        let sub = |a: [f32; 4], b: [f32; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+        let norm = |p: [f32; 4]| {
+            let len = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-8);
+            [p[0] / len, p[1] / len, p[2] / len, p[3] / len]
+        };
+        [
+            norm(add(r3, r0)), // left:   x >= -w
+            norm(sub(r3, r0)), // right:  x <=  w
+            norm(add(r3, r1)), // bottom: y >= -w
+            norm(sub(r3, r1)), // top:    y <=  w
+            norm(r2),          // near:   z >=  0  (Metal/Vulkan [0, 1] depth)
+            norm(sub(r3, r2)), // far:    z <=  w
+        ]
+    }
 }
 
 /// Inverts a row-major 3x4 rigid camera-to-world transform into a column-major 4x4 world-to-camera matrix.
@@ -286,5 +499,56 @@ mod tests {
         ];
         assert!((pxj[0] - px0[0] - j[0]).abs() < 1e-3);
         assert!((pxj[1] - px0[1] - j[1]).abs() < 1e-3);
+    }
+
+    #[test]
+    fn frustum_planes_accept_visible_points_and_reject_outside_points() {
+        let mut cam = Camera::default();
+        cam.transform[2][3] = 5.0; // eye at (0, 0, 5) looking down -Z
+        let m = CameraMatrices::from_camera(&cam, 1920, 1080, 0.1, 100.0);
+        let planes = m.frustum_planes();
+        let inside = |p: [f32; 3]| {
+            planes
+                .iter()
+                .all(|pl| pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] + pl[3] >= 0.0)
+        };
+        assert!(inside([0.0, 0.0, 0.0]));
+        assert!(inside([0.5, -0.5, -10.0]));
+        assert!(!inside([0.0, 0.0, 6.0])); // behind camera
+        assert!(!inside([0.0, 0.0, -100.0])); // beyond far plane
+        assert!(!inside([50.0, 0.0, 0.0])); // far right of frustum
+    }
+
+    #[test]
+    fn adaptive_quality_scheduler_scales_down_over_budget_and_recovers() {
+        let mut sched = AdaptiveQualityScheduler::new(1.0, 2);
+        let opts = AdaptiveQualityOptions {
+            enabled: true,
+            target_fps: 60.0,
+            min_render_scale: 0.5,
+            max_render_scale: 1.0,
+            allow_atrous_scaling: true,
+        };
+        let mut temp = TemporalOptions {
+            enabled: true,
+            atrous_iterations: 2,
+            render_scale: 1.0,
+            ..TemporalOptions::default()
+        };
+        // Simulate sustained overload (25 ms > 16.67 ms budget)
+        for _ in 0..40 {
+            sched.record_and_adjust(25.0, opts, &mut temp);
+        }
+        assert!(temp.render_scale < 0.7, "scale={}", temp.render_scale);
+        // Simulate generous headroom (6 ms < 16.67 ms * 0.78)
+        for _ in 0..120 {
+            sched.record_and_adjust(6.0, opts, &mut temp);
+        }
+        assert!(
+            temp.render_scale > 0.9,
+            "recovered scale={}",
+            temp.render_scale
+        );
+        assert_eq!(temp.atrous_iterations, 2);
     }
 }
