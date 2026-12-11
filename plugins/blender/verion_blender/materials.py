@@ -192,10 +192,7 @@ class Converter:
         disp_nm = node_eval.height_to_normal(h, strength=strength, distance=abs(scale) * 2.5, invert=scale < 0.0)
         if self._normal_px is not None:
             base_str = float(p.get("normal_scale", 1.0))
-            # Preserve strong artist normal-map relief (DC XY tilt bias is removed inside
-            # `blend_normals_rnm`), so grazing plateaus stay sunlit while steep ridges keep deep crevices.
-            eff_base = min(base_str, 5.5)
-            merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=eff_base, detail_strength=1.0)
+            merged = node_eval.blend_normals_rnm(self._normal_px, disp_nm, base_strength=base_str, detail_strength=1.0)
             self._normal_px = merged
             p["normal_texture"] = self.scene.add_image(merged)
             p["normal_scale"] = 1.0
@@ -633,15 +630,22 @@ class Converter:
             strength = float(n.inputs["Strength"].default_value)
             if col.is_linked and col.links[0].from_node.bl_idname == "ShaderNodeTexImage" and col.links[0].from_node.image is not None:
                 im = col.links[0].from_node.image
-                idx = self.image_index(im)
                 px = self._img_px.get(im.name_full)
                 if px is None:
                     px = images.pixels(im)
                     if px is not None:
                         self._img_px[im.name_full] = px
+                if px is not None and strength > 1.05:
+                    # Bake Cycles's `normalize((1 - s)*N + s*N_map)` formula for high strengths (> 1).
+                    baked = node_eval.encode_normal_rgba(node_eval.apply_normal_strength(px, strength))
+                    return baked, self.scene.add_image(baked), 1.0
+                idx = self.image_index(im)
                 return px, idx, strength
             px = node_eval.eval_color_image(col, self._img_px)
             if px is not None:
+                if strength > 1.05:
+                    baked = node_eval.encode_normal_rgba(node_eval.apply_normal_strength(px, strength))
+                    return baked, self.scene.add_image(baked), 1.0
                 return px, self.scene.add_image(px), strength
             return None, None, 1.0
 

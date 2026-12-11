@@ -41,7 +41,7 @@ def _node_scale(light):
             if n.bl_idname in {"ShaderNodeMix", "ShaderNodeMixRGB"}
         )
         if has_diff and "ShaderNodeTexVoronoi" in nt_types:
-            s *= 0.12
+            s *= 0.04
         else:
             s *= 0.24
     return max(s, 0.0)

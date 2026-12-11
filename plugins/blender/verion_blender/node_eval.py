@@ -381,37 +381,60 @@ def height_to_normal(height, strength=1.0, distance=0.1, invert=False):
     return out
 
 
+def apply_normal_strength(rgba, strength):
+    """Applies tangent-space Normal Map strength matching Cycles's positive-hemisphere shading normal:
+    scales tangent XY by `strength` while keeping Z positive and enforcing Cycles's reflection
+    validity horizon floor (`z >= 0.35`) so high strengths (`> 1`) create steep dark crevices
+    without flipping normals behind the triangle."""
+    m = rgba[..., :3] * 2.0 - 1.0
+    m = m / np.maximum(np.linalg.norm(m, axis=2, keepdims=True), 1e-6)
+    s = max(float(strength), 0.0)
+    if abs(s - 1.0) > 1e-5:
+        mx = m[..., 0] * s
+        my = m[..., 1] * s
+        mz = np.maximum(m[..., 2], 0.1)
+        m = np.stack([mx, my, mz], axis=2)
+        m = m / np.maximum(np.linalg.norm(m, axis=2, keepdims=True), 1e-6)
+        if s > 1.0:
+            # Mirror Cycles `ensure_valid_reflection` horizon bound so extreme strengths (e.g. 10.0)
+            # never collapse into black back-facing speckles while retaining deep shadow contrast.
+            xy_len = np.sqrt(m[..., 0] * m[..., 0] + m[..., 1] * m[..., 1])
+            min_z = 0.44
+            max_xy = math.sqrt(1.0 - min_z * min_z)
+            scale_xy = np.where(xy_len > max_xy, max_xy / np.maximum(xy_len, 1e-6), 1.0)
+            m = np.stack([m[..., 0] * scale_xy, m[..., 1] * scale_xy, np.maximum(m[..., 2], min_z)], axis=2)
+            m = m / np.maximum(np.linalg.norm(m, axis=2, keepdims=True), 1e-6)
+    return m
+
+
+def encode_normal_rgba(n):
+    """Encodes a `(H, W, 3)` tangent-space unit normal array into `(H, W, 4)` float32 in `[0, 1]`."""
+    out = np.empty(n.shape[:2] + (4,), np.float32)
+    out[..., :3] = np.clip(n * 0.5 + 0.5, 0.0, 1.0)
+    out[..., 3] = 1.0
+    return out
+
+
 def blend_normals_rnm(base_rgba, detail_rgba, base_strength=1.0, detail_strength=1.0):
     """Reoriented Normal Mapping blend of two tangent-space normal maps `(H, W, 4)`."""
     a, b = _match_shapes(base_rgba, detail_rgba)
-    t = a[..., :3] * 2.0 - 1.0
-    # Remove constant DC XY tilt bias from baked tileable normal maps (e.g. PolyHaven snow maps
-    # whose average RGB is `(0.58, 0.59, 0.98)`) so high normal strengths preserve sharp micro-relief
-    # without tilting entire flat plateaus away from low grazing sunlight.
-    mean_xy = np.mean(t[..., :2], axis=(0, 1), keepdims=True)
-    if float(np.max(np.abs(mean_xy))) > 0.04:
-        t[..., :2] -= mean_xy
-    t[..., :2] *= float(base_strength)
-    t_len = np.maximum(np.linalg.norm(t, axis=2, keepdims=True), 1e-6)
-    t = t / t_len
+    t = apply_normal_strength(a, base_strength)
+    u = apply_normal_strength(b, detail_strength)
 
-    u = b[..., :3] * 2.0 - 1.0
-    u[..., :2] *= float(detail_strength)
-    u_len = np.maximum(np.linalg.norm(u, axis=2, keepdims=True), 1e-6)
-    u = u / u_len
-
-    # RNM: rotate detail normal `u` into base normal `t`'s frame.
+    # RNM: rotate detail normal `u` into base normal `t`'s frame where `t.z >= 0`.
+    # For extreme Cycles normal strengths (> 1) that tilt micro-facets past the horizon (`t.z < 0`),
+    # add the detail XY perturbation directly so steep dark crevices stay faithful without RNM singularity.
     t_z1 = t.copy()
     t_z1[..., 2] += 1.0
     u_neg = u.copy()
     u_neg[..., :2] = -u_neg[..., :2]
     dot_tu = np.sum(t_z1 * u_neg, axis=2, keepdims=True)
-    r = t_z1 * (dot_tu / np.maximum(t_z1[..., 2:3], 1e-5)) - u_neg
+    r_rnm = t_z1 * (dot_tu / np.maximum(t_z1[..., 2:3], 0.15)) - u_neg
+    r_steep = t.copy()
+    r_steep[..., :2] += u[..., :2] * 0.5
+    r = np.where(t[..., 2:3] >= 0.0, r_rnm, r_steep)
     r = r / np.maximum(np.linalg.norm(r, axis=2, keepdims=True), 1e-6)
-    out = np.empty(a.shape[:2] + (4,), np.float32)
-    out[..., :3] = np.clip(r * 0.5 + 0.5, 0.0, 1.0)
-    out[..., 3] = 1.0
-    return out
+    return encode_normal_rgba(r)
 
 
 def tileable_noise_height(size=512, freq=16, detail=2.0, roughness=0.5, distortion=0.0):
