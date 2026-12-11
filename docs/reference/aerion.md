@@ -16,8 +16,8 @@ Aerion is partitioned into a GPU-API-independent core crate and backend-specific
 |---|---|---|
 | Core Contracts & Graph | `crates/aerion-core` | Declarative `RenderGraph` DAG compiler, Kahn topological sort, resource lifetime intervals, `CameraMatrices` (Metal/Vulkan `[0, 1]` Z NDC + Gribb-Hartmann frustum planes), `Halton(2, 3)` jitter, `InstanceBounds`, `DrawItem`, `TemporalOptions`, `GiOptions`, `FrameBudget`, `AdaptiveQualityScheduler`, `CullStats`, `FrameTimings`. |
 | Metal Backend | `crates/aerion-metal` | `MetalRenderScene` (differential sync from `verion_scene::Scene` into shared GPU tables + BLAS/TLAS + world-space AABBs), `MetalGraphExecutor` (cached transient allocation + per-pass `GPUStartTime`/`GPUEndTime` profiling), `AerionRenderer` (pipeline management, history ping-pong, GI hash cache, Hi-Z pyramid). |
-| Unified Slang Shaders | `shaders/aerion/*.slang` | Single-source Slang shaders compiled to MSL (and targeting SPIR-V for `aerion-vulkan`): `cull_indirect`, `hiz_downsample`, `vbuffer`, `resolve_gbuffer`, `resolve_direct`, `gi_trace`, `gi_cache_resolve`, `svgf_temporal`, `svgf_atrous`, `upsample_lighting`. |
-| Shared Verion Shaders | `shaders/{stylize_ambient,stylize,postprocess}.slang` | Native-resolution Stylized PBR (ToonRamp, ShadowPalette, FaceShadow SDF, HairHighlight, MatCap), screen-space outlines, optical Bokeh DoF, screen-space Motion Blur, FXAA 3.11, bloom, chromatic aberration, color grading, vignette, and film grain. |
+| Unified Slang Shaders | `shaders/aerion/*.slang` | Single-source Slang shaders compiled to MSL (and targeting SPIR-V for `aerion-vulkan`): `cull_indirect`, `hiz_downsample`, `vbuffer`, `resolve_gbuffer`, `resolve_direct`, `gi_trace`, `gi_cache_resolve`, `svgf_temporal`, `svgf_atrous`, `upsample_lighting`, `stylize_ambient_tex`, `upsample_stylize`. |
+| Shared Verion Shaders | `shaders/include/stylize_core.slang`, `shaders/{stylize_ambient,stylize,postprocess}.slang` | Native-resolution Stylized PBR (ToonRamp, ShadowPalette, FaceShadow SDF, HairHighlight, MatCap), screen-space outlines, optical Bokeh DoF, screen-space Motion Blur, FXAA 3.11, bloom, chromatic aberration, color grading, vignette, and film grain. |
 
 ### Differential Scene Synchronization (`MetalRenderScene`)
 
@@ -51,16 +51,16 @@ Subsequent edits call `MetalRenderScene::update(scene, changes)`, which consults
 flowchart TD
     CULL["cull_indirect [Compute, if gpu_culling and instances > 0] - Frustum 6-plane + Prev-frame Hi-Z -> indirect_args"]
     VIS["visibility [Raster, Native W x H] - Depth32Float + V-Buffer RG32Uint (instanceId, primId)"]
-    HIZ["hiz_downsample [Compute, if gpu_culling] - Conservative 2x2/3x3 max-depth R32Float mip pyramid"]
+    HIZ["hiz_downsample [Compute, if gpu_culling] - 2-dispatch 5-mip groupshared max-depth R32Float pyramid"]
     GBUF["resolve_gbuffer [Compute, Native W x H, if render_scale < 1.0] - Lightweight native G-Buffer (or skip_lighting resolve_direct if Motion Blur)"]
     DIRECT["resolve_direct [Compute, Internal lowW x lowH] - V-Buffer barycentrics, SampleGrad, RayQuery shadows, multi-layer alpha and water"]
     GI["gi_trace [Compute, Internal lowW x lowH, if gi.enabled] - SS depth trace + RT fallback + 8-bounce glass/spec + backlit SSS + GTAO"]
     GICACHE["gi_cache_resolve [Compute, 262144 cells, if gi.enabled] - Fixed-point atomic decode, EMA decay and stale cell eviction"]
     TEMP["svgf_temporal [Compute, Internal lowW x lowH, if temporal.enabled] - Motion reprojection, static_frame fast path, per-lobe variance clamping"]
     ATROUS["svgf_atrous [Compute, Internal lowW x lowH, if temporal and atrous > 0] - 1..3 iterations (step 1/2/4) + Indirect GI feedback blit (iter 0 -> cur_hist)"]
-    UPSAMPLE["upsample_lighting [Compute, Native W x H, if temporal or upscale] - 1:1 fast patch OR 2x2 Joint-Bilateral + material-ID-guarded albedo demod/remod"]
-    STYLIZE["stylize [Compute, Native W x H, if stylized] - Optional stylize_ambient reduction + shared Verion stylize.slang"]
-    POST["postprocess [Compute, Native W x H, if stylized/grade/DoF/MB/FXAA] - Bokeh DoF, FXAA 3.11, Motion Blur, Bloom, Outlines, Grade, Vignette, Grain"]
+    UPSAMPLE["upsample_lighting / upsample_stylize [Compute, Native W x H, if temporal or upscale] - Joint-bilateral lift (fused with stylize_core when stylized)"]
+    STYLIZE["stylize [Compute, Native W x H, if stylized and !compose] - Optional stylize_ambient reduction + shared Verion stylize.slang"]
+    POST["postprocess [Compute, Native W x H, if needs_outline/grade/DoF/MB/FXAA] - Bokeh DoF, FXAA 3.11, Motion Blur, Bloom, Outlines, Grade, Vignette, Grain"]
 
     CULL -->|indirect_args| VIS
     VIS -->|depth| HIZ
@@ -85,7 +85,7 @@ flowchart TD
     STYLIZE -->|out_color| POST
 ```
 
-> **Note on `postprocess` activation**: `post_on` evaluates to `opts.stylized || opts.grade.has_effects() || dof_coc > 0.0 || motion_blur_on || opts.anti_aliasing`. When `stylized` is `true`, `write_lighting` is automatically forced to `true` so the 65-float-per-pixel `LightingAovs` buffer is populated for `stylize.slang`.
+> **Note on `postprocess` activation**: `post_on` evaluates to `needs_outline || opts.grade.has_effects() || dof_coc > 0.0 || motion_blur_on || opts.anti_aliasing`, where `needs_outline` is `opts.stylized && tables.needs_outline`. Stylized scenes without active outlines or post effects skip `postprocess` entirely and write straight to `final_beauty`. When `stylized` is `true`, `write_lighting` is automatically forced to `true` so active light slots in `LightingAovs` are populated for `stylize_core.slang`.
 
 ---
 
@@ -185,17 +185,17 @@ Rasterizes all meshes with `MTLCullMode::None` and `MTLCompareFunction::Less` de
 
 The vertex shader fetches positions directly from Verion's flat `positions` and `instances` buffers using `baseIid + relIid` (`SV_StartInstanceLocation + SV_InstanceID`) and transforms with the jittered `viewProj`. When `hasTranslucent != 0`, the fragment shader evaluates material opacity (`materials[mi + 22]`) and optional opacity texture (`materials[mi + 23]`) from `TexHeap`, discarding fragments with `op < 0.005` so alpha-cutout geometry writes accurate depth and visibility IDs.
 
-#### `hiz_downsample.slang` (`[numthreads(8, 8, 1)]`)
-Builds the `R32Float` conservative max-depth mip pyramid (`width = screen_w / 2`, `height = screen_h / 2`, `mip_count = ilog2(max(w, h)) + 1`) from `depth`. Because Aerion uses standard `[0, 1]` depth (`0` = near, `1` = far), each mip stores the maximum (farthest) depth of its `2×2` footprint, expanding to `3×2`, `2×3`, or `3×3` taps whenever `srcW > dstW * 2` or `srcH > dstH * 2` so odd-dimension far-edge pixels are never dropped. An `MTLBarrierScope::Textures` barrier separates consecutive mip dispatches.
+#### `hiz_downsample.slang` (`[numthreads(16, 16, 1)]`)
+Builds a power-of-two `R32Float` conservative max-depth mip pyramid (base clamped to power-of-two `<= 512×256` derived from `depth`, covering every source texel conservatively via ceiling footprint bounds) using a `groupshared` **5-mip-per-dispatch** reduction. Because Aerion uses standard `[0, 1]` depth (`0` = near, `1` = far), each mip stores the maximum (farthest) depth of its covered source footprint. A 1080p pyramid completes in **2 compute dispatches and 1 `MTLBarrierScope::Textures` barrier** (`~0.19–0.32 ms`, down from 11 serial barriers at `2.1–7.86 ms`).
 
 ---
 
 ### 4.2 Direct Lighting, Hardware RayQuery Shadows, Multi-Layer Transparency & Water (`A1` / `A6`)
 
-`resolve_direct.slang` (`[numthreads(8, 8, 1)]`) runs at internal resolution `(low_w, low_h)` and decodes the native-resolution V-Buffer at pixel center `((tid * 2 + 1) * vbufDim) / (2 * lowDim)`:
+`resolve_direct.slang` (`[numthreads(8, 8, 1)]`) runs at internal resolution `(low_w, low_h)` and decodes the native-resolution V-Buffer at pixel center `((tid * 2 + 1) * vbufDim) / (2 * lowDim)`. It compiles two pipeline variants via `[SpecializationConstant] const bool writeLightingCompiled` (`[[function_constant(0)]]`): physical mode strips all 48 `SlotAccum` registers and `LightingAovs` writes, while stylized mode writes only the slots enabled in `active_slot_mask`.
 
-1. **Perspective-Correct Barycentrics & Analytic UV Derivatives**: Intersects the primary ray and its `+X`/`+Y` neighbor rays with the triangle plane (`intersectTriPlane`) to compute exact screen-space UV partials `dUVdx` and `dUVdy` (clamped to max length `0.5` to prevent silhouette over-blurring) for hardware anisotropic/mipmapped `SampleGrad` lookups across base color, metallic-roughness, emission, normal, and opacity maps.
-2. **G-Buffer & Motion Vectors**: Writes Verion-compatible `normals`, `albedo_depth`, `object_ids`, `material_ids`, `coverage`, unjittered `motion` (`prev_px - cur_px` using `prevPositions` + `prevInstances` + `prev_world_to_camera`), `uv_sdf` (including interpolated `vfaceSdf` for anime face shadows), and hair `strandTangent` (`+V` projected onto the tangent plane). Also writes L1-cached 2D `texGuideOut` (`RGBA16Float`: `(normal.xyz, depth)`) and `texIdsOut` (`RG32Uint`: `(instance + 1, material + 1)`).
+1. **Perspective-Correct Barycentrics, Single-Load Transforms & Shadow Terminator**: Loads each hit's instance matrix once (`InstXform` + `NormalXform`), intersects the primary ray and its `+X`/`+Y` neighbor rays with the triangle plane (`intersectTriPlane`) to compute exact screen-space UV partials `dUVdx` and `dUVdy` (clamped to max length `0.5`) for hardware `SampleGrad` lookups, and applies the Hanika (2021) smooth-shading shadow terminator offset (`shaders/include/terminator.slang`) to ray origins.
+2. **G-Buffer & Motion Vectors**: Writes Verion-compatible `normals`, `albedo_depth`, `object_ids`, `material_ids`, `coverage`, and unjittered `motion` (`prev_px - cur_px` using `prevPositions` + `prevInstances` + `prev_world_to_camera`). `uv_sdf` (interpolated `vfaceSdf`) and hair `strandTangent` writes are gated on `PackedStylize::needs_uv_sdf_tangent`. Also writes L1-cached 2D `texGuideOut` (`RGBA16Float`: `(normal.xyz, depth)`) and `texIdsOut` (`RG32Uint`: `(instance + 1, material + 1)`).
 3. **Verion PBR BSDF**: Evaluates the exact GGX microfacet specular + Lambertian diffuse + dielectric Fresnel + Charlie sheen (`sheen_albedo` LUT) + clearcoat (`IOR = 1.5`) + optional GGX multiple-scattering (`ggx_albedo` LUT) lobes. For subsurface scattering (`sss > 0.001`), applies Chiang et al. (2016) single-scattering albedo and multi-scatter diffusion length to soften shading normals toward `nPreBump` and compute wrapped diffuse shading with radial color tinting.
 4. **Hardware `RayQuery` Direct Shadows**:
    - **Delta lights** (Point, Directional, Spot with quadratic cone falloff, IES vertical profiles, light-linking `recvMask`, and Virtual Main lights for Toon `LightingAovs`).
@@ -237,7 +237,7 @@ Implemented in `gi_trace.slang` (`[numthreads(8, 8, 1)]`) and `gi_cache_resolve.
 ### 4.4 Short-Range Multi-Bounce GTAO & Specular Occlusion
 
 Executed inline inside `gi_trace.slang` (`evalGtao`, `< 0.2 ms` at 1080p) using the L1-cached `curGuide` texture:
-- **Horizon Search**: Projects `ao_radius` into a screen-space pixel radius clamped to `[1.5, 28.0]` px. Traces **4 temporally rotated azimuthal slices** (random per-pixel rotation `rot` + radial jitter `stepJit ∈ [0.65, 1.0]`), taking **3 positive + 3 negative steps** at fractions `{0.22, 0.55, 1.0}` along each slice.
+- **Horizon Search**: Projects `ao_radius` into a screen-space pixel radius clamped to `[1.5, 28.0]` px and reconstructs neighbor view rays linearly (`rayBase + x * rayStepX + y * rayStepY`) without per-tap normalization. Traces **4 temporally rotated azimuthal slices** (random per-pixel rotation `rot` + radial jitter `stepJit ∈ [0.65, 1.0]`), taking **3 positive + 3 negative steps** at fractions `{0.22, 0.55, 1.0}` along each slice.
 - **Distance Falloff & Angle Bias**: Reconstructs neighbor world positions from `curGuide.w`, computes `sinH = dot(d, n) / |d|`, applies a `0.05` bias (`saturate(sinH - 0.05)`) to avoid planar self-occlusion, multiplies by quadratic falloff `saturate(1 - d^2 / aoRadius^2)`, and converts to visibility `pow(saturate(1 - occSum * 0.19), effAoStrength)`.
 - **SSS Softening**: Reduces effective AO strength on translucent/subsurface materials (`effAoStrength = aoStrength * (1 - 0.55 * sss)`) so snow, wax, and skin crevices stay luminous.
 - **Jimenez 2016 Multi-Bounce Diffuse AO (`gtaoMultiBounce`)**: Evaluates the cubic polynomial fit in surface albedo `((ao * a + b) * ao + c) * ao` (clamped `>= ao`) to restore colored inter-reflection bounce energy inside crevices.
@@ -292,11 +292,14 @@ When `render_scale < 1.0`, `resolve_gbuffer.slang` (or `resolve_direct` with `sk
 
 ### 4.7 Shared Verion Stylization, Optical Bokeh DoF, Motion Blur & FXAA 3.11 (`A2` / `A6`)
 
-#### Shared Stylization (`stylize_ambient.slang`, `stylize.slang`)
-When `opts.stylized` is enabled, Aerion binds the native-resolution G-Buffer and `LightingAovs` directly to Verion's compiled `stylize_ambient.metal` (when `tables.needs_ambient` is set) and `stylize.metal` pipelines (`8×8` threadgroups). `StylizeTables` are cached by `(rev.stylization, rev.material)` and re-uploaded only on stylization or material changes.
+#### Shared & Fused Stylization (`stylize_core.slang`, `stylize.slang`, `upsample_stylize.slang`, `stylize_ambient_tex.slang`)
+When `opts.stylized` is enabled:
+- **Direct (non-composed) mode**: Runs Verion's `stylize_ambient.metal` (if `tables.needs_ambient`) followed by `stylize.metal` (`8×8` threadgroups).
+- **Composed (SVGF / decoupled upscale) mode**: Runs `stylize_ambient_tex.metal` (if `tables.needs_ambient`, reading the filtered `indirect` texture directly) followed by the fused **`upsample_stylize.metal`** pass, which performs joint-bilateral upsampling (or 1:1 native fetch), visibility rescaling, and `evalStylizePixel` (`shaders/include/stylize_core.slang`) in a single dispatch—eliminating the **540 MB** 1080p intermediate `final_lighting` allocation and bandwidth.
+- `StylizeTables` are cached by `(rev.stylization, rev.material)` and pack per-material `layer_flags` (`h[18]`), `active_slot_mask`, `needs_outline`, and `needs_uv_sdf_tangent` so unstylized materials exit immediately and unused G-Buffer channels and passes are skipped.
 
 #### Unified PostProcess (`shaders/postprocess.slang`)
-Runs at native resolution (`8×8` threadgroups) whenever `stylized`, `grade.has_effects()`, DoF, Motion Blur, or FXAA is active. Effects execute in the following deterministic order:
+Runs at native resolution (`8×8` threadgroups) whenever `needs_outline`, `grade.has_effects()`, DoF, Motion Blur, or FXAA is active. Effects execute in the following deterministic order:
 
 1. **Optical Bokeh Depth-of-Field (`evalBokehDof`)**: Triggered when `dof_coc > 0.0` (computed from camera aperture/focal length via `stylize::dof_coc_scale(scene, h)`). Computes thin-lens Circle of Confusion `coc = clamp(cocScale * |d - focus| / (d * focus), 0, 32)` px (sky at `1e6` m). Uses an adaptive **24 / 48 / 64-tap** (`radius <= 4`, `<= 10`, `> 10` px) Golden-Angle Vogel disk with per-pixel Interleaved Gradient Noise (Jimenez 2014) angular rotation and radial jitter, bilinear `sampleColor`, depth-aware foreground bleeding (`sZ < myZ * 0.98`), soft apodized aperture edges (`edgeSoft = max(1.25, effCoc * 0.28)`), and highlight energy preservation. When `FXAA` is enabled alongside DoF, in-focus pixels (`c0 < 0.65`) run `evalFxaa` for their center color.
 2. **Chromatic Aberration**: Radial red/blue channel offset scaled by `chromatic_aberration`.
@@ -317,20 +320,20 @@ Aerion targets **1080p @ 60 FPS (`<= 16.67 ms`)** on Hardware RT GPUs (Apple M3/
 
 All timings below are exact `MTLCommandBuffer` GPU pass measurements recorded in the repository's integration test suites (`crates/aerion-metal/tests/`) and ADRs (`ADR-0028`, `ADR-0029`, `A0-A2`, `A5`):
 
-| Workload & Configuration | Total GPU | FPS | Pass Breakdown (ms) | Quality / Accuracy |
-|---|---|---|---|---|
-| **A2 Direct + Stylized + Outlines** (`toon_compare.gltf`, Native `1.0×`) | **9.12 ms** | **110 FPS** | `visibility` + `resolve_direct` + `stylize` + `postprocess` | `MAE = 0.0015` vs. Verion PT Stylized |
-| **A3 SVGF + Stylized + Outlines** (`toon_compare.gltf`, Native `1.0×`) | **16.02 ms** | **62 FPS** | `V:0.07` `R:6.04` `T:1.84` `A:1.61` `U:3.05` `S:2.75` `P:0.67` | Temporal flicker reduced **39.6×** (`0.01707 -> 0.00043`) |
-| **A3 SVGF + Stylized + Outlines** (`toon_compare.gltf`, Decoupled `0.67× -> 1080p`) | **15.86 ms** | **63 FPS** | `V:0.07` `G:3.49` `R:3.26` `T:0.85` `A:0.73` `U:3.99` `S:2.79` `P:0.68` | `MAE = 0.0009` vs. Native `1.0×`; native IDs **100%** identical |
-| **A4 Physical Hybrid GI + Hash Cache + SVGF (2 À-Trous)** (`cornell_box.gltf`, `0.67× -> 1080p`) | **10.46 ms** | **96 FPS** | `V:0.24` `G:1.00` `R:2.15` `GI:2.92` `HC:0.13` `T:1.15` `A:1.69` `U:1.18` | `MAE = 0.0436` vs. Verion PT 64 spp (**2.74×** better than direct-only `0.1195`); glass sphere `MAE = 0.0555` |
-| **A4 Stylized + Outlines + Hybrid GI + SVGF (1 À-Trous)** (`cornell_box.gltf`, `0.67× -> 1080p`) | **19.31 ms** | **52 FPS** | `V:0.06` `G:4.29` `R:3.51` `GI:2.94` `HC:0.03` `T:0.73` `A:0.68` `U:4.29` `S:2.54` `P:0.23` | Native-res toon ramps & crisp outlines with dynamic multi-bounce GI |
-| **A5 GPU-Driven Culling** (1,000 instances @ 1080p, Frustum + Hi-Z) | **7.98 ms** | **125 FPS** | `cull_indirect:0.01` `visibility:0.08` `hiz_downsample:0.17` | `MAE = 0.000000` vs. unculled (`260/500` frustum culled; `200/200` Hi-Z occluded culled) |
-
-**Pass abbreviations**: `V` = `visibility`, `G` = `resolve_gbuffer`, `R` = `resolve_direct`, `GI` = `gi_trace`, `HC` = `gi_cache_resolve`, `T` = `svgf_temporal`, `A` = `svgf_atrous`, `U` = `upsample_lighting`, `S` = `stylize`, `P` = `postprocess`.
+| Workload & Configuration | Total GPU | FPS | Notes / Quality |
+|---|---|---|---|
+| **A1 Direct Physical** (`cornell_box.gltf`, Native `1.0×`) | **7.77 ms** | **129 FPS** | `writeLightingCompiled = false`, 2-dispatch Hi-Z |
+| **A2 Direct + Stylized + Outlines** (`toon_compare.gltf`, Native `1.0×`) | **9.64 ms** | **104 FPS** | `MAE = 0.0015` vs. Verion PT Stylized |
+| **A3 SVGF + Stylized + Outlines** (`toon_compare.gltf`, Native `1.0×`) | **11.10 ms** | **90 FPS** | Fused `upsample_stylize` (`0.83 ms`, 6.7× faster); temporal flicker reduced **39.6×** |
+| **A3 SVGF + Stylized + Outlines** (`toon_compare.gltf`, Decoupled `0.67× -> 1080p`) | **10.05 ms** | **100 FPS** | `MAE = 0.0007` vs. Native `1.0×`; native IDs **100%** identical |
+| **A4 Physical Hybrid GI + Hash Cache + SVGF (2 À-Trous)** (`cornell_box.gltf`, `0.67× -> 1080p`) | **13.50 ms** (min **12.70 ms**) | **74 FPS** (peak **79 FPS**) | `MAE = 0.0436` vs. Verion PT 64 spp (**2.74×** better than direct-only `0.1195`); glass sphere `MAE = 0.0555` |
+| **A4 Stylized + Outlines + Hybrid GI + SVGF** (`cornell_box.gltf`, `0.67× -> 1080p`) | **13.85 ms** | **72 FPS** | Stylized overhead cut from `+7.89 ms` to **`+0.35 ms`** via fused `upsample_stylize` + active-slot masking |
+| **A5 GPU-Driven Culling** (1,000 instances @ 1080p, Frustum + Hi-Z) | **7.84 ms** | **128 FPS** | `hiz_downsample ~0.2–0.3 ms`; `MAE = 0.000000` vs. unculled (`260/500` frustum; `200/200` Hi-Z culled) |
 
 ### Typical Per-Pass Subsystem Cost Ceilings (1080p, Apple M4 Pro)
-- **GPU Culling + Visibility + Hi-Z**: `~0.26 ms` combined (`cull_indirect ~0.01 ms`, `visibility ~0.07–0.24 ms`, `hiz_downsample ~0.17 ms`).
+- **GPU Culling + Visibility + Hi-Z**: `~0.35 ms` combined (`cull_indirect ~0.01 ms`, `visibility ~0.07–0.24 ms`, 2-dispatch `hiz_downsample ~0.19–0.32 ms`).
 - **Spatial Hash Cache Resolve (`gi_cache_resolve`)**: `0.035–0.13 ms` across all `262,144` cells.
 - **Short-Range GTAO** (inline in `gi_trace`): `< 0.20 ms`.
+- **Fused `upsample_stylize`**: `~0.83 ms` at 1080p (replaces separate `upsample_lighting` + `stylize` and eliminates the 540 MB `final_lighting` buffer).
 - **FXAA 3.11** (inline in `postprocess`): `< 0.15 ms`.
 - **SVGF (`svgf_temporal` + `svgf_atrous`)**: `~1.58 ms` at 720p internal (`0.67×`), `~3.45 ms` at 1080p native (`1.0×`).

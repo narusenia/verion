@@ -62,7 +62,7 @@ Verion maintains bit-equivalent algorithms between CPU (`crates/verion-stylizati
 |---|---|---|---|
 | **Verion GPU Stylize** | `Mode::Stylized` without OIDN denoising and without multi-slice shutter blur | `stylize_ambient.slang` → `stylize.slang` → `postprocess.slang` on Metal / Vulkan | 12 B/px (final beauty only; avoids 260 B/px `LightingAovs` readback) |
 | **Verion CPU Stylize** | `Mode::Stylized` with OIDN (`DenoiseStage::Input` or `DenoiseStage::Output`) or `--shutter-steps > 1` | `verion_stylization::stylize_image` → `post_effects` → `outline` → `color_grade` → `vignette_and_grain` (multi-threaded up to 16 workers for `>= 4096` px) | Full `LightingAovs` + G-Buffer |
-| **Aerion A2 Shared Pass** | Real-time `AerionRenderer` with `RenderOptions::stylized = true` | Identical compiled `stylize_ambient.metal`, `stylize.metal`, `postprocess.metal` executed at native output resolution over `raw_lighting` / `final_lighting` and native G-Buffer | Zero readback during presentation; optional beauty/AOV readback |
+| **Aerion A2/A3 Shared Pass** | Real-time `AerionRenderer` with `RenderOptions::stylized = true` | Standalone path runs `stylize_ambient.metal` + `stylize.metal`; composed (SVGF / upscaled) path runs `stylize_ambient_tex.metal` + fused `upsample_stylize.metal` (sharing `shaders/include/stylize_core.slang`, eliminating the 540 MB 1080p `final_lighting` buffer). `postprocess.metal` runs only when `needs_outline` or post-effects/DoF/MB/FXAA are active. | Zero readback during presentation; optional beauty/AOV readback |
 
 ```mermaid
 flowchart LR
@@ -384,7 +384,10 @@ Stored in `stylizeHeaders` with `20` `u32` words per material (`ho = (matId - 1)
 | `15` | `f32` bits | `outline.smoothness` | AA ramp width (`0.0..=1.0`) |
 | `16` | `f32` bits | `outline.distance_fade` | Reference fade distance (`>= 0.0`) |
 | `17` | `u32` | `outline.width_mask` slot | 1-based index into `stylizeTexInfo` (`0` = none) |
-| `18..20` | `u32` | *(reserved)* | Zero-initialized padding |
+| `18` | `u32` | `layer_flags` | Per-material demand bitmask (`0`: light slots, `1`: view/`normalView`, `2`: specular/reflection split, `3`: normals, `4`: albedo, `5`: any stylization active). When bit `5` is `0`, `stylize_core.slang` returns the physical sum immediately without reading G-Buffer or light-slot words. |
+| `19` | `u32` | *(reserved)* | Zero-initialized padding |
+
+In addition, `stylizeParams[37]` carries `active_slot_mask(scene)` in bits `0..3` with validity bit `0x10` set, so `stylize_core.slang`, `upsample_stylize.slang`, and Aerion's `resolve_direct.slang` only read and write the light slots populated by the scene's active lights. `PackedStylize` also exposes `needs_outline` and `needs_uv_sdf_tangent` so backends skip `postprocess` and unused `uvSdf`/`tangent` G-Buffer writes when no material requires them.
 
 ### 5.2 Layer Records (`LAYER_WORDS = 16`)
 

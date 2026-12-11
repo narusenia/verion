@@ -206,13 +206,14 @@ Provides readback and telemetry for one render target:
 
 ### Pipeline Specialization Constants
 
-To prevent unused feature paths from inflating shader register pressure and hurting GPU occupancy, `shaders/include/pt_core.slang` declares three `[SpecializationConstant]` booleans:
+To prevent unused feature paths from inflating shader register pressure and hurting GPU occupancy, `shaders/include/pt_core.slang` declares four `[SpecializationConstant]` booleans:
 
 | Constant Name | Metal Function Constant | SPIR-V Spec Constant ID | Effect when `false` |
 |---|---|---|---|
 | `restirCompiled` | `[[function_constant(0)]]` | `0` | Compiles out ReSTIR DI/GI reservoir resampling and G-Buffer writes |
 | `nrcCompiled` | `[[function_constant(1)]]` | `1` | Compiles out NRC hash-grid/MLP query and `depth == 1` path termination |
 | `sssCompiled` | `[[function_constant(2)]]` | `2` | Compiles out Random-Walk SSS and Beer-Lambert water probing when the scene has no material with `subsurface > 0` or `volume_density > 0` |
+| `lightingCompiled` | `[[function_constant(3)]]` | `3` | Compiles out the 15-register `LightingAovs` lobe split, visibility counters, and per-light slot writes in Physical / Reference mode |
 
 ### Metal vs. Vulkan Backend Parity
 
@@ -225,7 +226,7 @@ To prevent unused feature paths from inflating shader register pressure and hurt
 | **Adaptive Sampling** | Full parity | Full parity |
 | **ReSTIR DI / GI & Motion Reprojection** | Full parity | Full parity |
 | **GPU Stylization & PostProcess** | Full parity | Full parity |
-| **Specialization Constants** | `restirCompiled` (0), `nrcCompiled` (1), `sssCompiled` (2) | `restirCompiled` (0), `sssCompiled` (2) |
+| **Specialization Constants** | `restirCompiled` (0), `nrcCompiled` (1), `sssCompiled` (2), `lightingCompiled` (3) | `restirCompiled` (0), `sssCompiled` (2), `lightingCompiled` (3) |
 | **Neural Radiance Cache (NRC)** | Implemented (`NrcNet` + `nrc_*.metal`) | Not yet ported (`set_nrc(Some(_))` returns an error; `.spv` shaders are compiled and validated) |
 | **Shader Execution Reordering (SER)** | N/A | Probed via `DeviceInfo::ser` (`VK_EXT` / `VK_NV`) and `ray_tracing_pipeline` for future use |
 | **Aerion Real-Time Engine** | Implemented (`aerion-metal`) | Planned (`aerion-core` is API-independent; Vulkan Aerion backend not yet implemented) |
@@ -242,7 +243,7 @@ All GPU shaders are authored once in Slang (`slangc` `2026.21`, pinned in `mise.
   - **Metal MSL**: `slangc <src> -target metal -entry <name> -stage compute -o crates/verion-gpu-metal/shaders/<name>.metal`
   - **Vulkan SPIR-V**: `slangc <src> -target spirv -profile spirv_1_5 -capability spvRayQueryKHR -entry <name> -stage compute -o crates/verion-gpu-vulkan/shaders/<name>.spv`
   - **Staleness verification (`mise run shaders:check`)**: Recompiles all shaders into a temporary directory to confirm clean compilation. Generated `.metal` files are compared byte-for-byte against committed files. Because `slangc` orders SPIR-V constants differently between macOS and Windows, `.spv` staleness is verified by comparing a normalized (CR-stripped) `cksum` manifest of all `shaders/*.slang` and `shaders/include/*.slang` files against `crates/verion-gpu-vulkan/shaders/sources.cksum`.
-- **Aerion shaders (`scripts/aerion_shaders.sh`)**: Compiles `shaders/aerion/vbuffer.slang` with dual vertex/fragment entries (`-entry vsMain -stage vertex -entry fsMain -stage fragment`) and all 9 Aerion compute shaders to `crates/aerion-metal/shaders/*.metal`.
+- **Aerion shaders (`scripts/aerion_shaders.sh`)**: Compiles `shaders/aerion/vbuffer.slang` with dual vertex/fragment entries (`-entry vsMain -stage vertex -entry fsMain -stage fragment`) and all 11 Aerion compute shaders to `crates/aerion-metal/shaders/*.metal`.
 
 ### Verion Path Tracer & Shared Pass Shaders (`shaders/*.slang`)
 
@@ -271,6 +272,8 @@ All GPU shaders are authored once in Slang (`slangc` `2026.21`, pinned in `mise.
 | Include File | Role |
 |---|---|
 | `pt_core.slang` | Core path tracer: bindings 0..17 + binding 19 (`restir`/`nrcP`), PCG RNG, alias sampling, BSDF evaluation/sampling (`evalLobes`, `reflectivePdf`), Random-Walk SSS (`randomWalkSss`), Beer-Lambert water attenuation, ReSTIR DI/GI (`restirDI`, `restirGIPrepare`, `giFinish`), and `generatePath` / `traceClosest` / `shadePath` / `finishPath` |
+| `terminator.slang` | Hanika (2021) smooth-shading shadow terminator shading-point offset (`shadingPointOffset`, `terminatorLift`), shared by Verion PT and Aerion |
+| `stylize_core.slang` | Shared per-pixel GPU stylization evaluator (`evalStylizePixel`) with per-material `layer_flags` gating, lazy G-Buffer loads, and `active_slot_mask` filtering; included by `stylize.slang` and Aerion's fused `upsample_stylize.slang` |
 | `wf_state.slang` | Wavefront SoA path state serialization (`storePath`, `loadPath`), queue buffers, and indirect arg bindings (20..25) |
 | `tex_heap.slang` | `ParameterBlock<TexHeap>` declaring `Texture2D<float4> textures[1024]` and `SamplerState linearSampler` |
 | `ggx_albedo.slang` | Constant `GGX_ALBEDO_N = 32` matching `crates/verion-gpu/tables/ggx_albedo.f32` (1024 floats) |
@@ -286,14 +289,16 @@ All GPU shaders are authored once in Slang (`slangc` `2026.21`, pinned in `mise.
 |---|---|---|---|---|
 | `cull_indirect.slang` | `cull_indirect` | Compute `[64, 1, 1]` | MSL | GPU-driven frustum + previous-frame Hi-Z occlusion culling; writes 20-byte indirect indexed draw commands |
 | `vbuffer.slang` | `vsMain`, `fsMain` | Vertex + Fragment | MSL | Rasterizes `(instanceId, primId)` into `RG32Uint` V-Buffer with `Depth32Float` testing and `op < 0.005` alpha cutout |
-| `hiz_downsample.slang` | `hiz_downsample` | Compute `[8, 8, 1]` | MSL | Conservative 2×2 (3×3 on odd extents) max-depth Hi-Z pyramid generation (`[0, 1]` standard depth) |
-| `resolve_gbuffer.slang` | `resolve_gbuffer` | Compute `[8, 8, 1]` | MSL | High-occupancy native-resolution G-Buffer decode from V-Buffer (no RayQuery/BSDF) for decoupled upscaling |
-| `resolve_direct.slang` | `resolve_direct` | Compute `[8, 8, 1]` | MSL | Perspective-correct barycentric + `SampleGrad` decode, Hardware RayQuery direct shadows (delta + area + IBL), SSS wrap shading, and 4-layer alpha + Beer-Lambert water compositing |
-| `gi_trace.slang` | `gi_trace` | Compute `[8, 8, 1]` | MSL | Hybrid Dynamic GI & Reflections: 8-step Screen-Space Depth Trace, Hardware RayQuery fallback, 262,144-cell Spatial Hash Grid lookup/deposit, backlit SSS thickness probe, multi-bounce glass refraction, and Horizon-Based GTAO |
+| `hiz_downsample.slang` | `hiz_downsample` | Compute `[16, 16, 1]` | MSL | Power-of-two `groupshared` 5-mip-per-dispatch conservative max-depth Hi-Z pyramid reduction (2 dispatches, 1 barrier) |
+| `resolve_gbuffer.slang` | `resolve_gbuffer` | Compute `[8, 8, 1]` | MSL | High-occupancy native-resolution G-Buffer decode from V-Buffer (no RayQuery/BSDF; optional `uvSdf`/`tangent` gated on stylization demand) |
+| `resolve_direct.slang` | `resolve_direct` | Compute `[8, 8, 1]` | MSL | Perspective-correct barycentric + `SampleGrad` decode, `writeLightingCompiled` specialization constant, Hanika shadow terminator offset, Hardware RayQuery direct shadows (delta + area + IBL), SSS wrap shading, and 4-layer alpha + Beer-Lambert water compositing |
+| `gi_trace.slang` | `gi_trace` | Compute `[8, 8, 1]` | MSL | Hybrid Dynamic GI & Reflections: 8-step Screen-Space Depth Trace, Hardware RayQuery fallback, 262,144-cell Spatial Hash Grid lookup/deposit, backlit SSS thickness probe, multi-bounce glass refraction, and linearized Horizon-Based GTAO |
 | `gi_cache_resolve.slang` | `gi_cache_resolve` | Compute `[256, 1, 1]` | MSL | Decodes fixed-point (`1024x`) atomic hash-grid deposits into fp32 radiance, applies temporal EMA decay, and evicts stale cells |
 | `svgf_temporal.slang` | `svgf_temporal` | Compute `[8, 8, 1]` | MSL | Motion-vector temporal reprojection and independent per-lobe variance clamping (Direct, Indirect GI, Specular) |
 | `svgf_atrous.slang` | `svgf_atrous` | Compute `[8, 8, 1]` | MSL | Variance-guided edge-avoiding À-Trous wavelet filter with separate per-lobe edge-stopping functions |
-| `upsample_lighting.slang` | `upsample_lighting` | Compute `[8, 8, 1]` | MSL | Joint-bilateral lift of filtered internal-resolution lighting textures to native resolution; writes native beauty and 65-float `LightingAovs` |
+| `upsample_lighting.slang` | `upsample_lighting` | Compute `[8, 8, 1]` | MSL | Joint-bilateral lift of filtered internal-resolution lighting textures to native resolution; writes native beauty (and optional 65-float `LightingAovs`) |
+| `stylize_ambient_tex.slang` | `stylize_ambient_tex` | Compute `[64, 1, 1]` | MSL | Texture-backed ambient diffuse/albedo reduction directly from filtered Aerion `indirect` texture for fused composed stylization |
+| `upsample_stylize.slang` | `upsample_stylize` | Compute `[8, 8, 1]` | MSL | Fused joint-bilateral upsample + `evalStylizePixel` in one pass, eliminating the 540 MB 1080p intermediate `final_lighting` buffer in composed Aerion Stylized mode |
 
 ---
 
