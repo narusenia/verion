@@ -31,7 +31,8 @@ StructuredBuffer<uint> params;      // 0 width, 1 height, 2 tan(fov/2), 3 apertu
                                     // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits), 81 has_translucent,
                                     // 82 Russian roulette start depth, 83 indirect radiance clamp (float, 0 = off), 84 ReSTIR spatial radius (px), 85 ReSTIR spatial neighbours,
                                     // 86..97 previous camera-to-world 3x4 (floats), 98 shutter fraction in [0, 1] (0 = no camera motion blur),
-                                    // 99 ReSTIR cross-frame temporal history valid for sample 0 (1 = cur^1 holds reprojected previous frame)
+                                    // 99 ReSTIR cross-frame temporal history valid for sample 0 (1 = cur^1 holds reprojected previous frame),
+                                    // 100 word offset of the volume headers in `lights` (include/volume.slang), 101 volume count (0 = none)
 RWStructuredBuffer<float> accum;    // running radiance sum, xyz per pixel
 StructuredBuffer<float> emitters;   // 16 words per emissive world-space triangle: p0, p1, p2, radiance rgb, area, selection pdf, 2 pad
 StructuredBuffer<float> emitCdf;    // O(1) alias table (prob, alias_bits) per emitter triangle
@@ -79,6 +80,7 @@ RWStructuredBuffer<float> restir;   // used only when params[36] != 0 (ReSTIR, R
 static const float PI = 3.14159265358979;
 static const uint LIGHTING_STRIDE = 65;
 static const uint SLOT_WORDS = 12;
+#include "volume.slang"
 
 uint pcg(uint v)
 {
@@ -649,6 +651,127 @@ bool occluded(float3 o, float3 d, float tmax)
             return false;
     }
     return true;
+}
+
+// Delta tracking through the volumes over [0, tEnd): tentative collisions against the summed majorant
+// of the majorant-grid bricks the ray crosses (restarted at each brick boundary, which the exponential
+// distribution allows), each one absorbing, scattering or null by the mean of its coefficients,
+// with the throughput reweighted per channel so colored media stay unbiased. Emission is gathered at
+// every tentative collision (radiance per unit length / majorant). Returns 0 when the ray reaches tEnd,
+// 1 on a scattering at `tS` (with `g` the anisotropy there), 2 when it is absorbed.
+uint volFreeFlight(float3 o, float3 d, float tEnd, uint depth, uint cls, inout Rng rng, inout float3 thr, inout Parts parts, out float tS, out float g)
+{
+    tS = 0.0;
+    g = 0.0;
+    float t = 0.0;
+    for (uint k = 0; k < 4096; k++)
+    {
+        float tNext;
+        float mu = volMajorantAt(params[100], params[101], o, d, t, tEnd, tNext);
+        float step = mu > 0.0 ? -log(1.0 - rng.next()) / mu : 1.0e30;
+        if (t + step >= tNext)
+        {
+            t = tNext;
+            if (t >= tEnd)
+                return 0;
+            continue;
+        }
+        t += step;
+        VolPoint v = volAt(params[100], params[101], o + d * t, true);
+        if (any(v.emit > 0.0))
+            parts.add(depth, cls, thr * v.emit / mu);
+        float pA = avg3(v.sigA) / mu;
+        float pS = avg3(v.sigS) / mu;
+        float u = rng.next();
+        if (u < pA)
+            return 2;
+        if (u < pA + pS)
+        {
+            thr *= v.sigS / (pS * mu);
+            tS = t;
+            g = v.sW > 0.0 ? v.gW / v.sW : 0.0;
+            return 1;
+        }
+        thr *= max(float3(mu) - v.sigS - v.sigA, float3(0.0)) / (mu * max(1.0 - pA - pS, 1.0e-6));
+    }
+    return 0;
+}
+
+// Transmittance through the volumes over [0, tEnd) by ratio tracking, with Russian roulette once it is
+// small. 1 without consuming random numbers when the scene has no volumes.
+float3 volTr(float3 o, float3 d, float tEnd, inout Rng rng)
+{
+    if (params[101] == 0)
+        return float3(1.0);
+    float3 tr = float3(1.0);
+    float t = 0.0;
+    for (uint k = 0; k < 4096; k++)
+    {
+        float tNext;
+        float mu = volMajorantAt(params[100], params[101], o, d, t, tEnd, tNext);
+        float step = mu > 0.0 ? -log(1.0 - rng.next()) / mu : 1.0e30;
+        if (t + step >= tNext)
+        {
+            t = tNext;
+            if (t >= tEnd)
+                break;
+            continue;
+        }
+        t += step;
+        VolPoint v = volAt(params[100], params[101], o + d * t, false);
+        tr *= max(float3(1.0) - (v.sigS + v.sigA) / mu, float3(0.0));
+        float m = max(tr.x, max(tr.y, tr.z));
+        if (m < 0.2)
+        {
+            if (rng.next() >= m)
+                return float3(0.0);
+            tr /= m;
+        }
+    }
+    return tr;
+}
+
+// Henyey-Greenstein sample around the travel direction `d`.
+float3 sampleHg(float3 d, float g, float u1, float u2)
+{
+    float c = 1.0 - 2.0 * u1;
+    if (abs(g) >= 1.0e-3)
+    {
+        float s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u1);
+        c = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+    }
+    float sn = sqrt(max(0.0, 1.0 - c * c));
+    float phi = 2.0 * PI * u2;
+    float3 t, b;
+    basis(d, t, b);
+    return normalize(sn * cos(phi) * t + sn * sin(phi) * b + c * d);
+}
+
+// Unshadowed radiance of delta light `o` (word offset in `lights`) at p, its direction wi and distance.
+float3 deltaLight(uint o, float3 p, out float3 wi, out float dist)
+{
+    float3 col = float3(asfloat(lights[o + 1]), asfloat(lights[o + 2]), asfloat(lights[o + 3])) * asfloat(lights[o + 4]);
+    float3 vec = float3(asfloat(lights[o + 5]), asfloat(lights[o + 6]), asfloat(lights[o + 7]));
+    if (lights[o] == 1 || lights[o] == 3)
+    {
+        wi = -normalize(vec);
+        dist = 1.0e30;
+        return col;
+    }
+    float3 toL = vec - p;
+    float d2 = dot(toL, toL);
+    dist = sqrt(d2);
+    wi = toL / dist;
+    float3 li = col / d2;
+    if (lights[o + 15] != 0)
+        li *= iesFactor(lights[o + 15] - 1, -wi);
+    if (lights[o] == 2)
+    {
+        float3 axis = float3(asfloat(lights[o + 8]), asfloat(lights[o + 9]), asfloat(lights[o + 10]));
+        float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11]) + asfloat(lights[o + 12]));
+        li *= att * att;
+    }
+    return li;
 }
 
 // Everything one path carries between bounces.
@@ -1392,6 +1515,69 @@ void restirClear(uint pixel)
     restir[co + 27] = asfloat(0u);
 }
 
+// Light sampling at a scattering point x in a volume (the phase function replaces the BSDF): every
+// delta light, then one emitter or environment sample weighed against phase sampling. Volumes receive
+// every light (no light linking) and stay out of the lighting split.
+void volumeNee(inout Parts parts, uint depth, uint cls, float3 x, float3 dir, float g, float3 thr, inout Rng rng)
+{
+    uint emitterCount = params[23];
+    bool hasEnv = params[24] > 0;
+    float pEnv = hasEnv ? (emitterCount > 0 ? 0.5 : 1.0) : 0.0;
+    for (uint li = 0; li < params[5]; li++)
+    {
+        uint o = li * 16;
+        if (lights[o] == 3)
+            continue;
+        float3 wi;
+        float dist;
+        float3 l = deltaLight(o, x, wi, dist);
+        if (!occluded(x, wi, dist - 1.0e-3))
+        {
+            float3 c = thr * hgPhase(g, dot(dir, wi)) * l * volTr(x, wi, dist - 1.0e-3, rng);
+            parts.addLight(depth, cls, c, c, float3(0.0));
+        }
+    }
+    float chooseLight = rng.next();
+    if (hasEnv && chooseLight < pEnv)
+    {
+        float pdfE;
+        float3 leE;
+        float3 wi = envSample(rng.next(), rng.next(), rng.next(), rng.next(), pdfE, leE);
+        if (pdfE > 0.0 && !occluded(x, wi, 1.0e30))
+        {
+            float pl = pEnv * pdfE;
+            float ph = hgPhase(g, dot(dir, wi));
+            float3 c = thr * ph * leE / pl * (pl * pl / (pl * pl + ph * ph)) * volTr(x, wi, 1.0e30, rng);
+            parts.addLight(depth, cls, c, c, float3(0.0));
+        }
+    }
+    else if (emitterCount > 0)
+    {
+        float ue = rng.next();
+        float ua = rng.next();
+        float ub = rng.next();
+        uint e = sampleAlias(emitCdf, 0u, emitterCount, ue) * 16;
+        float3 a = float3(emitters[e], emitters[e + 1], emitters[e + 2]);
+        float3 b = float3(emitters[e + 3], emitters[e + 4], emitters[e + 5]);
+        float3 c3 = float3(emitters[e + 6], emitters[e + 7], emitters[e + 8]);
+        float su = sqrt(ua);
+        float3 xl = a * (1.0 - su) + b * (su * (1.0 - ub)) + c3 * (su * ub);
+        float3 toL = xl - x;
+        float d2 = dot(toL, toL);
+        float dist = sqrt(d2);
+        float3 wi = toL / dist;
+        float cosl = abs(dot(normalize(cross(b - a, c3 - a)), wi));
+        if (cosl > 1.0e-5 && !occluded(x, wi, dist * (1.0 - 1.0e-3)))
+        {
+            float pl = (1.0 - pEnv) * emitters[e + 13] * d2 / (emitters[e + 12] * cosl);
+            float ph = hgPhase(g, dot(dir, wi));
+            float3 le = float3(emitters[e + 9], emitters[e + 10], emitters[e + 11]);
+            float3 c = thr * ph * le / pl * (pl * pl / (pl * pl + ph * ph)) * volTr(x, wi, dist * (1.0 - 1.0e-3), rng);
+            parts.addLight(depth, cls, c, c, float3(0.0));
+        }
+    }
+}
+
 // One bounce at `depth`: the miss or the hit's emission, light sampling and the next direction.
 // Returns false when the path ends here.
 bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
@@ -1413,6 +1599,34 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
     bool alive = true;
     for (uint once = 0; once < 1; once++) // `break` ends the path, as in the megakernel's loop
     {
+        if (params[101] != 0)
+        {
+            float tS, gS;
+            uint ev = volFreeFlight(org, dir, hq.hit ? hq.t : 1.0e30, depth, cls, rng, thr, st.parts, tS, gS);
+            if (ev == 2)
+                { alive = false; break; }
+            if (ev == 1)
+            {
+                if (restirCompiled && depth == 0 && params[36] != 0)
+                    restirClear(pixel);
+                st.pathLen += tS;
+                org += dir * tS;
+                volumeNee(st.parts, depth, cls, org, dir, gS, thr, rng);
+                float3 wi = sampleHg(dir, gS, rng.next(), rng.next());
+                st.misPrev = true;
+                st.qPrev = hgPhase(gS, dot(dir, wi));
+                st.prevInst = 0;
+                dir = wi;
+                if (depth >= params[82])
+                {
+                    float pr = clamp(max(thr.x, max(thr.y, thr.z)), 0.05, 0.95);
+                    if (rng.next() > pr)
+                        { alive = false; break; }
+                    thr /= pr;
+                }
+                break;
+            }
+        }
         if (!hq.hit)
         {
             if (restirCompiled && depth == 0 && params[36] != 0)
@@ -1762,15 +1976,14 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         // diffuse (plus a specular coat the cache leaves out), ends the path; the cache stands in for the rest. Light
         // sampling there then takes the whole weight (no BSDF-sampled continuation to share it with).
         bool nrcCut = nrcCompiled && params[44] != 0 && depth == 1 && cls == 0 && !st.gi && !nrcFallback(pixel)
-            && metallic == 0.0 && transmission == 0.0 && surf.coat == 0.0 && surf.sheenP == 0.0 && sssEff <= 0.01;
+            && metallic == 0.0 && transmission == 0.0 && surf.coat == 0.0 && surf.sheenP == 0.0 && sssEff <= 0.01
+            && params[101] == 0; // the cache does not see volumes
 
         // Next-event estimation for delta lights (no MIS: sampling can never hit them). Includes the
         // reflective lobes only; rough transmission of a delta light is not evaluated.
         for (uint li = 0; li < lightCount; li++)
         {
             uint o = li * 16;
-            float3 col = float3(asfloat(lights[o + 1]), asfloat(lights[o + 2]), asfloat(lights[o + 3])) * asfloat(lights[o + 4]);
-            float3 vec = float3(asfloat(lights[o + 5]), asfloat(lights[o + 6]), asfloat(lights[o + 7]));
             // Kind 3 is the virtual main light (ADR-0020): a directional light that feeds only the first-hit light slot.
             bool virt = lights[o] == 3;
             if (virt && !(lightingOn && depth == 0))
@@ -1780,29 +1993,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                 continue;
             float3 wi;
             float dist;
-            float3 li_;
-            if (lights[o] == 1 || virt)
-            {
-                wi = -normalize(vec);
-                dist = 1.0e30;
-                li_ = col;
-            }
-            else
-            {
-                float3 toL = vec - p;
-                float d2 = dot(toL, toL);
-                dist = sqrt(d2);
-                wi = toL / dist;
-                li_ = col / d2;
-                if (lights[o + 15] != 0)
-                    li_ *= iesFactor(lights[o + 15] - 1, -wi);
-                if (lights[o] == 2)
-                {
-                    float3 axis = float3(asfloat(lights[o + 8]), asfloat(lights[o + 9]), asfloat(lights[o + 10]));
-                    float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11]) + asfloat(lights[o + 12]));
-                    li_ *= att * att;
-                }
-            }
+            float3 li_ = deltaLight(o, p, wi, dist);
             float c = dot(n, wi);
             if (c > 0.0)
             {
@@ -1815,7 +2006,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                     float3 cd = thr * l.diffuse * li_ * neeSurfaceScale;
                     float3 cs = thr * l.specular * li_ * neeSurfaceScale;
                     if (!occ && !virt)
-                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                    {
+                        float3 tr = volTr(p, wi, dist - 1.0e-3, rng);
+                        st.parts.addLight(depth, cls, (cd + cs) * tr, cd * tr, cs * tr);
+                    }
                     if (track)
                     {
                         float vv = virt ? 0.0 : lum(cd + cs);
@@ -1836,7 +2030,8 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
         float camDepth = max(dot(p - camOrg, camFwd), 0.0);
         if (restirCompiled && depth == 0 && params[36] != 0)
         {
-            bool suits = pf(3) == 0.0 && transmission == 0.0 && sssEff <= 0.01 && surf.alpha >= RESTIR_MIN_ALPHA
+            // Reservoir visibility ignores volumes, so a scene with any keeps the plain estimators.
+            bool suits = params[101] == 0 && pf(3) == 0.0 && transmission == 0.0 && sssEff <= 0.01 && surf.alpha >= RESTIR_MIN_ALPHA
                 && (surf.coat == 0.0 || surf.coatAlpha >= RESTIR_MIN_ALPHA);
             reDI = suits && (params[36] & 1u) != 0 && emitterCount > 0;
             // ReSTIR GI replaces the path's own indirect light, which the lighting split cannot follow.
@@ -1919,7 +2114,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                     float3 cd = thr * l.diffuse * le / pl * wl * neeSurfaceScale;
                     float3 cs = thr * l.specular * le / pl * wl * neeSurfaceScale;
                     if (!occ)
-                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                    {
+                        float3 tr = volTr(p, wi, dist * (1.0 - 1.0e-3), rng);
+                        st.parts.addLight(depth, cls, (cd + cs) * tr, cd * tr, cs * tr);
+                    }
                     if (track)
                     {
                         float vv = lum(cd + cs);
@@ -1956,7 +2154,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                     float3 cd = thr * l.diffuse * leE / pl * wl * neeSurfaceScale;
                     float3 cs = thr * l.specular * leE / pl * wl * neeSurfaceScale;
                     if (!occ)
-                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                    {
+                        float3 tr = volTr(p, wi, 1.0e30, rng);
+                        st.parts.addLight(depth, cls, (cd + cs) * tr, cd * tr, cs * tr);
+                    }
                     if (track)
                     {
                         float vv = lum(cd + cs);
