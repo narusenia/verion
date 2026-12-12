@@ -30,6 +30,7 @@ aerion-metal = { version = "0.0.0", path = "../aerion-metal" }
 verion-gpu-metal = { version = "0.0.0", path = "../verion-gpu-metal" }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+aerion-vulkan = { version = "0.0.0", path = "../aerion-vulkan" }
 verion-gpu-vulkan = { version = "0.0.0", path = "../verion-gpu-vulkan" }
 
 [lints]

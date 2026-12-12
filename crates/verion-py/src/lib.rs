@@ -33,7 +33,7 @@ fn set_oidn_library(path: &str) {
 /// Whether the Aerion real-time hybrid GI engine is built into this binary.
 #[pyfunction]
 fn aerion_available() -> bool {
-    cfg!(target_os = "macos")
+    true
 }
 
 #[pymodule]
