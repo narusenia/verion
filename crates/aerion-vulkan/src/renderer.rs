@@ -1,9 +1,9 @@
 //! Aerion Vulkan Renderer:
-//! - A1: Raster Visibility Buffer (Negative Viewport Height, static VkRenderPass) + Compute Resolve
-//!       + Hardware RayQuery Direct Lighting
+//! - A1: Raster Visibility Buffer (Negative Viewport Height, static VkRenderPass), Compute Resolve,
+//!   and Hardware RayQuery Direct Lighting
 //! - A2: Verion-shared GPU Stylization & PostProcess (`stylize.slang`, `postprocess.slang`)
-//! - A3: Texture-packed SVGF Temporal Stabilization + Edge-Avoiding À-Trous + Joint-Bilateral
-//!       Upsampling + Fused `upsample_stylize`
+//! - A3: Texture-packed SVGF Temporal Stabilization, Edge-Avoiding À-Trous, Joint-Bilateral
+//!   Upsampling, and Fused `upsample_stylize`
 //! - A4: Hybrid Dynamic GI & Reflections + Spatial Hash Grid Radiance Cache + GTAO
 //! - A5: GPU-driven Indirect Draw + 6-plane Frustum & 2-dispatch 5-mip Hi-Z Occlusion Culling
 
