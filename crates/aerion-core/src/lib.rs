@@ -10,5 +10,6 @@ pub use graph::{
 };
 pub use scene::{
     AdaptiveQualityOptions, AdaptiveQualityScheduler, CameraMatrices, CullStats, DrawItem,
-    FrameBudget, GiOptions, InstanceBounds, SceneSyncReport, TemporalOptions, halton_jitter,
+    FrameBudget, GiOptions, InstanceBounds, RenderOptions, SceneSyncReport, TemporalOptions,
+    halton_jitter,
 };

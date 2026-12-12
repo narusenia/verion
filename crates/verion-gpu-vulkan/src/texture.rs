@@ -37,18 +37,21 @@ pub struct TextureSet {
 
 impl TextureSet {
     /// Creates the Descriptor Set 1 layout matching `shaders/include/tex_heap.slang`.
+    /// Allows both compute (Verion PT / Aerion resolve & GI) and fragment (Aerion V-Buffer cutout)
+    /// stages so the same `TextureSet` descriptor set binds to both pipelines.
     pub fn create_set_layout(d: &ash::Device) -> Result<vk::DescriptorSetLayout, Error> {
+        let stages = vk::ShaderStageFlags::COMPUTE | vk::ShaderStageFlags::FRAGMENT;
         let bindings = [
             vk::DescriptorSetLayoutBinding::default()
                 .binding(0)
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .descriptor_count(MAX_TEXTURES as u32)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                .stage_flags(stages),
             vk::DescriptorSetLayoutBinding::default()
                 .binding(1)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .descriptor_count(1)
-                .stage_flags(vk::ShaderStageFlags::COMPUTE),
+                .stage_flags(stages),
         ];
         let flags = [
             vk::DescriptorBindingFlags::PARTIALLY_BOUND,

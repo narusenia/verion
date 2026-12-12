@@ -47,7 +47,7 @@ flowchart LR
 | **Physical Reference Mode** | Yes (unbiased; bypasses Stylization, ReSTIR, NRC, adaptive, indirect clamp) | Yes (identical PRNG streams and output to Megakernel) | No (real-time hybrid approximations) |
 | **Subsurface & Volumes** | Volumetric Random-Walk SSS + Beer-Lambert water absorption (`sssCompiled`) | Identical (`pt_core.slang`, `sssCompiled`) | Wrap + RayQuery backlit thickness probe + Beer-Lambert multi-layer water compositing |
 | **Accelerators** | Adaptive Sampling, ReSTIR DI/GI, NRC (Metal), OIDN | Adaptive Sampling, ReSTIR DI/GI, NRC (Metal), OIDN | GPU Frustum/Hi-Z Culling, SVGF Temporal + A-Trous, Joint-Bilateral Upsampling, Adaptive Quality |
-| **GPU Backends** | Metal (`verion-gpu-metal`), Vulkan (`verion-gpu-vulkan`) | Metal (`verion-gpu-metal`), Vulkan (`verion-gpu-vulkan`) | Metal (`aerion-metal`); Render Graph & scene core (`aerion-core`) are API-independent |
+| **GPU Backends** | Metal (`verion-gpu-metal`), Vulkan (`verion-gpu-vulkan`) | Metal (`verion-gpu-metal`), Vulkan (`verion-gpu-vulkan`) | Metal (`aerion-metal`), Vulkan (`aerion-vulkan`); Render Graph & scene core (`aerion-core`) are API-independent |
 | **Stylization Reuse** | Shared GPU `stylize_ambient`, `stylize`, `postprocess` | Shared GPU `stylize_ambient`, `stylize`, `postprocess` | Shared GPU `stylize_ambient`, `stylize`, `postprocess` |
 
 ### Megakernel vs. Wavefront Execution
@@ -78,7 +78,8 @@ The workspace (`Cargo.toml`, `resolver = "3"`) enforces `#![deny(unsafe_code)]` 
 | `verion-gpu-metal` | lib | Metal hardware ray-tracing backend (`objc2`, `objc2-metal`, `objc2-foundation`): BLAS/TLAS acceleration structures, `TexHeap` argument buffers + mip generation, Megakernel & Wavefront integrators, ReSTIR DI/GI, NRC (`NrcNet`), GPU Stylization & PostProcess. Empty on non-macOS (`#![cfg(target_os = "macos")]`). | Metal (`objc2-metal`) | `allow` (Metal API calls) |
 | `verion-gpu-vulkan` | lib | Vulkan 1.2 hardware ray-tracing backend (`ash`, `gpu-allocator`): SPIR-V 1.5 reflection, `VK_KHR_acceleration_structure` + `VK_KHR_ray_query`, Descriptor Set 1 `TexHeap` + `vkCmdBlitImage` mip generation, Megakernel & Wavefront, ReSTIR DI/GI, GPU Stylization & PostProcess. Empty on macOS (`#![cfg(not(target_os = "macos"))]`). | Vulkan (`ash`, `gpu-allocator`) | `allow` (Vulkan API calls) |
 | `aerion-core` | lib | API-independent Render Graph (`RenderGraph`, `CompiledGraph`, pass DAG, resource lifetimes, timings) and GPU-driven scene contracts (`CameraMatrices`, `DrawItem`, `InstanceBounds`, `GiOptions`, `TemporalOptions`, `AdaptiveQualityScheduler`, `halton_jitter`) | None | `deny` (workspace) |
-| `aerion-metal` | lib | Aerion Metal real-time renderer (`AerionRenderer`, `MetalGraphExecutor`, `MetalRenderScene`, `RenderOptions`): GPU culling, Hi-Z pyramid, Visibility Buffer, RayQuery direct & hybrid GI, SVGF, upsampling, and Verion GPU stylization/post-processing. macOS only. | Metal (`objc2-metal`) + `verion-gpu-metal` | `allow` (Metal API calls) |
+| `aerion-metal` | lib | Aerion Metal real-time renderer (`AerionRenderer`, `MetalGraphExecutor`, `MetalRenderScene`): GPU culling, Hi-Z pyramid, Visibility Buffer, RayQuery direct & hybrid GI, SVGF, upsampling, and Verion GPU stylization/post-processing. macOS only. | Metal (`objc2-metal`) + `verion-gpu-metal` | `allow` (Metal API calls) |
+| `aerion-vulkan` | lib | Aerion Vulkan 1.2 real-time renderer (`AerionRenderer`, `VulkanGraphExecutor`, `VulkanRenderScene`): identical Slang SPIR-V 1.5 A1–A5 passes with Negative Viewport Height, static V-Buffer `VkRenderPass`, timestamp queries, and automatic image-layout barriers. Windows / Linux only. | Vulkan (`ash`, `gpu-allocator`) + `verion-gpu-vulkan` | `allow` (Vulkan API calls) |
 | `verion-render-cli` | bin (`render-cli`) | Headless CLI renderer (`clap`, `indicatif`) supporting `--mode reference \| interactive \| stylized`, EXR export, and JSON performance metrics | Platform backend (`verion-gpu-metal` on macOS, `verion-gpu-vulkan` elsewhere) | `deny` (workspace) |
 | `verion-viewer` | bin (`viewer`) | Interactive desktop previewer (`eframe` / `egui` over `wgpu`) with progressive rendering, live AOV inspection, material/stylization UI, and Aerion real-time mode (macOS) | Platform backend + `wgpu` UI + `aerion-metal` (macOS) | `deny` (workspace) |
 | `verion-py` | cdylib / rlib | PyO3 (`abi3-py311`) + `numpy` Python extension (`verion`, `ABI_VERSION = 2`) powering the Blender add-on; isolates GPU execution onto a dedicated worker thread | Platform backend + `aerion-metal` (macOS) | `deny` (workspace) |
@@ -229,7 +230,7 @@ To prevent unused feature paths from inflating shader register pressure and hurt
 | **Specialization Constants** | `restirCompiled` (0), `nrcCompiled` (1), `sssCompiled` (2), `lightingCompiled` (3) | `restirCompiled` (0), `sssCompiled` (2), `lightingCompiled` (3) |
 | **Neural Radiance Cache (NRC)** | Implemented (`NrcNet` + `nrc_*.metal`) | Not yet ported (`set_nrc(Some(_))` returns an error; `.spv` shaders are compiled and validated) |
 | **Shader Execution Reordering (SER)** | N/A | Probed via `DeviceInfo::ser` (`VK_EXT` / `VK_NV`) and `ray_tracing_pipeline` for future use |
-| **Aerion Real-Time Engine** | Implemented (`aerion-metal`) | Planned (`aerion-core` is API-independent; Vulkan Aerion backend not yet implemented) |
+| **Aerion Real-Time Engine** | Implemented (`aerion-metal`) | Implemented (`aerion-vulkan`, SPIR-V 1.5, Negative Viewport Height, wired into Viewer/Python/C-API) |
 
 ---
 
@@ -243,7 +244,7 @@ All GPU shaders are authored once in Slang (`slangc` `2026.21`, pinned in `mise.
   - **Metal MSL**: `slangc <src> -target metal -entry <name> -stage compute -o crates/verion-gpu-metal/shaders/<name>.metal`
   - **Vulkan SPIR-V**: `slangc <src> -target spirv -profile spirv_1_5 -capability spvRayQueryKHR -entry <name> -stage compute -o crates/verion-gpu-vulkan/shaders/<name>.spv`
   - **Staleness verification (`mise run shaders:check`)**: Recompiles all shaders into a temporary directory to confirm clean compilation. Generated `.metal` files are compared byte-for-byte against committed files. Because `slangc` orders SPIR-V constants differently between macOS and Windows, `.spv` staleness is verified by comparing a normalized (CR-stripped) `cksum` manifest of all `shaders/*.slang` and `shaders/include/*.slang` files against `crates/verion-gpu-vulkan/shaders/sources.cksum`.
-- **Aerion shaders (`scripts/aerion_shaders.sh`)**: Compiles `shaders/aerion/vbuffer.slang` with dual vertex/fragment entries (`-entry vsMain -stage vertex -entry fsMain -stage fragment`) and all 11 Aerion compute shaders to `crates/aerion-metal/shaders/*.metal`.
+- **Aerion shaders (`scripts/aerion_shaders.sh`)**: Compiles `shaders/aerion/vbuffer.slang` (`-entry vsMain -stage vertex -entry fsMain -stage fragment`) and all 11 Aerion compute shaders into both Metal MSL (`crates/aerion-metal/shaders/*.metal`) and Vulkan SPIR-V 1.5 (`crates/aerion-vulkan/shaders/*.spv` + `sources.cksum`), verified by `mise run shaders:check`.
 
 ### Verion Path Tracer & Shared Pass Shaders (`shaders/*.slang`)
 

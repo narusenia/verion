@@ -522,7 +522,7 @@ pub extern "C" fn verion_abi_version() -> u32 {
 /// Returns `true` when the Aerion real-time hybrid GI engine is built into this library.
 #[unsafe(no_mangle)]
 pub extern "C" fn verion_aerion_available() -> bool {
-    cfg!(target_os = "macos")
+    true
 }
 
 /// Returns a thread-local NUL-terminated UTF-8 string describing the last error on the calling

@@ -36,6 +36,10 @@ pub struct DeviceInfo {
     pub ser: Option<SerSupport>,
     /// `VK_KHR_ray_tracing_pipeline`, which the SER megakernel needs.
     pub ray_tracing_pipeline: bool,
+    /// Optional `multiDrawIndirect` feature (allows a single indirect draw call for all instances).
+    pub multi_draw_indirect: bool,
+    /// Features required by Aerion (`aerion-vulkan`) that this device lacks (empty when supported).
+    pub aerion_missing: Vec<&'static str>,
     pub(crate) scratch_alignment: u64,
     pub(crate) storage_alignment: u64,
     pub(crate) memory_budget_ext: bool,
@@ -100,6 +104,8 @@ struct Candidate {
     vram: u64,
     extensions: Vec<&'static CStr>,
     missing: Vec<&'static str>,
+    enabled_features: vk::PhysicalDeviceFeatures,
+    shader_draw_parameters: bool,
 }
 
 impl VulkanContext {
@@ -160,12 +166,15 @@ impl VulkanContext {
 
                 let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
                 let mut query = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
+                let mut v11 = vk::PhysicalDeviceVulkan11Features::default();
                 let mut v12 = vk::PhysicalDeviceVulkan12Features::default();
                 let mut f2 = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut accel)
                     .push_next(&mut query)
+                    .push_next(&mut v11)
                     .push_next(&mut v12);
                 instance.get_physical_device_features2(physical, &mut f2);
+                let f10 = f2.features;
                 if props.api_version < vk::API_VERSION_1_2 {
                     missing.push("Vulkan 1.2");
                 }
@@ -186,6 +195,33 @@ impl VulkanContext {
                         missing.push("descriptorBindingPartiallyBound");
                     }
                 }
+                let mut aerion_missing = Vec::new();
+                if f10.geometry_shader == vk::FALSE {
+                    aerion_missing.push("geometryShader");
+                }
+                if v11.shader_draw_parameters == vk::FALSE {
+                    aerion_missing.push("shaderDrawParameters");
+                }
+                if f10.draw_indirect_first_instance == vk::FALSE {
+                    aerion_missing.push("drawIndirectFirstInstance");
+                }
+                if f10.shader_storage_image_write_without_format == vk::FALSE {
+                    aerion_missing.push("shaderStorageImageWriteWithoutFormat");
+                }
+                if f10.shader_storage_image_read_without_format == vk::FALSE {
+                    aerion_missing.push("shaderStorageImageReadWithoutFormat");
+                }
+                let enabled_features = vk::PhysicalDeviceFeatures::default()
+                    .geometry_shader(f10.geometry_shader == vk::TRUE)
+                    .draw_indirect_first_instance(f10.draw_indirect_first_instance == vk::TRUE)
+                    .multi_draw_indirect(f10.multi_draw_indirect == vk::TRUE)
+                    .shader_storage_image_write_without_format(
+                        f10.shader_storage_image_write_without_format == vk::TRUE,
+                    )
+                    .shader_storage_image_read_without_format(
+                        f10.shader_storage_image_read_without_format == vk::TRUE,
+                    );
+                let shader_draw_parameters = v11.shader_draw_parameters == vk::TRUE;
 
                 let families = instance.get_physical_device_queue_family_properties(physical);
                 let family = families
@@ -234,6 +270,8 @@ impl VulkanContext {
                     vram,
                     extensions,
                     missing,
+                    enabled_features,
+                    shader_draw_parameters,
                     info: DeviceInfo {
                         name,
                         driver_version: props.driver_version,
@@ -244,6 +282,8 @@ impl VulkanContext {
                             .then_some(f64::from(props.limits.timestamp_period)),
                         ser,
                         ray_tracing_pipeline: has(&exts, khr::ray_tracing_pipeline::NAME),
+                        multi_draw_indirect: f10.multi_draw_indirect == vk::TRUE,
+                        aerion_missing,
                         scratch_alignment: u64::from(
                             as_props
                                 .min_acceleration_structure_scratch_offset_alignment
@@ -279,6 +319,8 @@ impl VulkanContext {
         let mut accel = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()
             .acceleration_structure(true);
         let mut query = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        let mut v11 = vk::PhysicalDeviceVulkan11Features::default()
+            .shader_draw_parameters(best.shader_draw_parameters);
         let mut v12 = vk::PhysicalDeviceVulkan12Features::default()
             .buffer_device_address(true)
             .shader_sampled_image_array_non_uniform_indexing(true)
@@ -287,8 +329,10 @@ impl VulkanContext {
         let create = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&names)
+            .enabled_features(&best.enabled_features)
             .push_next(&mut accel)
             .push_next(&mut query)
+            .push_next(&mut v11)
             .push_next(&mut v12);
         // SAFETY: the create info and what it points to live through the calls; the device is used
         // only through this context.
@@ -330,8 +374,28 @@ impl VulkanContext {
         &self.0.info
     }
 
-    pub(crate) fn note_upload(&self, bytes: u64) {
+    pub fn device(&self) -> &ash::Device {
+        &self.0.device
+    }
+
+    pub fn accel(&self) -> &khr::acceleration_structure::Device {
+        &self.0.accel
+    }
+
+    pub fn allocator(&self) -> &Mutex<Option<Allocator>> {
+        &self.0.allocator
+    }
+
+    pub fn note_upload(&self, bytes: u64) {
         self.0.uploaded.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn note_allocated(&self, bytes: u64) {
+        self.0.allocated.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub fn note_freed(&self, bytes: u64) {
+        self.0.allocated.fetch_sub(bytes, Ordering::Relaxed);
     }
 
     /// Budget and use of device-local memory. With `VK_EXT_memory_budget` both come from the
@@ -380,7 +444,7 @@ impl VulkanContext {
     }
 
     /// Fails with [`Error::OutOfMemory`] when `bytes` more would exceed the device's budget.
-    pub(crate) fn check_fits(&self, bytes: u64) -> Result<(), Error> {
+    pub fn check_fits(&self, bytes: u64) -> Result<(), Error> {
         let m = self.memory();
         let available = m.budget.saturating_sub(m.allocated);
         if bytes > available {
@@ -394,7 +458,7 @@ impl VulkanContext {
 
     /// Records into a fresh command buffer, submits it and waits for the GPU. `record` may also
     /// read back anything it wrote after this returns.
-    pub(crate) fn submit(
+    pub fn submit(
         &self,
         record: impl FnOnce(&ash::Device, vk::CommandBuffer),
     ) -> Result<(), Error> {

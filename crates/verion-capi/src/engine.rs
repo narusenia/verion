@@ -27,10 +27,17 @@ use crate::{
 type Backend = verion_gpu_metal::Renderer;
 #[cfg(not(target_os = "macos"))]
 type Backend = verion_gpu_vulkan::Renderer;
+#[cfg(target_os = "macos")]
+use aerion_metal::{
+    AerionRenderer, MetalContext as AerionContext, MetalRenderScene as AerionRenderScene,
+};
+#[cfg(not(target_os = "macos"))]
+use aerion_vulkan::{
+    AerionRenderer, VulkanContext as AerionContext, VulkanRenderScene as AerionRenderScene,
+};
 
 const PARTIAL_EVERY: Duration = Duration::from_millis(500);
 const PUBLISH_EVERY: Duration = Duration::from_millis(40);
-#[cfg(target_os = "macos")]
 const PUBLISH_EVERY_AERION: Duration = Duration::from_millis(16);
 
 pub struct VerionLatest {
@@ -172,20 +179,17 @@ enum Cmd {
     Quit,
 }
 
-#[cfg(target_os = "macos")]
 struct AerionState {
-    ctx: verion_gpu_metal::MetalContext,
-    rscene: aerion_metal::MetalRenderScene,
-    renderer: aerion_metal::AerionRenderer,
+    ctx: AerionContext,
+    rscene: AerionRenderScene,
+    renderer: AerionRenderer,
 }
 
 struct ThreadState {
     scene: Arc<Mutex<verion_scene::Scene>>,
     session: Session<Backend>,
     verion_pending: verion_scene::Changes,
-    #[cfg(target_os = "macos")]
     aerion: Option<AerionState>,
-    #[cfg(target_os = "macos")]
     aerion_pending: verion_scene::Changes,
 }
 
@@ -194,7 +198,6 @@ impl ThreadState {
         let changes = lock(&self.scene).take_changes();
         if !changes.is_empty() {
             self.verion_pending.merge(&changes);
-            #[cfg(target_os = "macos")]
             if self.aerion.is_some() {
                 self.aerion_pending.merge(&changes);
             }
@@ -213,16 +216,14 @@ impl ThreadState {
         !self.verion_pending.is_empty() || self.session.stale()
     }
 
-    #[cfg(target_os = "macos")]
     fn ensure_aerion(&mut self) -> Result<&mut AerionState, String> {
         if self.aerion.is_none() {
-            let ctx = verion_gpu_metal::MetalContext::new()
-                .map_err(|e| format!("aerion metal context: {e}"))?;
-            let renderer = aerion_metal::AerionRenderer::new(&ctx)
-                .map_err(|e| format!("aerion renderer: {e:?}"))?;
+            let ctx = AerionContext::new().map_err(|e| format!("aerion context: {e}"))?;
+            let renderer =
+                AerionRenderer::new(&ctx).map_err(|e| format!("aerion renderer: {e:?}"))?;
             self.drain_changes();
             let scene = lock(&self.scene);
-            let (rscene, _) = aerion_metal::MetalRenderScene::from_scene(&ctx, &scene)
+            let (rscene, _) = AerionRenderScene::from_scene(&ctx, &scene)
                 .map_err(|e| format!("aerion scene: {e:?}"))?;
             drop(scene);
             self.aerion_pending = verion_scene::Changes::default();
@@ -235,7 +236,6 @@ impl ThreadState {
         Ok(self.aerion.as_mut().expect("initialized above"))
     }
 
-    #[cfg(target_os = "macos")]
     fn sync_aerion(&mut self) -> Result<bool, String> {
         self.drain_changes();
         let changes = std::mem::take(&mut self.aerion_pending);
@@ -246,7 +246,7 @@ impl ThreadState {
         if let Some(ae) = self.aerion.as_mut()
             && ae.rscene.update(&scene, &changes).is_err()
         {
-            let (rs, _) = aerion_metal::MetalRenderScene::from_scene(&ae.ctx, &scene)
+            let (rs, _) = AerionRenderScene::from_scene(&ae.ctx, &scene)
                 .map_err(|e| format!("aerion scene rebuild: {e:?}"))?;
             ae.rscene = rs;
             ae.renderer.reset_temporal_history();
@@ -331,10 +331,9 @@ fn run_interactive(
     state.session.frame(&mut run, true, true)
 }
 
-#[cfg(target_os = "macos")]
-fn aerion_render_options(ps: &ParsedSettings) -> aerion_metal::RenderOptions {
+fn aerion_render_options(ps: &ParsedSettings) -> aerion_core::RenderOptions {
     let s = &ps.render;
-    let mut opts = aerion_metal::RenderOptions::new(s.width, s.height);
+    let mut opts = aerion_core::RenderOptions::new(s.width, s.height);
     opts.stylized = s.mode == verion_render::Mode::Stylized;
     opts.multiscatter = s.multiscatter;
     opts.temporal = ps.aerion.temporal;
@@ -357,13 +356,7 @@ fn aerion_render_options(ps: &ParsedSettings) -> aerion_metal::RenderOptions {
     opts
 }
 
-#[cfg(target_os = "macos")]
-fn aerion_build_frame(
-    renderer: &aerion_metal::AerionRenderer,
-    width: u32,
-    height: u32,
-    samples: u32,
-) -> Frame {
+fn aerion_build_frame(renderer: &AerionRenderer, width: u32, height: u32, samples: u32) -> Frame {
     let pixels = (width as usize) * (height as usize);
     let mut beauty = renderer.read_beauty();
     if beauty.len() != pixels {
@@ -401,7 +394,6 @@ fn aerion_build_frame(
     }
 }
 
-#[cfg(target_os = "macos")]
 fn run_aerion_final(
     state: &mut ThreadState,
     ps: &ParsedSettings,
@@ -439,7 +431,6 @@ fn run_aerion_final(
     ))
 }
 
-#[cfg(target_os = "macos")]
 fn run_aerion_interactive(
     state: &mut ThreadState,
     ps: &ParsedSettings,
@@ -537,9 +528,7 @@ fn engine_thread(
         scene,
         session,
         verion_pending: verion_scene::Changes::default(),
-        #[cfg(target_os = "macos")]
         aerion: None,
-        #[cfg(target_os = "macos")]
         aerion_pending: verion_scene::Changes::default(),
     };
     for cmd in rx {
@@ -560,17 +549,10 @@ fn engine_thread(
                             }
                         }
                         VerionBackendEngine::Aerion => {
-                            #[cfg(target_os = "macos")]
-                            {
-                                if interactive {
-                                    run_aerion_interactive(&mut state, &settings, &shared)
-                                } else {
-                                    run_aerion_final(&mut state, &settings, &shared)
-                                }
-                            }
-                            #[cfg(not(target_os = "macos"))]
-                            {
-                                Err("aerion engine is currently macOS Metal only".into())
+                            if interactive {
+                                run_aerion_interactive(&mut state, &settings, &shared)
+                            } else {
+                                run_aerion_final(&mut state, &settings, &shared)
                             }
                         }
                     }

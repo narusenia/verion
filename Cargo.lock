@@ -50,6 +50,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aerion-vulkan"
+version = "0.0.0"
+dependencies = [
+ "aerion-core",
+ "ash",
+ "gpu-allocator",
+ "verion-gpu",
+ "verion-gpu-vulkan",
+ "verion-render-io",
+ "verion-scene",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2755,6 +2768,7 @@ version = "0.0.0"
 dependencies = [
  "aerion-core",
  "aerion-metal",
+ "aerion-vulkan",
  "cbindgen",
  "verion-denoise",
  "verion-gpu",
@@ -2810,6 +2824,7 @@ version = "0.0.0"
 dependencies = [
  "aerion-core",
  "aerion-metal",
+ "aerion-vulkan",
  "numpy",
  "pyo3",
  "verion-denoise",
@@ -2875,6 +2890,7 @@ version = "0.0.0"
 dependencies = [
  "aerion-core",
  "aerion-metal",
+ "aerion-vulkan",
  "clap",
  "eframe",
  "egui_kittest",
