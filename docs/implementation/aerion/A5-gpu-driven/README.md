@@ -24,7 +24,7 @@ flowchart LR
 | 2 | A5 Part 1 | `shaders/aerion/cull_indirect.slang` and `hiz_downsample.slang` (6-plane frustum + previous-frame Hi-Z depth pyramid occlusion culling writing 20 B indirect draw args) | Done |
 | 3 | A5 Part 1 | `MetalRenderScene` (world AABBs & GPU DrawItem sync), `AerionRenderer` (Indirect Draw, Hi-Z build, cull stats), and `verion-viewer` (Auto 60 FPS Quality UI) | Done |
 | 4 | A5 Part 1 | `a5_culling.rs` verification (500-instance frustum culling MAE=0, 200-instance Hi-Z occlusion culling MAE=0, 1,000-instance 1080p load test) | Done |
-| 5 | A5 Part 2 | `crates/aerion-vulkan` (SPIR-V pipeline and Metal parity on RTX 3080) | Not Started (awaiting RTX 3080 environment) |
+| 5 | A5 Part 2 | `crates/aerion-vulkan` (SPIR-V 1.5 pipeline, `VulkanGraphExecutor`, `VulkanRenderScene`, `AerionRenderer`, frontend wiring, and GPU parity tests; design: [vulkan-design.md](vulkan-design.md)) | Implemented (ready for Vulkan RT GPU test) |
 
 ## Exit Criteria (A5 Part 1)
 
