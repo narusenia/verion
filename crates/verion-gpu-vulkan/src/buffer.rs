@@ -17,6 +17,7 @@ pub struct Buffer {
     ctx: VulkanContext,
     pub raw: vk::Buffer,
     alloc: Option<Allocation>,
+    size: u64,
     /// Device-local bytes behind it, counted in `MemoryUsage` when the budget extension is missing.
     memory: u64,
 }
@@ -80,9 +81,14 @@ impl Buffer {
                 ctx: ctx.clone(),
                 raw,
                 alloc: Some(alloc),
+                size,
                 memory,
             })
         }
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
     }
 
     pub fn address(&self) -> u64 {
@@ -197,7 +203,7 @@ impl<'a> Upload<'a> {
 
 impl VulkanContext {
     /// A zero-filled device-local buffer.
-    pub(crate) fn zeroed(
+    pub fn zeroed(
         &self,
         size: u64,
         usage: vk::BufferUsageFlags,
@@ -219,7 +225,7 @@ impl VulkanContext {
     }
 
     /// Copies the first `len` bytes of `buf` (usage `TRANSFER_SRC`) back to the host.
-    pub(crate) fn read_bytes(&self, buf: &Buffer, len: u64) -> Result<Vec<u8>, Error> {
+    pub fn read_bytes(&self, buf: &Buffer, len: u64) -> Result<Vec<u8>, Error> {
         let mut staging = Buffer::new(
             self,
             len,
@@ -241,7 +247,7 @@ impl VulkanContext {
         Ok(staging.mapped()[..len as usize].to_vec())
     }
 
-    pub(crate) fn read_f32(&self, buf: &Buffer, count: usize) -> Result<Vec<f32>, Error> {
+    pub fn read_f32(&self, buf: &Buffer, count: usize) -> Result<Vec<f32>, Error> {
         let bytes = self.read_bytes(buf, (count * 4) as u64)?;
         Ok(bytes
             .as_chunks::<4>()
@@ -251,7 +257,7 @@ impl VulkanContext {
             .collect())
     }
 
-    pub(crate) fn read_u32(&self, buf: &Buffer, count: usize) -> Result<Vec<u32>, Error> {
+    pub fn read_u32(&self, buf: &Buffer, count: usize) -> Result<Vec<u32>, Error> {
         let bytes = self.read_bytes(buf, (count * 4) as u64)?;
         Ok(bytes
             .as_chunks::<4>()

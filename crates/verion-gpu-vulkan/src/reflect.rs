@@ -6,8 +6,10 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     AccelerationStructure,
+    UniformBuffer,
     StorageBuffer,
     SampledImage,
+    StorageImage,
     Sampler,
 }
 
@@ -29,6 +31,7 @@ const OP_DECORATE: u32 = 71;
 const OP_TYPE_ACCEL: u32 = 5341;
 const DECORATION_BINDING: u32 = 33;
 const DECORATION_SET: u32 = 34;
+const STORAGE_CLASS_UNIFORM: u32 = 2;
 const STORAGE_CLASS_STORAGE_BUFFER: u32 = 12;
 
 /// The little-endian words of a SPIR-V module (its length is a multiple of 4).
@@ -49,7 +52,8 @@ pub fn bindings(spv: &[u8]) -> Result<Vec<Binding>, String> {
     let words = words(spv);
     let (mut binding_of, mut set_of) = (Vec::new(), Vec::new());
     let (mut pointers, mut accel_types, mut variables) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut image_types, mut sampler_types) = (Vec::new(), Vec::new());
+    let (mut image_types, mut storage_image_types, mut sampler_types) =
+        (Vec::new(), Vec::new(), Vec::new());
     let (mut array_types, mut constants) = (Vec::new(), Vec::new());
     let mut i = 5;
     while i < words.len() {
@@ -61,7 +65,15 @@ pub fn bindings(spv: &[u8]) -> Result<Vec<Binding>, String> {
         match op {
             OP_DECORATE if a[1] == DECORATION_BINDING => binding_of.push((a[0], a[2])),
             OP_DECORATE if a[1] == DECORATION_SET => set_of.push((a[0], a[2])),
-            OP_TYPE_IMAGE => image_types.push(a[0]),
+            OP_TYPE_IMAGE => {
+                // OpTypeImage: result_id, sampled_type, dim, depth, arrayed, ms, sampled, format.
+                // `sampled == 2` is a storage image (`RWTexture2D`); `1` (or `0`) is a sampled image.
+                if a.get(6).copied() == Some(2) {
+                    storage_image_types.push(a[0]);
+                } else {
+                    image_types.push(a[0]);
+                }
+            }
             OP_TYPE_SAMPLER => sampler_types.push(a[0]),
             OP_TYPE_ARRAY => array_types.push((a[0], a[1], a[2])), // id, element type, length id
             OP_TYPE_POINTER => pointers.push((a[0], a[1], a[2])),  // id, storage class, pointee
@@ -91,6 +103,10 @@ pub fn bindings(spv: &[u8]) -> Result<Vec<Binding>, String> {
             (Kind::AccelerationStructure, 1)
         } else if class == STORAGE_CLASS_STORAGE_BUFFER {
             (Kind::StorageBuffer, 1)
+        } else if class == STORAGE_CLASS_UNIFORM {
+            (Kind::UniformBuffer, 1)
+        } else if storage_image_types.contains(&pointee) {
+            (Kind::StorageImage, 1)
         } else if image_types.contains(&pointee) {
             (Kind::SampledImage, 1)
         } else if sampler_types.contains(&pointee) {
@@ -98,7 +114,9 @@ pub fn bindings(spv: &[u8]) -> Result<Vec<Binding>, String> {
         } else if let Some(&(_, elem, len_id)) = array_types.iter().find(|t| t.0 == pointee) {
             let count = find(&constants, len_id)
                 .ok_or_else(|| format!("binding {binding} array has non-constant length"))?;
-            if image_types.contains(&elem) {
+            if storage_image_types.contains(&elem) {
+                (Kind::StorageImage, count)
+            } else if image_types.contains(&elem) {
                 (Kind::SampledImage, count)
             } else if sampler_types.contains(&elem) {
                 (Kind::Sampler, count)

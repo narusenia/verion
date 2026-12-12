@@ -151,11 +151,13 @@ impl Pipeline {
 fn descriptor_type(b: Binding, dynamic: Option<u32>) -> vk::DescriptorType {
     match b.kind {
         Kind::AccelerationStructure => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
+        Kind::UniformBuffer => vk::DescriptorType::UNIFORM_BUFFER,
         Kind::StorageBuffer if dynamic == Some(b.binding) => {
             vk::DescriptorType::STORAGE_BUFFER_DYNAMIC
         }
         Kind::StorageBuffer => vk::DescriptorType::STORAGE_BUFFER,
         Kind::SampledImage => vk::DescriptorType::SAMPLED_IMAGE,
+        Kind::StorageImage => vk::DescriptorType::STORAGE_IMAGE,
         Kind::Sampler => vk::DescriptorType::SAMPLER,
     }
 }

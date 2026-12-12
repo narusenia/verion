@@ -2,18 +2,21 @@
 //! sources as the Metal backend. Empty on macOS, where MoltenVK has no ray tracing.
 #![cfg(not(target_os = "macos"))]
 
-mod accel;
-mod buffer;
+pub mod accel;
+pub mod buffer;
 mod context;
 mod pipeline;
-mod reflect;
+pub mod reflect;
 mod renderer;
-mod shaders;
-mod texture;
+pub mod shaders;
+pub mod texture;
 
+pub use accel::{Accel, build_blases, build_tlas};
+pub use buffer::{Buffer, Upload, bytes_of};
 pub use context::{DeviceInfo, SerSupport, VulkanContext};
 pub use renderer::{Accumulation, Renderer};
-pub use shaders::SHADERS;
+pub use shaders::{SHADERS, spirv};
+pub use texture::TextureSet;
 pub use verion_gpu::{Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage};
 
 use std::fmt;

@@ -1,7 +1,64 @@
 //! GPU-driven `RenderScene` contracts: camera projection matrices, draw items, frame budget, and
 //! differential sync reports.
 
+use verion_gpu::PostGrade;
 use verion_scene::{Camera, Transform};
+
+/// Per-frame rendering configuration shared by Metal and Vulkan Aerion renderers.
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOptions {
+    pub width: u32,
+    pub height: u32,
+    pub near: f32,
+    pub far: f32,
+    /// When true, populates the 65-float-per-pixel Verion `LightingAovs` buffer. Automatically
+    /// enabled whenever `stylized` is true.
+    pub write_lighting: bool,
+    /// When true, runs Verion's GPU Stylization (`stylize.slang`) and PostProcess (`postprocess.slang`,
+    /// including outlines and color grading) at native output resolution.
+    pub stylized: bool,
+    /// Color grading / bloom / chromatic aberration parameters used when `stylized` is true.
+    pub grade: PostGrade,
+    /// Decoupled spatiotemporal SVGF stabilization + internal-resolution upscaling settings (A3).
+    pub temporal: TemporalOptions,
+    /// Lumen-like Hybrid Dynamic GI & Reflections + Spatial Hash Grid Radiance Cache settings (A4).
+    pub gi: GiOptions,
+    /// Alias-table sample count for large emissive triangle tables (> 8 emitters) or target total
+    /// samples across small emitter sets.
+    pub area_light_samples: u32,
+    /// Environment/sky ambient fill multiplier (`1.0` default; `0.0` disables sky/IBL ambient).
+    pub env_diffuse_scale: f32,
+    /// Enable GGX multiple-scattering energy compensation.
+    pub multiscatter: bool,
+    /// Enable GPU-driven frustum culling and Indirect Draw commands (A5).
+    pub gpu_culling: bool,
+    /// Enable previous-frame Hi-Z depth pyramid occlusion culling when `gpu_culling` is enabled (A5).
+    pub hiz_culling: bool,
+    /// Enable perceptual-luma FXAA 3.11 edge anti-aliasing in the postprocess pass.
+    pub anti_aliasing: bool,
+}
+
+impl RenderOptions {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            near: 0.01,
+            far: 1000.0,
+            write_lighting: false,
+            stylized: false,
+            grade: PostGrade::default(),
+            temporal: TemporalOptions::default(),
+            gi: GiOptions::default(),
+            area_light_samples: 2,
+            env_diffuse_scale: 1.0,
+            multiscatter: true,
+            gpu_culling: true,
+            hiz_culling: true,
+            anti_aliasing: false,
+        }
+    }
+}
 
 /// Real-time frame budget target (default: 60 FPS = 16.67 ms).
 #[derive(Clone, Copy, Debug, PartialEq)]

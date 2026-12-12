@@ -34,8 +34,8 @@ description = "Workspace test suite (GPU-free tests only)"
 run = "cargo test --workspace"
 
 [tasks."test:gpu"]
-description = "GPU tests of the Vulkan backend (needs a Vulkan ray tracing GPU; not run in CI)"
-run = "cargo test -p verion-gpu-vulkan --release -- --ignored --test-threads=1"
+description = "GPU tests of the Vulkan backends (needs a Vulkan ray tracing GPU; not run in CI)"
+run = "cargo test -p verion-gpu-vulkan -p aerion-vulkan --release -- --ignored --test-threads=1"
 
 [tasks."test:py"]
 description = "Build the Python extension and run its GPU tests under plain Python and each installed Blender (needs a ray tracing GPU; not run in CI)"
@@ -54,8 +54,8 @@ description = "Install lefthook git hooks"
 run = "lefthook install"
 
 [tasks.shaders]
-description = "Regenerate the committed MSL and SPIR-V from shaders/*.slang"
-run = "sh scripts/shaders.sh"
+description = "Regenerate the committed MSL and SPIR-V from shaders/*.slang and shaders/aerion/*.slang"
+run = "sh scripts/shaders.sh && sh scripts/aerion_shaders.sh"
 
 [tasks.crosscheck]
 description = "Mitsuba 3 cross-check of the example scenes (needs a Metal GPU; not run in CI)"
@@ -63,7 +63,7 @@ run = "sh scripts/crosscheck.sh"
 
 [tasks."shaders:check"]
 description = "Fail when the committed MSL or SPIR-V is stale (needs slangc; not run in CI)"
-run = "sh scripts/shaders.sh check"
+run = "sh scripts/shaders.sh check && sh scripts/aerion_shaders.sh check"
 
 [tasks.bench]
 description = "Benchmark gpu_s against this machine's baseline; `mise run bench record` re-records it (needs a Metal GPU; not run in CI)"
