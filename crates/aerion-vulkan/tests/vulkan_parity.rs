@@ -39,7 +39,7 @@ fn mean_luma(img: &[[f32; 3]]) -> f32 {
 #[ignore]
 fn a1_cornell_direct_orientation_and_instance_ids() {
     let ctx = VulkanContext::new().expect("Vulkan RT context");
-    let loaded = verion_render_io::gltf::load(&scene_path("cornell_box.gltf")).expect("load gltf");
+    let loaded = verion_render_io::load_gltf(&scene_path("cornell_box.gltf")).expect("load gltf");
     let scene = loaded.scene;
     let (rscene, report) = VulkanRenderScene::from_scene(&ctx, &scene).expect("scene sync");
     assert!(report.instances >= 2);
@@ -88,7 +88,7 @@ fn a1_cornell_direct_orientation_and_instance_ids() {
 #[ignore]
 fn a2_toon_compare_stylized_matches_verion_pt() {
     let ctx = VulkanContext::new().expect("Vulkan RT context");
-    let loaded = verion_render_io::gltf::load(&scene_path("toon_compare.gltf")).expect("load gltf");
+    let loaded = verion_render_io::load_gltf(&scene_path("toon_compare.gltf")).expect("load gltf");
     let scene = loaded.scene;
 
     let (rscene, _) = VulkanRenderScene::from_scene(&ctx, &scene).expect("scene sync");
@@ -115,7 +115,7 @@ fn a2_toon_compare_stylized_matches_verion_pt() {
 #[ignore]
 fn a3_decoupled_temporal_and_fused_stylize() {
     let ctx = VulkanContext::new().expect("Vulkan RT context");
-    let loaded = verion_render_io::gltf::load(&scene_path("toon_compare.gltf")).expect("load gltf");
+    let loaded = verion_render_io::load_gltf(&scene_path("toon_compare.gltf")).expect("load gltf");
     let scene = loaded.scene;
     let (rscene, _) = VulkanRenderScene::from_scene(&ctx, &scene).expect("scene sync");
     let mut renderer = AerionRenderer::new(&ctx).expect("AerionRenderer");
@@ -150,7 +150,7 @@ fn a3_decoupled_temporal_and_fused_stylize() {
 #[ignore]
 fn a4_cornell_hybrid_gi_and_gtao() {
     let ctx = VulkanContext::new().expect("Vulkan RT context");
-    let loaded = verion_render_io::gltf::load(&scene_path("cornell_box.gltf")).expect("load gltf");
+    let loaded = verion_render_io::load_gltf(&scene_path("cornell_box.gltf")).expect("load gltf");
     let scene = loaded.scene;
     let (rscene, _) = VulkanRenderScene::from_scene(&ctx, &scene).expect("scene sync");
     let mut renderer = AerionRenderer::new(&ctx).expect("AerionRenderer");
@@ -185,7 +185,7 @@ fn a4_cornell_hybrid_gi_and_gtao() {
 #[ignore]
 fn a5_gpu_culling_and_hiz_matches_unculled() {
     let ctx = VulkanContext::new().expect("Vulkan RT context");
-    let loaded = verion_render_io::gltf::load(&scene_path("cornell_box.gltf")).expect("load gltf");
+    let loaded = verion_render_io::load_gltf(&scene_path("cornell_box.gltf")).expect("load gltf");
     let scene = loaded.scene;
     let (rscene, _) = VulkanRenderScene::from_scene(&ctx, &scene).expect("scene sync");
     let mut renderer = AerionRenderer::new(&ctx).expect("AerionRenderer");
