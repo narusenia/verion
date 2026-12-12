@@ -174,6 +174,7 @@ impl VulkanContext {
                     .push_next(&mut v11)
                     .push_next(&mut v12);
                 instance.get_physical_device_features2(physical, &mut f2);
+                let f10 = f2.features;
                 if props.api_version < vk::API_VERSION_1_2 {
                     missing.push("Vulkan 1.2");
                 }
@@ -194,7 +195,6 @@ impl VulkanContext {
                         missing.push("descriptorBindingPartiallyBound");
                     }
                 }
-                let f10 = f2.features;
                 let mut aerion_missing = Vec::new();
                 if f10.geometry_shader == vk::FALSE {
                     aerion_missing.push("geometryShader");
