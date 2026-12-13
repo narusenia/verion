@@ -8,7 +8,7 @@ static const float STY_PI = 3.14159265358979323846;
 static const uint LIGHTING_STRIDE = 65u;
 static const uint SLOT_WORDS = 12u;
 static const uint LIGHT_SLOTS = 4u;
-static const uint HEADER_WORDS = 20u;
+static const uint HEADER_WORDS = 28u;
 static const uint LAYER_WORDS = 16u;
 
 static const uint LAYER_TOON_RAMP = 0u;
@@ -18,6 +18,7 @@ static const uint LAYER_MATCAP = 3u;
 static const uint LAYER_STYLIZED_SPECULAR = 4u;
 static const uint LAYER_FACE_SHADOW = 5u;
 static const uint LAYER_HAIR_HIGHLIGHT = 6u;
+static const uint LAYER_HATCH = 7u;
 
 static const uint SHAPE_BAND = 0u;
 static const uint SHAPE_ELLIPSE = 1u;
@@ -529,6 +530,72 @@ float3 evalStylizePixel(
                 }
             }
             specular = lerp(specular, hairSp, hSpec);
+        }
+        else if (kind == LAYER_HATCH)
+        {
+            uint hStyle = stylizeLayers[lo2 + 1u];
+            uint hProj = stylizeLayers[lo2 + 2u];
+            float3 inkCol = float3(
+                asfloat(stylizeLayers[lo2 + 3u]),
+                asfloat(stylizeLayers[lo2 + 4u]),
+                asfloat(stylizeLayers[lo2 + 5u])
+            );
+            float hDensity = asfloat(stylizeLayers[lo2 + 6u]);
+            float hAngle = asfloat(stylizeLayers[lo2 + 7u]);
+            float hThick = asfloat(stylizeLayers[lo2 + 8u]);
+            float t0 = asfloat(stylizeLayers[lo2 + 9u]);
+            float t1 = asfloat(stylizeLayers[lo2 + 10u]);
+            float t2 = asfloat(stylizeLayers[lo2 + 11u]);
+            float hStr = asfloat(stylizeLayers[lo2 + 12u]);
+            float paperBoost = asfloat(stylizeLayers[lo2 + 13u]);
+            if (hStr > 0.0 || paperBoost > 0.0)
+            {
+                float tone = clamp(sqrt(max(styLum(diffuse + indirect), 0.0)), 0.0, 1.0);
+                float2 coord = hProj == 1u
+                    ? float2(uvSdf[3u * pixel], uvSdf[3u * pixel + 1u]) * hDensity
+                    : float2(float(tid.x), float(tid.y)) * (hDensity * 0.01);
+                float rad = radians(hAngle);
+                float cs = cos(rad);
+                float sn = sin(rad);
+                float2 rp = float2(cs * coord.x - sn * coord.y, sn * coord.x + cs * coord.y);
+                float ink = 0.0;
+                if (hStyle == 1u)
+                {
+                    // Manga Halftone circular screentone dots.
+                    float2 cell = frac(rp) - 0.5;
+                    float dist = length(cell);
+                    float dark = clamp((t0 - tone) / max(t0 - t2, 0.05), 0.0, 1.0);
+                    float dotR = dark * (0.55 * (0.5 + hThick));
+                    ink = smoothstepRust(dotR + 0.06, dotR - 0.06, dist);
+                }
+                else
+                {
+                    // CrossHatch (0) or ParallelLines (2).
+                    float aa = 0.08;
+                    float d1 = abs(frac(rp.y) - 0.5) * 2.0;
+                    float w1 = hThick * smoothstepRust(t0, max(t0 * 0.45, 0.01), tone);
+                    ink = smoothstepRust(w1 + aa, max(w1 - aa, 0.0), d1);
+                    if (hStyle == 0u)
+                    {
+                        float d2 = abs(frac(rp.x) - 0.5) * 2.0;
+                        float w2 = hThick * smoothstepRust(t1, max(t1 * 0.45, 0.01), tone);
+                        float ink2 = smoothstepRust(w2 + aa, max(w2 - aa, 0.0), d2);
+                        float diag = (rp.x + rp.y) * 0.70710678;
+                        float d3 = abs(frac(diag) - 0.5) * 2.0;
+                        float w3 = hThick * 0.9 * smoothstepRust(t2, 0.0, tone);
+                        float ink3 = smoothstepRust(w3 + aa, max(w3 - aa, 0.0), d3);
+                        ink = max(ink, max(ink2, ink3));
+                    }
+                }
+                if (paperBoost > 0.0)
+                {
+                    float lift = paperBoost * smoothstepRust(t0, min(t0 + 0.2, 1.0), tone);
+                    diffuse = lerp(diffuse, max(diffuse, float3(0.95)), lift);
+                }
+                float m = clamp(ink * hStr, 0.0, 1.0);
+                diffuse = lerp(diffuse, inkCol, m);
+                indirect *= 1.0 - m;
+            }
         }
     }
 

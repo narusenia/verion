@@ -209,6 +209,7 @@ pub fn parse_with(
             smoothness: get("smoothness", d.smoothness)?,
             distance_fade: get("distanceFade", d.distance_fade)?,
             width_mask,
+            ..d
         }));
     }
     if let Some(v) = root.get("matcap") {

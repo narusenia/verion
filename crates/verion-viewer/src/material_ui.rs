@@ -158,6 +158,7 @@ fn layer_name(l: &StylizationLayer) -> &'static str {
         StylizationLayer::MatCap(_) => "MatCap",
         StylizationLayer::FaceShadow(_) => "Face shadow",
         StylizationLayer::HairHighlight(_) => "Hair highlight",
+        StylizationLayer::Hatch(_) => "Hatch / Halftone",
     }
 }
 
@@ -172,7 +173,7 @@ fn stylization(ui: &mut Ui, m: &mut Material, images: &[ImageId]) {
             *layers = toon_default();
         }
         ui.menu_button((ICON_ADD.rich_text(), "Add layer"), |ui| {
-            let new: [(&str, StylizationLayer); 8] = [
+            let new: [(&str, StylizationLayer); 9] = [
                 (
                     "Hybrid surface",
                     StylizationLayer::HybridSurface(HybridSurface::TOON),
@@ -198,6 +199,10 @@ fn stylization(ui: &mut Ui, m: &mut Material, images: &[ImageId]) {
                 (
                     "Hair highlight",
                     StylizationLayer::HairHighlight(HairHighlight::default()),
+                ),
+                (
+                    "Hatch / Halftone",
+                    StylizationLayer::Hatch(verion_scene::HatchLayer::default()),
                 ),
             ];
             for (name, layer) in new {
@@ -380,6 +385,14 @@ fn layer_ui(ui: &mut Ui, layer: &mut StylizationLayer, id: usize, images: &[Imag
             color(ui, &mut hh.secondary_color, "secondary");
             slider(ui, &mut hh.secondary_strength, 0.0..=4.0, "sec strength");
             slider(ui, &mut hh.secondary_shift, -1.0..=1.0, "sec shift");
+        }
+        StylizationLayer::Hatch(h) => {
+            color(ui, &mut h.ink_color, "ink");
+            slider(ui, &mut h.density, 1.0..=128.0, "density");
+            slider(ui, &mut h.angle, -180.0..=180.0, "angle deg");
+            slider(ui, &mut h.thickness, 0.05..=0.95, "thickness");
+            unit(ui, &mut h.strength, "strength");
+            unit(ui, &mut h.paper_boost, "paper boost");
         }
     }
 }

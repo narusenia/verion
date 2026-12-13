@@ -14,9 +14,9 @@ pub use postprocess::{
 };
 
 use verion_scene::{
-    Camera, ColorAdjust, FaceShadow, HairHighlight, HighlightShape, HybridSurface, IDENTITY, Image,
-    LIGHT_SLOTS, Material, RimLight, ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp,
-    Transform,
+    Camera, ColorAdjust, FaceShadow, HairHighlight, HatchLayer, HatchProjection, HatchStyle,
+    HighlightShape, HybridSurface, IDENTITY, Image, LIGHT_SLOTS, Material, RimLight, ShadowPalette,
+    StylizationLayer, StylizedSpecular, ToonRamp, Transform,
 };
 
 /// The first-hit lighting split of one pixel, in the working space (see `LightingAovs`).
@@ -31,6 +31,8 @@ pub struct PixelInput {
     /// World-space unit vectors of the camera's right and up axes; they orient shaped highlights.
     pub camera_right: [f32; 3],
     pub camera_up: [f32; 3],
+    /// Screen-space pixel coordinates `[x, y]` for screen-projected hatching / halftone.
+    pub pixel_pos: [f32; 2],
     /// Primary-hit UV coordinates (wrapped on texture lookup).
     pub uv: [f32; 2],
     /// Interpolated per-vertex Face SDF attribute (`< 0` when absent).
@@ -69,6 +71,7 @@ impl Default for PixelInput {
             normal_view: [0.0; 2],
             camera_right: [0.0; 3],
             camera_up: [0.0; 3],
+            pixel_pos: [0.0; 2],
             uv: [0.0; 2],
             face_sdf: -1.0,
             tangent: [0.0; 3],
@@ -270,6 +273,9 @@ pub fn stylize_with(layers: &[StylizationLayer], p: &PixelInput, images: &[Image
                 let hr = hair_highlight_with(hh, p, images);
                 let k = hybrid.specular;
                 specular = std::array::from_fn(|i| specular[i] + (hr[i] - specular[i]) * k);
+            }
+            StylizationLayer::Hatch(h) => {
+                apply_hatch(h, p, &mut diffuse, &mut indirect);
             }
         }
     }
@@ -626,6 +632,74 @@ pub fn hair_highlight_with(hh: &HairHighlight, p: &PixelInput, images: &[Image])
     out
 }
 
+/// Applies procedural cross-hatching or manga halftone screentone over `diffuse` and `indirect`.
+pub fn apply_hatch(
+    h: &HatchLayer,
+    p: &PixelInput,
+    diffuse: &mut [f32; 3],
+    indirect: &mut [f32; 3],
+) {
+    if h.strength <= 0.0 && h.paper_boost <= 0.0 {
+        return;
+    }
+    let lit = [
+        diffuse[0] + indirect[0],
+        diffuse[1] + indirect[1],
+        diffuse[2] + indirect[2],
+    ];
+    let tone = lum(lit).max(0.0).sqrt().clamp(0.0, 1.0);
+    let coord = match h.projection {
+        HatchProjection::Screen => [
+            p.pixel_pos[0] * (h.density * 0.01),
+            p.pixel_pos[1] * (h.density * 0.01),
+        ],
+        HatchProjection::Uv => [p.uv[0] * h.density, p.uv[1] * h.density],
+    };
+    let (sn, cs) = h.angle.to_radians().sin_cos();
+    let rp = [cs * coord[0] - sn * coord[1], sn * coord[0] + cs * coord[1]];
+    let frac = |v: f32| v - v.floor();
+    let [t0, t1, t2] = h.thresholds;
+    let ink = match h.style {
+        HatchStyle::Halftone => {
+            let cx = frac(rp[0]) - 0.5;
+            let cy = frac(rp[1]) - 0.5;
+            let dist = (cx * cx + cy * cy).sqrt();
+            let dark = ((t0 - tone) / (t0 - t2).max(0.05)).clamp(0.0, 1.0);
+            let dot_r = dark * (0.55 * (0.5 + h.thickness));
+            smoothstep(dot_r + 0.06, dot_r - 0.06, dist)
+        }
+        HatchStyle::CrossHatch | HatchStyle::ParallelLines => {
+            let aa = 0.08;
+            let d1 = (frac(rp[1]) - 0.5).abs() * 2.0;
+            let w1 = h.thickness * smoothstep(t0, (t0 * 0.45).max(0.01), tone);
+            let mut m = smoothstep(w1 + aa, (w1 - aa).max(0.0), d1);
+            if h.style == HatchStyle::CrossHatch {
+                let d2 = (frac(rp[0]) - 0.5).abs() * 2.0;
+                let w2 = h.thickness * smoothstep(t1, (t1 * 0.45).max(0.01), tone);
+                let ink2 = smoothstep(w2 + aa, (w2 - aa).max(0.0), d2);
+                let diag = (rp[0] + rp[1]) * std::f32::consts::FRAC_1_SQRT_2;
+                let d3 = (frac(diag) - 0.5).abs() * 2.0;
+                let w3 = h.thickness * 0.9 * smoothstep(t2, 0.0, tone);
+                let ink3 = smoothstep(w3 + aa, (w3 - aa).max(0.0), d3);
+                m = m.max(ink2).max(ink3);
+            }
+            m
+        }
+    };
+    if h.paper_boost > 0.0 {
+        let lift = h.paper_boost * smoothstep(t0, (t0 + 0.2).min(1.0), tone);
+        for ch in diffuse.iter_mut() {
+            let target = (*ch).max(0.95);
+            *ch += (target - *ch) * lift;
+        }
+    }
+    let m = (ink * h.strength).clamp(0.0, 1.0);
+    for i in 0..3 {
+        diffuse[i] += (h.ink_color[i] - diffuse[i]) * m;
+        indirect[i] *= 1.0 - m;
+    }
+}
+
 /// Per-pixel inputs for a whole frame; every slice has the same length.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame<'a> {
@@ -766,6 +840,7 @@ pub fn stylize_image(materials: &[Material], f: &Frame) -> Vec<[f32; 3]> {
             normal_view: [dot3(f.normal[i], right), dot3(f.normal[i], up)],
             camera_right: right,
             camera_up: up,
+            pixel_pos: [x, y],
             uv: f.uv.get(i).copied().unwrap_or([0.0; 2]),
             face_sdf: f.face_sdf.get(i).copied().unwrap_or(-1.0),
             tangent: f.tangent.get(i).copied().unwrap_or([0.0; 3]),

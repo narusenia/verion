@@ -108,6 +108,7 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
                 smoothness: 0.5,
                 distance_fade: 3.0,
                 width_mask: Some(tex),
+                ..Default::default()
             }),
         ],
         ..Default::default()
@@ -524,6 +525,7 @@ fn smooth_outline_reduces_temporal_flicker_under_subpixel_camera_motion() {
                     smoothness,
                     distance_fade: 3.0,
                     width_mask: None,
+                    ..Default::default()
                 }),
             ],
             ..Default::default()
@@ -606,5 +608,131 @@ fn smooth_outline_reduces_temporal_flicker_under_subpixel_camera_motion() {
     assert!(
         smooth_rms < binary_rms,
         "smooth outline should reduce frame-to-frame edge flicker: smooth={smooth_rms} vs binary={binary_rms}"
+    );
+}
+
+#[test]
+fn hatch_and_pencil_lineart_render_on_metal() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    let mat_hatch = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.85, 0.82, 0.78],
+            roughness: 0.7,
+            ..Default::default()
+        },
+        stylization: vec![
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::Hatch(verion_scene::HatchLayer {
+                style: verion_scene::HatchStyle::CrossHatch,
+                projection: verion_scene::HatchProjection::Screen,
+                ink_color: [0.02, 0.02, 0.04],
+                density: 24.0,
+                angle: 45.0,
+                thickness: 0.45,
+                thresholds: [0.85, 0.55, 0.25],
+                strength: 0.9,
+                paper_boost: 0.2,
+            }),
+            StylizationLayer::OutlineStyle(OutlineStyle {
+                color: [0.05, 0.02, 0.02],
+                width: 2.0,
+                material_boundary_weight: 1.0,
+                taper: 0.4,
+                wobble_amplitude: 0.75,
+                wobble_frequency: 0.1,
+                grain_strength: 0.2,
+                ..Default::default()
+            }),
+        ],
+        ..Default::default()
+    });
+    let mat_halftone = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.85, 0.85, 0.85],
+            roughness: 0.7,
+            ..Default::default()
+        },
+        stylization: vec![
+            StylizationLayer::HybridSurface(HybridSurface::TOON),
+            StylizationLayer::Hatch(verion_scene::HatchLayer {
+                style: verion_scene::HatchStyle::Halftone,
+                projection: verion_scene::HatchProjection::Screen,
+                ink_color: [0.03, 0.03, 0.05],
+                density: 20.0,
+                angle: 30.0,
+                thickness: 0.55,
+                thresholds: [0.9, 0.5, 0.15],
+                strength: 0.95,
+                paper_boost: 0.0,
+            }),
+        ],
+        ..Default::default()
+    });
+
+    let quad = |x0: f32, x1: f32| {
+        Mesh::new(
+            vec![
+                [x0, -0.5, 0.0],
+                [x1, -0.5, 0.0],
+                [x1, 0.5, 0.0],
+                [x0, 0.5, 0.0],
+            ],
+            Some(vec![[0.0, 0.0, 1.0]; 4]),
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap()
+    };
+    let m0 = s.add_mesh(quad(-0.8, 0.0));
+    let m1 = s.add_mesh(quad(0.0, 0.8));
+    s.add_instance(Instance {
+        mesh: m0,
+        material: mat_hatch,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_instance(Instance {
+        mesh: m1,
+        material: mat_halftone,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_light(Light::Directional {
+        direction: [-0.4, -0.5, -0.75],
+        color: [0.9, 0.9, 0.9],
+        intensity: 1.4,
+    });
+    let mut cam = Camera::default();
+    cam.transform[2][3] = 2.6;
+    s.set_camera(cam);
+
+    let (w, h) = (64usize, 48usize);
+    let r = Renderer::new(&ctx, &s).unwrap();
+    let frame = r.render(w as u32, h as u32, 4).unwrap();
+    // Both CrossHatch (left) and Halftone (right) must introduce tonal ink variation (not flat).
+    let mut left_min = f32::INFINITY;
+    let mut left_max = 0.0f32;
+    let mut right_min = f32::INFINITY;
+    let mut right_max = 0.0f32;
+    for y in 14..34 {
+        for x in 14..28 {
+            let l = frame[y * w + x][0];
+            left_min = left_min.min(l);
+            left_max = left_max.max(l);
+        }
+        for x in 36..50 {
+            let l = frame[y * w + x][0];
+            right_min = right_min.min(l);
+            right_max = right_max.max(l);
+        }
+    }
+    assert!(
+        left_max - left_min > 0.15,
+        "CrossHatch should create ink contrast: min={left_min} max={left_max}"
+    );
+    assert!(
+        right_max - right_min > 0.15,
+        "Halftone should create dot contrast: min={right_min} max={right_max}"
     );
 }

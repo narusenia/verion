@@ -4,10 +4,12 @@
 
 use std::collections::HashMap;
 
-use verion_scene::{HighlightShape, ImageId, Material, Scene, StylizationLayer};
+use verion_scene::{
+    HatchProjection, HatchStyle, HighlightShape, ImageId, Material, Scene, StylizationLayer,
+};
 
 /// Words per material header in `stylizeHeaders`.
-pub const HEADER_WORDS: usize = 20;
+pub const HEADER_WORDS: usize = 28;
 /// Words per stylization layer record in `stylizeLayers`.
 pub const LAYER_WORDS: usize = 16;
 /// Words of the stylize parameter block (`stylizeParams`).
@@ -20,6 +22,7 @@ pub const LAYER_MATCAP: u32 = 3;
 pub const LAYER_STYLIZED_SPECULAR: u32 = 4;
 pub const LAYER_FACE_SHADOW: u32 = 5;
 pub const LAYER_HAIR_HIGHLIGHT: u32 = 6;
+pub const LAYER_HATCH: u32 = 7;
 
 pub const SHAPE_BAND: u32 = 0;
 pub const SHAPE_ELLIPSE: u32 = 1;
@@ -293,6 +296,33 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     layer_flags |= (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 5);
                     needs_uv_sdf_tangent = true;
                 }
+                StylizationLayer::Hatch(h) => {
+                    rec[0] = LAYER_HATCH;
+                    rec[1] = match h.style {
+                        HatchStyle::CrossHatch => 0,
+                        HatchStyle::Halftone => 1,
+                        HatchStyle::ParallelLines => 2,
+                    };
+                    rec[2] = match h.projection {
+                        HatchProjection::Screen => 0,
+                        HatchProjection::Uv => 1,
+                    };
+                    rec[3] = h.ink_color[0].to_bits();
+                    rec[4] = h.ink_color[1].to_bits();
+                    rec[5] = h.ink_color[2].to_bits();
+                    rec[6] = h.density.to_bits();
+                    rec[7] = h.angle.to_bits();
+                    rec[8] = h.thickness.to_bits();
+                    rec[9] = h.thresholds[0].to_bits();
+                    rec[10] = h.thresholds[1].to_bits();
+                    rec[11] = h.thresholds[2].to_bits();
+                    rec[12] = h.strength.to_bits();
+                    rec[13] = h.paper_boost.to_bits();
+                    layer_flags |= 1 << 5;
+                    if h.projection == HatchProjection::Uv {
+                        needs_uv_sdf_tangent = true;
+                    }
+                }
             }
             layers.extend_from_slice(&rec);
             layer_count += 1;
@@ -325,6 +355,13 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
             h[15] = st.smoothness.to_bits();
             h[16] = st.distance_fade.to_bits();
             h[17] = st.width_mask.map_or(0, &mut add_image);
+            h[19] = st.silhouette_weight.to_bits();
+            h[20] = st.crease_weight.to_bits();
+            h[21] = st.material_boundary_weight.to_bits();
+            h[22] = st.taper.to_bits();
+            h[23] = st.wobble_amplitude.to_bits();
+            h[24] = st.wobble_frequency.to_bits();
+            h[25] = st.grain_strength.to_bits();
         }
         h[18] = layer_flags;
         headers.extend_from_slice(&h);

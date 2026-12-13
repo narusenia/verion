@@ -88,20 +88,38 @@ pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
         let min_cos = style.crease_angle.to_radians().cos();
         let (x, y) = ((i % f.width) as i32, (i / f.width) as i32);
 
+        let (wob_x, wob_y) = if style.wobble_amplitude > 0.0 {
+            let fx = x as f32 * style.wobble_frequency;
+            let fy = y as f32 * style.wobble_frequency;
+            let wx = ((fy * std::f32::consts::TAU + (fx * std::f32::consts::PI).cos()).sin()
+                * style.wobble_amplitude)
+                .round() as i32;
+            let wy = ((fx * std::f32::consts::TAU + (fy * std::f32::consts::PI).sin()).cos()
+                * style.wobble_amplitude)
+                .round() as i32;
+            (wx, wy)
+        } else {
+            (0, 0)
+        };
+        let sil_w = style.silhouette_weight;
+        let crease_w = style.crease_weight;
+        let mat_w = style.material_boundary_weight;
+
         let mut edge_alpha = 0.0f32;
         if sm > 0.0
+            && sil_w > 0.0
             && let Some(&cov) = f.coverage.get(i)
             && cov > 0.0
             && cov < 1.0
         {
-            edge_alpha = ((1.0 - cov) * 2.0).clamp(0.0, 1.0);
+            edge_alpha = ((1.0 - cov) * 2.0 * sil_w).clamp(0.0, 1.0);
         }
 
         'scan: for dy in -r..=r {
-            let ny = y + dy;
-            if ny < 0 || (ny as usize) >= height {
+            if style.wobble_amplitude == 0.0 && (y + dy < 0 || (y + dy) as usize >= height) {
                 continue;
             }
+            let ny = (y + dy + wob_y).clamp(0, height as i32 - 1);
             for dx in -r..=r {
                 if (dx, dy) == (0, 0) {
                     continue;
@@ -110,10 +128,10 @@ pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
                 if d2 > max_d2 {
                     continue;
                 }
-                let nx = x + dx;
-                if nx < 0 || (nx as usize) >= f.width {
+                if style.wobble_amplitude == 0.0 && (x + dx < 0 || (x + dx) as usize >= f.width) {
                     continue;
                 }
+                let nx = (x + dx + wob_x).clamp(0, f.width as i32 - 1);
                 let d = d2.sqrt();
                 let w_rad = if sm > 0.0 {
                     ((max_d - d) / sm).clamp(0.0, 1.0)
@@ -124,31 +142,51 @@ pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
                     continue;
                 }
                 let j = ny as usize * f.width + nx as usize;
-                let e_sil = (f.material_id[j] == 0) as u8 as f32;
-                let rel = (f.depth[j] - my_depth) / my_depth.max(1.0e-6);
-                let e_depth = if sm > 0.0 {
-                    let band = (style.depth_threshold * sm).max(1.0e-4);
-                    super::smoothstep(style.depth_threshold, style.depth_threshold + band, rel)
+                let n_mat = f.material_id[j];
+                let e = if n_mat == 0 {
+                    sil_w.clamp(0.0, 1.0) * w_rad
                 } else {
-                    (rel > style.depth_threshold) as u8 as f32
-                };
-                let e_crease = if f.object_id[j] == f.object_id[i] {
-                    let cos = (0..3).map(|c| f.normal[i][c] * f.normal[j][c]).sum::<f32>();
-                    if sm > 0.0 {
-                        let band = 0.15 * sm;
-                        super::smoothstep(min_cos, min_cos - band, cos)
+                    let n_depth = f.depth[j];
+                    let rel = (n_depth - my_depth) / my_depth.max(1.0e-6);
+                    let e_depth = (if sm > 0.0 {
+                        let band = (style.depth_threshold * sm).max(1.0e-4);
+                        super::smoothstep(style.depth_threshold, style.depth_threshold + band, rel)
                     } else {
-                        (cos < min_cos) as u8 as f32
-                    }
-                } else {
-                    0.0
+                        (rel > style.depth_threshold) as u8 as f32
+                    }) * sil_w;
+                    let e_crease = if crease_w > 0.0 && f.object_id[j] == f.object_id[i] {
+                        let cos = (0..3).map(|c| f.normal[i][c] * f.normal[j][c]).sum::<f32>();
+                        (if sm > 0.0 {
+                            let band = 0.15 * sm;
+                            super::smoothstep(min_cos, min_cos - band, cos)
+                        } else {
+                            (cos < min_cos) as u8 as f32
+                        }) * crease_w
+                    } else {
+                        0.0
+                    };
+                    let e_mat = if mat_w > 0.0
+                        && (n_mat != id || f.object_id[j] != f.object_id[i])
+                        && my_depth <= n_depth * 1.005
+                    {
+                        mat_w
+                    } else {
+                        0.0
+                    };
+                    e_depth.max(e_crease).max(e_mat).clamp(0.0, 1.0) * w_rad
                 };
-                let e = e_sil.max(e_depth).max(e_crease) * w_rad;
                 edge_alpha = edge_alpha.max(e);
                 if edge_alpha >= 1.0 {
                     break 'scan;
                 }
             }
+        }
+        if style.taper > 0.0 && edge_alpha > 0.0 {
+            edge_alpha = edge_alpha.powf(1.0 + style.taper * 1.5);
+        }
+        if style.grain_strength > 0.0 && edge_alpha > 0.0 {
+            let g = 0.5 + 0.5 * grain_noise((i as u32).wrapping_mul(7).wrapping_add(13));
+            edge_alpha *= (1.0 - style.grain_strength * g).clamp(0.0, 1.0);
         }
         let alpha = (opacity * width_alpha * edge_alpha).clamp(0.0, 1.0);
         if alpha > 0.0 {
@@ -850,6 +888,47 @@ mod tests {
             smooth_out[0] > 0.1 && smooth_out[0] < 0.9,
             "smooth depth ramp should be partial, got {}",
             smooth_out[0]
+        );
+    }
+
+    #[test]
+    fn pencil_lineart_material_boundary_taper_and_grain() {
+        let m1 = (1.0, 1, 0.0, 1);
+        let m2 = (1.0, 2, 0.0, 2);
+        let mat_line = material(
+            1.0,
+            OutlineStyle {
+                material_boundary_weight: 1.0,
+                silhouette_weight: 0.0,
+                crease_weight: 0.0,
+                ..style(1.0)
+            },
+        );
+        let mat_other = Material::default();
+        let out = run(
+            &[mat_line.clone(), mat_other.clone()],
+            &[m1, m1, m2, m2],
+            1.0,
+        );
+        assert_eq!(
+            out,
+            [1.0, 0.0, 1.0, 1.0],
+            "material boundary should draw on mat 1 seam"
+        );
+
+        // Taper reduces partial edge alpha cleanly; grain modulates opacity below 1.
+        let grainy = material(
+            1.0,
+            OutlineStyle {
+                material_boundary_weight: 1.0,
+                grain_strength: 0.5,
+                ..style(1.0)
+            },
+        );
+        let out_g = run(&[grainy, mat_other], &[m1, m1, m2, m2], 1.0);
+        assert!(
+            out_g[1] > 0.0 && out_g[1] < 1.0,
+            "grain should modulate ink: {out_g:?}"
         );
     }
 }

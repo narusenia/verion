@@ -15,7 +15,7 @@ StructuredBuffer<uint> stylizeTexInfo;
 StructuredBuffer<float> stylizeTexels;
 StructuredBuffer<float> motionBuf;
 
-static const uint HEADER_WORDS = 20;
+static const uint HEADER_WORDS = 28;
 static const float GOLDEN_ANGLE = 2.39996323;
 static const float TWO_PI = 6.283185307;
 
@@ -507,6 +507,13 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
             float sm = asfloat(stylizeHeaders[ho + 15]);
             float distFade = asfloat(stylizeHeaders[ho + 16]);
             uint maskSlot = stylizeHeaders[ho + 17];
+            float silWeight = asfloat(stylizeHeaders[ho + 19]);
+            float creaseWeight = asfloat(stylizeHeaders[ho + 20]);
+            float matWeight = asfloat(stylizeHeaders[ho + 21]);
+            float taperAmt = asfloat(stylizeHeaders[ho + 22]);
+            float wobbleAmp = asfloat(stylizeHeaders[ho + 23]);
+            float wobbleFreq = asfloat(stylizeHeaders[ho + 24]);
+            float inkGrain = asfloat(stylizeHeaders[ho + 25]);
             float myDepth = albedoDepth[4 * pixel + 3];
             float effW = lineW;
             if (distFade > 0.0 && myDepth > 0.0)
@@ -526,17 +533,26 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
                 int r = int(ceil(maxD));
                 uint myObj = objectIds[pixel];
                 float3 myN = float3(normals[3 * pixel], normals[3 * pixel + 1], normals[3 * pixel + 2]);
+                int wobX = 0;
+                int wobY = 0;
+                if (wobbleAmp > 0.0)
+                {
+                    float fx = float(tid.x) * wobbleFreq;
+                    float fy = float(tid.y) * wobbleFreq;
+                    wobX = int(round(sin(fy * 6.2831853 + cos(fx * 3.1415926)) * wobbleAmp));
+                    wobY = int(round(cos(fx * 6.2831853 + sin(fy * 3.1415926)) * wobbleAmp));
+                }
                 float edgeAlpha = 0.0;
-                if (sm > 0.0)
+                if (sm > 0.0 && silWeight > 0.0)
                 {
                     float cov = coverage[pixel];
                     if (cov > 0.0 && cov < 1.0)
-                        edgeAlpha = clamp((1.0 - cov) * 2.0, 0.0, 1.0);
+                        edgeAlpha = clamp((1.0 - cov) * 2.0 * silWeight, 0.0, 1.0);
                 }
                 for (int dy = -r; dy <= r && edgeAlpha < 1.0; dy++)
                 {
-                    int ny = int(tid.y) + dy;
-                    if (ny < 0 || ny >= int(h))
+                    int ny = clamp(int(tid.y) + dy + wobY, 0, int(h) - 1);
+                    if (wobbleAmp == 0.0 && (int(tid.y) + dy < 0 || int(tid.y) + dy >= int(h)))
                         continue;
                     for (int dx = -r; dx <= r; dx++)
                     {
@@ -545,9 +561,9 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
                         float d2 = float(dx * dx + dy * dy);
                         if (d2 > maxD2)
                             continue;
-                        int nx = int(tid.x) + dx;
-                        if (nx < 0 || nx >= int(w))
+                        if (wobbleAmp == 0.0 && (int(tid.x) + dx < 0 || int(tid.x) + dx >= int(w)))
                             continue;
+                        int nx = clamp(int(tid.x) + dx + wobX, 0, int(w) - 1);
                         float d = sqrt(d2);
                         float wRad = sm > 0.0 ? clamp((maxD - d) / sm, 0.0, 1.0) : (d <= searchW ? 1.0 : 0.0);
                         if (wRad <= 0.0)
@@ -557,30 +573,44 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
                         float e;
                         if (nMat == 0u)
                         {
-                            e = wRad;
+                            e = clamp(silWeight, 0.0, 1.0) * wRad;
                         }
                         else
                         {
                             float nDepth = albedoDepth[4 * j + 3];
                             float rel = (nDepth - myDepth) / max(myDepth, 1.0e-6);
-                            float eDepth = sm > 0.0
+                            float eDepth = (sm > 0.0
                                 ? smoothstepRust(depthThresh, depthThresh + max(depthThresh * sm, 1.0e-4), rel)
-                                : (rel > depthThresh ? 1.0 : 0.0);
+                                : (rel > depthThresh ? 1.0 : 0.0)) * silWeight;
                             float eCrease = 0.0;
-                            if (eDepth < 1.0 && objectIds[j] == myObj)
+                            if (creaseWeight > 0.0 && eDepth < 1.0 && objectIds[j] == myObj)
                             {
                                 float3 nN = float3(normals[3 * j], normals[3 * j + 1], normals[3 * j + 2]);
                                 float ndot = dot(myN, nN);
-                                eCrease = sm > 0.0
+                                eCrease = (sm > 0.0
                                     ? smoothstepRust(minCos, minCos - 0.15 * sm, ndot)
-                                    : (ndot < minCos ? 1.0 : 0.0);
+                                    : (ndot < minCos ? 1.0 : 0.0)) * creaseWeight;
                             }
-                            e = max(eDepth, eCrease) * wRad;
+                            float eMat = 0.0;
+                            if (matWeight > 0.0 && (nMat != id || objectIds[j] != myObj) && myDepth <= nDepth * 1.005)
+                            {
+                                eMat = matWeight;
+                            }
+                            e = clamp(max(max(eDepth, eCrease), eMat), 0.0, 1.0) * wRad;
                         }
                         edgeAlpha = max(edgeAlpha, e);
                         if (edgeAlpha >= 1.0)
                             break;
                     }
+                }
+                if (taperAmt > 0.0 && edgeAlpha > 0.0)
+                {
+                    edgeAlpha = pow(edgeAlpha, 1.0 + taperAmt * 1.5);
+                }
+                if (inkGrain > 0.0 && edgeAlpha > 0.0)
+                {
+                    float g = 0.5 + 0.5 * grainNoise(pixel * 7u + 13u);
+                    edgeAlpha *= clamp(1.0 - inkGrain * g, 0.0, 1.0);
                 }
                 float alpha = clamp(opacity * widthAlpha * edgeAlpha, 0.0, 1.0);
                 if (alpha > 0.0)

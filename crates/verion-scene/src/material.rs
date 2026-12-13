@@ -103,6 +103,7 @@ pub enum StylizationLayer {
     MatCap(MatCap),
     FaceShadow(FaceShadow),
     HairHighlight(HairHighlight),
+    Hatch(HatchLayer),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +126,7 @@ impl StylizationLayer {
             Self::MatCap(m) => m.validate(),
             Self::FaceShadow(f) => f.validate(),
             Self::HairHighlight(h) => h.validate(),
+            Self::Hatch(h) => h.validate(),
         }
     }
 }
@@ -419,6 +421,20 @@ pub struct OutlineStyle {
     pub distance_fade: f32,
     /// Optional linear grayscale mask (red channel in `0..=1`) multiplying outline width by UV.
     pub width_mask: Option<ImageId>,
+    /// Independent weight for outer silhouette and depth-jump lines (`0..=2`, default `1.0`).
+    pub silhouette_weight: f32,
+    /// Independent weight for same-object normal-crease lines (`0..=2`, default `1.0`).
+    pub crease_weight: f32,
+    /// Independent weight for material-ID and object-intersection boundaries (`0..=2`, default `0.0`).
+    pub material_boundary_weight: f32,
+    /// Stroke end tapering factor (`0..=1`, default `0.0`): sharpens shallow/ending edges.
+    pub taper: f32,
+    /// Procedural hand-drawn sketch coordinate perturbation in pixels (`0..=4`, default `0.0`).
+    pub wobble_amplitude: f32,
+    /// Spatial frequency of sketch wobble in inverse pixels (`0.01..=1.0`, default `0.08`).
+    pub wobble_frequency: f32,
+    /// Dry-brush / charcoal ink tooth modulation along strokes (`0..=1`, default `0.0`).
+    pub grain_strength: f32,
 }
 
 impl Default for OutlineStyle {
@@ -431,6 +447,13 @@ impl Default for OutlineStyle {
             smoothness: 0.5,
             distance_fade: 0.0,
             width_mask: None,
+            silhouette_weight: 1.0,
+            crease_weight: 1.0,
+            material_boundary_weight: 0.0,
+            taper: 0.0,
+            wobble_amplitude: 0.0,
+            wobble_frequency: 0.08,
+            grain_strength: 0.0,
         }
     }
 }
@@ -451,6 +474,26 @@ impl OutlineStyle {
         if !(self.distance_fade.is_finite() && self.distance_fade >= 0.0) {
             return Err(StylizationError::OutOfRange("outline.distance_fade"));
         }
+        for (name, v) in [
+            ("outline.silhouette_weight", self.silhouette_weight),
+            ("outline.crease_weight", self.crease_weight),
+            (
+                "outline.material_boundary_weight",
+                self.material_boundary_weight,
+            ),
+        ] {
+            if !(0.0..=2.0).contains(&v) {
+                return Err(StylizationError::OutOfRange(name));
+            }
+        }
+        unit_range("outline.taper", self.taper)?;
+        if !(0.0..=4.0).contains(&self.wobble_amplitude) {
+            return Err(StylizationError::OutOfRange("outline.wobble_amplitude"));
+        }
+        if !(0.01..=1.0).contains(&self.wobble_frequency) {
+            return Err(StylizationError::OutOfRange("outline.wobble_frequency"));
+        }
+        unit_range("outline.grain_strength", self.grain_strength)?;
         Ok(())
     }
 }
@@ -617,6 +660,88 @@ impl HairHighlight {
                 "hair_highlight.secondary_shift",
             ));
         }
+        Ok(())
+    }
+}
+
+/// Pattern kind for procedural ink hatching and manga screentone (`HatchLayer`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HatchStyle {
+    /// Three-stage tonal cross-hatching (primary, perpendicular, diagonal).
+    #[default]
+    CrossHatch,
+    /// Manga circular halftone dot screentone driven by tonal luminance.
+    Halftone,
+    /// Single-direction parallel ink strokes that thicken in darker shadows.
+    ParallelLines,
+}
+
+/// Coordinate space for `HatchLayer` strokes and halftone dots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HatchProjection {
+    /// Screen-space pixel coordinates (classic print halftone / manga screentone).
+    #[default]
+    Screen,
+    /// Surface UV coordinates (sticks to animated meshes without screen swimming).
+    Uv,
+}
+
+/// Procedural tonal cross-hatching and manga halftone screentone layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HatchLayer {
+    pub style: HatchStyle,
+    pub projection: HatchProjection,
+    /// Ink color in linear RGB, each `>= 0`.
+    pub ink_color: [f32; 3],
+    /// Pattern density (cycles per 100 pixels in `Screen` mode, or per UV unit in `Uv` mode), in `1..=256`.
+    pub density: f32,
+    /// Pattern orientation in degrees, in `-180..=180`.
+    pub angle: f32,
+    /// Stroke or dot thickness factor, in `0.05..=0.95`.
+    pub thickness: f32,
+    /// Descending tonal luminance thresholds `[light, mid, dark]` in `0..=1` triggering denser ink.
+    pub thresholds: [f32; 3],
+    /// Blend strength of the ink pattern over diffuse + indirect shading, in `0..=1`.
+    pub strength: f32,
+    /// Optional paper-white lift in bright highlights above `thresholds[0]`, in `0..=1`.
+    pub paper_boost: f32,
+}
+
+impl Default for HatchLayer {
+    fn default() -> Self {
+        Self {
+            style: HatchStyle::CrossHatch,
+            projection: HatchProjection::Screen,
+            ink_color: [0.04, 0.04, 0.06],
+            density: 16.0,
+            angle: 45.0,
+            thickness: 0.35,
+            thresholds: [0.75, 0.45, 0.22],
+            strength: 0.85,
+            paper_boost: 0.0,
+        }
+    }
+}
+
+impl HatchLayer {
+    fn validate(&self) -> Result<(), StylizationError> {
+        if !self.ink_color.iter().all(|c| c.is_finite() && *c >= 0.0) {
+            return Err(StylizationError::OutOfRange("hatch.ink_color"));
+        }
+        if !(1.0..=256.0).contains(&self.density) {
+            return Err(StylizationError::OutOfRange("hatch.density"));
+        }
+        if !(-180.0..=180.0).contains(&self.angle) {
+            return Err(StylizationError::OutOfRange("hatch.angle"));
+        }
+        if !(0.05..=0.95).contains(&self.thickness) {
+            return Err(StylizationError::OutOfRange("hatch.thickness"));
+        }
+        for &t in &self.thresholds {
+            unit_range("hatch.thresholds", t)?;
+        }
+        unit_range("hatch.strength", self.strength)?;
+        unit_range("hatch.paper_boost", self.paper_boost)?;
         Ok(())
     }
 }
