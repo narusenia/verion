@@ -610,6 +610,12 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
         float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
         op *= sampleTexture(tex - 1, uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0), 0.0).x;
     }
+    if (params[102] != 0u)
+    {
+        uint po = lights[params[102] - 1u + instIdx];
+        if (po != 0u)
+            op *= asfloat(lights[po + 3u]);
+    }
     return op;
 }
 
@@ -658,11 +664,11 @@ bool occluded(float3 o, float3 d, float tmax)
 // distribution allows), each one absorbing, scattering or null by the mean of its coefficients,
 // with the throughput reweighted per channel so colored media stay unbiased. Emission is gathered at
 // every tentative collision (radiance per unit length / majorant). Returns 0 when the ray reaches tEnd,
-// 1 on a scattering at `tS` (with `g` the anisotropy there), 2 when it is absorbed.
-uint volFreeFlight(float3 o, float3 d, float tEnd, uint depth, uint cls, inout Rng rng, inout float3 thr, inout Parts parts, out float tS, out float g)
+// 1 on a scattering at `tS` (with `ph` the phase parameters there), 2 when it is absorbed.
+uint volFreeFlight(float3 o, float3 d, float tEnd, uint depth, uint cls, inout Rng rng, inout float3 thr, inout Parts parts, out float tS, out VolPhase ph)
 {
     tS = 0.0;
-    g = 0.0;
+    ph = (VolPhase)0;
     float t = 0.0;
     for (uint k = 0; k < 4096; k++)
     {
@@ -689,7 +695,7 @@ uint volFreeFlight(float3 o, float3 d, float tEnd, uint depth, uint cls, inout R
         {
             thr *= v.sigS / (pS * mu);
             tS = t;
-            g = v.sW > 0.0 ? v.gW / v.sW : 0.0;
+            ph = volPhaseOf(v);
             return 1;
         }
         thr *= max(float3(mu) - v.sigS - v.sigA, float3(0.0)) / (mu * max(1.0 - pA - pS, 1.0e-6));
@@ -745,6 +751,22 @@ float3 sampleHg(float3 d, float g, float u1, float u2)
     float3 t, b;
     basis(d, t, b);
     return normalize(sn * cos(phi) * t + sn * sin(phi) * b + c * d);
+}
+
+// Dual-lobe Henyey-Greenstein sample around `d` (reduces to single-lobe HG when blend == 0).
+float3 sampleDualHg(float3 d, VolPhase ph, float uPick, float u1, float u2)
+{
+    float g = (ph.blend > 0.0 && uPick < ph.blend) ? ph.gBack : ph.g;
+    return sampleHg(d, g, u1, u2);
+}
+
+// Optional Wrenninge/Oz cloud multi-scatter transmittance lift when `msBoost > 0`.
+float3 volCloudTr(float3 tr, float msBoost)
+{
+    if (msBoost <= 0.0)
+        return tr;
+    float k = saturate(msBoost * 0.35);
+    return lerp(tr, pow(max(tr, float3(0.0)), float3(0.45)), k);
 }
 
 // Unshadowed radiance of delta light `o` (word offset in `lights`) at p, its direction wi and distance.
@@ -1518,7 +1540,7 @@ void restirClear(uint pixel)
 // Light sampling at a scattering point x in a volume (the phase function replaces the BSDF): every
 // delta light, then one emitter or environment sample weighed against phase sampling. Volumes receive
 // every light (no light linking) and stay out of the lighting split.
-void volumeNee(inout Parts parts, uint depth, uint cls, float3 x, float3 dir, float g, float3 thr, inout Rng rng)
+void volumeNee(inout Parts parts, uint depth, uint cls, float3 x, float3 dir, VolPhase phP, float3 thr, inout Rng rng)
 {
     uint emitterCount = params[23];
     bool hasEnv = params[24] > 0;
@@ -1533,7 +1555,8 @@ void volumeNee(inout Parts parts, uint depth, uint cls, float3 x, float3 dir, fl
         float3 l = deltaLight(o, x, wi, dist);
         if (!occluded(x, wi, dist - 1.0e-3))
         {
-            float3 c = thr * hgPhase(g, dot(dir, wi)) * l * volTr(x, wi, dist - 1.0e-3, rng);
+            float3 trL = volCloudTr(volTr(x, wi, dist - 1.0e-3, rng), phP.msBoost);
+            float3 c = thr * dualHgPhase(phP, dot(dir, wi)) * l * trL;
             parts.addLight(depth, cls, c, c, float3(0.0));
         }
     }
@@ -1546,8 +1569,9 @@ void volumeNee(inout Parts parts, uint depth, uint cls, float3 x, float3 dir, fl
         if (pdfE > 0.0 && !occluded(x, wi, 1.0e30))
         {
             float pl = pEnv * pdfE;
-            float ph = hgPhase(g, dot(dir, wi));
-            float3 c = thr * ph * leE / pl * (pl * pl / (pl * pl + ph * ph)) * volTr(x, wi, 1.0e30, rng);
+            float ph = dualHgPhase(phP, dot(dir, wi));
+            float3 trL = volCloudTr(volTr(x, wi, 1.0e30, rng), phP.msBoost);
+            float3 c = thr * ph * leE / pl * (pl * pl / (pl * pl + ph * ph)) * trL;
             parts.addLight(depth, cls, c, c, float3(0.0));
         }
     }
@@ -1570,9 +1594,10 @@ void volumeNee(inout Parts parts, uint depth, uint cls, float3 x, float3 dir, fl
         if (cosl > 1.0e-5 && !occluded(x, wi, dist * (1.0 - 1.0e-3)))
         {
             float pl = (1.0 - pEnv) * emitters[e + 13] * d2 / (emitters[e + 12] * cosl);
-            float ph = hgPhase(g, dot(dir, wi));
+            float ph = dualHgPhase(phP, dot(dir, wi));
             float3 le = float3(emitters[e + 9], emitters[e + 10], emitters[e + 11]);
-            float3 c = thr * ph * le / pl * (pl * pl / (pl * pl + ph * ph)) * volTr(x, wi, dist * (1.0 - 1.0e-3), rng);
+            float3 trL = volCloudTr(volTr(x, wi, dist * (1.0 - 1.0e-3), rng), phP.msBoost);
+            float3 c = thr * ph * le / pl * (pl * pl / (pl * pl + ph * ph)) * trL;
             parts.addLight(depth, cls, c, c, float3(0.0));
         }
     }
@@ -1601,8 +1626,9 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
     {
         if (params[101] != 0)
         {
-            float tS, gS;
-            uint ev = volFreeFlight(org, dir, hq.hit ? hq.t : 1.0e30, depth, cls, rng, thr, st.parts, tS, gS);
+            float tS;
+            VolPhase phS;
+            uint ev = volFreeFlight(org, dir, hq.hit ? hq.t : 1.0e30, depth, cls, rng, thr, st.parts, tS, phS);
             if (ev == 2)
                 { alive = false; break; }
             if (ev == 1)
@@ -1611,10 +1637,11 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
                     restirClear(pixel);
                 st.pathLen += tS;
                 org += dir * tS;
-                volumeNee(st.parts, depth, cls, org, dir, gS, thr, rng);
-                float3 wi = sampleHg(dir, gS, rng.next(), rng.next());
+                volumeNee(st.parts, depth, cls, org, dir, phS, thr, rng);
+                float uPick = phS.blend > 0.0 ? rng.next() : 0.0;
+                float3 wi = sampleDualHg(dir, phS, uPick, rng.next(), rng.next());
                 st.misPrev = true;
-                st.qPrev = hgPhase(gS, dot(dir, wi));
+                st.qPrev = dualHgPhase(phS, dot(dir, wi));
                 st.prevInst = 0;
                 dir = wi;
                 if (depth >= params[82])
@@ -1850,6 +1877,15 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel)
             n = normalize(n + wo * (0.05 - woN));
 
         float3 le = float3(materials[mi + 3], materials[mi + 4], materials[mi + 5]) * texEmission;
+        if (params[102] != 0u)
+        {
+            uint po = lights[params[102] - 1u + hq.inst];
+            if (po != 0u)
+            {
+                albedo *= float3(asfloat(lights[po]), asfloat(lights[po + 1u]), asfloat(lights[po + 2u]));
+                le += float3(asfloat(lights[po + 4u]), asfloat(lights[po + 5u]), asfloat(lights[po + 6u]));
+            }
+        }
         // Light linking: an area light linked away from the surface the path came from adds nothing.
         if (st.prevInst != 0 && (emitMask(hq.inst) & recvMask(st.prevInst - 1)) == 0)
             le = float3(0.0);

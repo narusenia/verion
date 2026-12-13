@@ -1,10 +1,19 @@
 // Participating media lookups shared by the path tracer (pt_core.slang) and Aerion's volume pass.
-// The includer declares `StructuredBuffer<uint> lights` and `PI`. Each volume is a 32-word header in
+// The includer declares `StructuredBuffer<uint> lights` and `PI`. Each volume is a 48-word header in
 // `lights` followed by its grids; the layout is documented in crates/verion-gpu/src/volume.rs.
 
-static const uint VOL_WORDS = 32;
+static const uint VOL_WORDS = 48;
 
 float volF(uint i) { return asfloat(lights[i]); }
+
+float volRemap(float x, float4 r)
+{
+    if (r.x == 0.0 && r.y == 1.0 && r.z == 1.0 && r.w == 0.0)
+        return x;
+    float span = max(r.y - r.x, 1.0e-6);
+    float t = max(x - r.x, 0.0) / span;
+    return pow(t, max(r.z, 1.0e-3)) + r.w;
+}
 
 float3 volToGrid(uint h, float3 p, float w)
 {
@@ -87,17 +96,43 @@ float volGrid(uint off, uint3 res, float3 g, uint stride, uint c)
     return lerp(lerp(c00, c10, f.y), lerp(c01, c11, f.y), f.z);
 }
 
+// Local dual-lobe phase + cloud multi-scatter parameters at a scattering event.
+struct VolPhase
+{
+    float g;
+    float gBack;
+    float blend;
+    float msBoost;
+};
+
 // The medium at one point, summed over the volumes that contain it.
 struct VolPoint
 {
     float3 sigS;
     float3 sigA;
-    float3 emit; // radiance per world unit
-    float gW;    // sum of g weighted by mean sigma_s
-    float sW;    // sum of mean sigma_s
+    float3 emit;   // radiance per world unit
+    float gW;      // sum of primary g weighted by mean sigma_s
+    float gBackW;  // sum of secondary g weighted by mean sigma_s
+    float blendW;  // sum of lobe_blend weighted by mean sigma_s
+    float msW;     // sum of multi_scatter_boost weighted by mean sigma_s
+    float sW;      // sum of mean sigma_s
 };
 
 float avg3(float3 v) { return (v.x + v.y + v.z) * (1.0 / 3.0); }
+
+VolPhase volPhaseOf(VolPoint v)
+{
+    VolPhase p = (VolPhase)0;
+    if (v.sW > 0.0)
+    {
+        float inv = 1.0 / v.sW;
+        p.g = v.gW * inv;
+        p.gBack = v.gBackW * inv;
+        p.blend = clamp(v.blendW * inv, 0.0, 1.0);
+        p.msBoost = clamp(v.msW * inv, 0.0, 2.0);
+    }
+    return p;
+}
 
 VolPoint volAt(uint base, uint count, float3 p, bool withEmission)
 {
@@ -109,12 +144,23 @@ VolPoint volAt(uint base, uint count, float3 p, bool withEmission)
         uint3 res = volRes(h);
         if (any(g < float3(-0.5)) || any(g > float3(res) - 0.5))
             continue;
-        float d = volGrid(lights[h + 15], res, g, 1, 0);
-        float3 sS = d * float3(volF(h + 18), volF(h + 19), volF(h + 20));
+        float4 dRemap = float4(volF(h + 31), volF(h + 32), volF(h + 33), volF(h + 34));
+        float d = volRemap(volGrid(lights[h + 15], res, g, 1, 0), dRemap);
+        float3 scCol = float3(1.0);
+        if (lights[h + 30] != 0)
+        {
+            uint sco = lights[h + 30] - 1;
+            scCol = float3(volGrid(sco, res, g, 3, 0), volGrid(sco, res, g, 3, 1), volGrid(sco, res, g, 3, 2));
+        }
+        float3 sS = d * float3(volF(h + 18), volF(h + 19), volF(h + 20)) * scCol;
+        float w = avg3(sS);
         v.sigS += sS;
         v.sigA += d * float3(volF(h + 21), volF(h + 22), volF(h + 23));
-        v.gW += avg3(sS) * volF(h + 24);
-        v.sW += avg3(sS);
+        v.gW += w * volF(h + 24);
+        v.gBackW += w * volF(h + 39);
+        v.blendW += w * volF(h + 40);
+        v.msW += w * volF(h + 41);
+        v.sW += w;
         if (!withEmission)
             continue;
         if (lights[h + 16] != 0)
@@ -130,7 +176,12 @@ VolPoint volAt(uint base, uint count, float3 p, bool withEmission)
         if (lights[h + 17] != 0)
         {
             uint eo = lights[h + 17] - 1;
-            v.emit += volF(h + 28) * float3(volGrid(eo, res, g, 3, 0), volGrid(eo, res, g, 3, 1), volGrid(eo, res, g, 3, 2));
+            float4 eRemap = float4(volF(h + 35), volF(h + 36), volF(h + 37), volF(h + 38));
+            float3 er = float3(
+                volRemap(volGrid(eo, res, g, 3, 0), eRemap),
+                volRemap(volGrid(eo, res, g, 3, 1), eRemap),
+                volRemap(volGrid(eo, res, g, 3, 2), eRemap));
+            v.emit += volF(h + 28) * er;
         }
     }
     return v;
@@ -142,4 +193,12 @@ float hgPhase(float g, float c)
 {
     float den = 1.0 + g * g - 2.0 * g * c;
     return (1.0 - g * g) / (4.0 * PI * den * sqrt(max(den, 1.0e-12)));
+}
+
+// Dual-lobe Henyey-Greenstein phase function (reduces to single-lobe HG when blend == 0).
+float dualHgPhase(VolPhase ph, float c)
+{
+    if (ph.blend <= 0.0)
+        return hgPhase(ph.g, c);
+    return lerp(hgPhase(ph.g, c), hgPhase(ph.gBack, c), ph.blend);
 }

@@ -428,6 +428,12 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
             .SampleLevel(texHeap.linearSampler, uv, 0.0)
             .x;
     }
+    if (params[52u] != 0u)
+    {
+        uint po = lights[params[52u] - 1u + instIdx];
+        if (po != 0u)
+            op *= asfloat(lights[po + 3u]);
+    }
     return op;
 }
 
@@ -792,6 +798,12 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
             .x;
     }
+    if (params[52u] != 0u)
+    {
+        uint po = lights[params[52u] - 1u + instance];
+        if (po != 0u)
+            primOp *= asfloat(lights[po + 3u]);
+    }
     primOp = clamp(primOp, 0.0, 1.0);
 
     float3 wo = -rayDir;
@@ -863,6 +875,15 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
 
     // Build Verion Surface parameters.
     float3 emission = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]) * texEmission;
+    if (params[52u] != 0u)
+    {
+        uint po = lights[params[52u] - 1u + instance];
+        if (po != 0u)
+        {
+            albedo *= float3(asfloat(lights[po]), asfloat(lights[po + 1u]), asfloat(lights[po + 2u]));
+            emission += float3(asfloat(lights[po + 4u]), asfloat(lights[po + 5u]), asfloat(lights[po + 6u]));
+        }
+    }
     float metallic = materials[mi + 6u] * texRM.y;
     float rough = materials[mi + 7u] * texRM.x;
     float transmission = materials[mi + 8u];

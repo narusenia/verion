@@ -1,6 +1,9 @@
 use std::fmt;
 
-use crate::{ColorSpace, Image, Material, Mesh, Volume, VolumeError};
+use crate::{
+    ColorSpace, Image, Material, Mesh, ParticleAttr, ParticleSet, ParticleShape, Volume,
+    VolumeError, particle_transform,
+};
 
 /// Row-major 3x4 affine transform.
 pub type Transform = [[f32; 4]; 3];
@@ -23,11 +26,21 @@ pub struct LightId(u32);
 pub struct ImageId(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VolumeId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParticleSetId(u32);
 
 macro_rules! id_index {
     ($($t:ty),*) => {$(impl $t { pub fn index(self) -> usize { self.0 as usize } })*};
 }
-id_index!(MeshId, MaterialId, InstanceId, LightId, ImageId, VolumeId);
+id_index!(
+    MeshId,
+    MaterialId,
+    InstanceId,
+    LightId,
+    ImageId,
+    VolumeId,
+    ParticleSetId
+);
 
 /// A placed copy of a mesh with a material.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -271,6 +284,10 @@ pub struct Scene {
     instances: Vec<Instance>,
     lights: Vec<Light>,
     volumes: Vec<Volume>,
+    particle_sets: Vec<ParticleSet>,
+    instance_particle_attrs: Vec<Option<ParticleAttr>>,
+    particle_sphere_mesh: Option<MeshId>,
+    particle_capsule_mesh: Option<MeshId>,
     light_extras: Vec<LightExtra>,
     instance_masks: Vec<u32>,
     emit_masks: Vec<u32>,
@@ -446,7 +463,88 @@ impl Scene {
         self.revisions.geometry += 1;
         self.changes.geometry = true;
         self.instances.push(instance);
+        self.instance_particle_attrs.push(None);
         Ok(InstanceId(self.instances.len() as u32 - 1))
+    }
+
+    /// Particle sets attached to this scene.
+    pub fn particle_sets(&self) -> &[ParticleSet] {
+        &self.particle_sets
+    }
+
+    /// Per-instance HDR particle attributes for `instance_index`, or `None` for regular mesh instances.
+    pub fn instance_particle_attr(&self, instance_index: usize) -> Option<ParticleAttr> {
+        self.instance_particle_attrs
+            .get(instance_index)
+            .copied()
+            .flatten()
+    }
+
+    /// Updates per-instance HDR particle attributes in place (bumps `lights` only, avoiding a full rebuild).
+    pub fn set_instance_particle_attr(&mut self, id: InstanceId, attr: Option<ParticleAttr>) {
+        if let Some(slot) = self.instance_particle_attrs.get_mut(id.index())
+            && *slot != attr
+        {
+            *slot = attr;
+            self.changes.lights = true;
+        }
+    }
+
+    /// True when any instance carries per-particle HDR shading attributes.
+    pub fn has_particle_attrs(&self) -> bool {
+        self.instance_particle_attrs.iter().any(Option::is_some)
+    }
+
+    /// True when any particle instance has opacity `< 1.0`.
+    pub fn has_translucent_particles(&self) -> bool {
+        self.instance_particle_attrs
+            .iter()
+            .flatten()
+            .any(|a| a.opacity < 1.0)
+    }
+
+    /// Adds a native GPU particle set backed by a shared smooth unit sphere or velocity-stretched
+    /// capsule prototype mesh and per-particle FP32 HDR shading attributes.
+    pub fn add_particles(&mut self, set: ParticleSet) -> Result<ParticleSetId, SceneError> {
+        if set.material.index() >= self.materials.len() {
+            return Err(SceneError::DanglingReference("material"));
+        }
+        let mesh_id = match set.shape {
+            ParticleShape::Sphere => match self.particle_sphere_mesh {
+                Some(id) => id,
+                None => {
+                    let id = self.add_mesh(crate::particles::unit_sphere_mesh());
+                    self.particle_sphere_mesh = Some(id);
+                    id
+                }
+            },
+            ParticleShape::Capsule => match self.particle_capsule_mesh {
+                Some(id) => id,
+                None => {
+                    let id = self.add_mesh(crate::particles::unit_capsule_mesh());
+                    self.particle_capsule_mesh = Some(id);
+                    id
+                }
+            },
+        };
+        let stretch = set.velocity_stretch;
+        let shape = set.shape;
+        let material = set.material;
+        for p in &set.particles {
+            let transform = particle_transform(p, shape, stretch);
+            self.instances.push(Instance {
+                mesh: mesh_id,
+                material,
+                transform,
+            });
+            self.instance_particle_attrs
+                .push(Some(ParticleAttr::from(p)));
+        }
+        self.revisions.geometry += 1;
+        self.changes.geometry = true;
+        self.changes.lights = true;
+        self.particle_sets.push(set);
+        Ok(ParticleSetId(self.particle_sets.len() as u32 - 1))
     }
 
     pub fn set_instance(&mut self, id: InstanceId, instance: Instance) -> Result<(), SceneError> {

@@ -76,6 +76,8 @@ pub struct SceneInfo {
     /// Word offset of the volume headers in the light table (0 = none) and their count (`crate::volume`).
     pub volume_offset: u32,
     pub volume_count: u32,
+    /// Word offset + 1 in the light table of the per-instance particle attribute map (`0` = none).
+    pub particle_map_offset: u32,
 }
 
 /// The camera as the shaders read it, replaceable without touching the rest of the scene.
@@ -631,7 +633,7 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         materials,
         tex_info,
         images,
-        has_translucent,
+        has_translucent: has_translucent || scene.has_translucent_particles(),
     })
 }
 
@@ -648,6 +650,8 @@ pub struct LightTable {
     pub transparent_background: bool,
     /// Volume header offset in `lights` (0 = none) and count.
     pub volumes: (u32, u32),
+    /// Per-instance particle attribute indirection map offset + 1 in `lights` (`0` = none).
+    pub particle_map_offset: u32,
 }
 
 /// Kind word of the virtual main light in the table: a directional light for the Stylization slot only.
@@ -852,6 +856,7 @@ pub fn pack_lights(scene: &Scene) -> LightTable {
         lights.extend(profile.table().iter().map(|v| v.to_bits()));
     }
     let volumes = crate::volume::pack_volumes(scene, &mut lights);
+    let particle_map_offset = pack_particle_attrs(scene, &mut lights);
     LightTable {
         lights,
         count,
@@ -859,7 +864,37 @@ pub fn pack_lights(scene: &Scene) -> LightTable {
         virtual_light: virtual_light.is_some(),
         transparent_background: scene.transparent_background(),
         volumes,
+        particle_map_offset,
     }
+}
+
+/// Appends the per-instance HDR particle attribute indirection map and 8-word attribute records
+/// (`[color.rgb, opacity, emission.rgb, age_norm]`) to `lights`. Returns `map_offset + 1`, or `0`
+/// when the scene has no particles.
+fn pack_particle_attrs(scene: &Scene, lights: &mut Vec<u32>) -> u32 {
+    if !scene.has_particle_attrs() {
+        return 0;
+    }
+    let inst_count = scene.instances().len();
+    let map_base = lights.len();
+    lights.resize(map_base + inst_count, 0);
+    for i in 0..inst_count {
+        if let Some(attr) = scene.instance_particle_attr(i) {
+            let off = lights.len() as u32;
+            lights[map_base + i] = off;
+            lights.extend([
+                attr.color[0].to_bits(),
+                attr.color[1].to_bits(),
+                attr.color[2].to_bits(),
+                attr.opacity.to_bits(),
+                attr.emission[0].to_bits(),
+                attr.emission[1].to_bits(),
+                attr.emission[2].to_bits(),
+                attr.age_norm.to_bits(),
+            ]);
+        }
+    }
+    map_base as u32 + 1
 }
 
 /// The scene-wide constants for the current lights and emitters.
@@ -881,6 +916,7 @@ pub fn scene_info(
         has_translucent,
         volume_offset: light_table.volumes.0,
         volume_count: light_table.volumes.1,
+        particle_map_offset: light_table.particle_map_offset,
     }
 }
 
@@ -1043,6 +1079,7 @@ pub fn base_params(
     params[85] = 2; // default ReSTIR spatial neighbours
     params[100] = info.volume_offset;
     params[101] = info.volume_count;
+    params[102] = info.particle_map_offset;
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();
@@ -1226,6 +1263,7 @@ mod tests {
             has_translucent: false,
             volume_offset: 9000,
             volume_count: 2,
+            particle_map_offset: 0,
         };
         let view = View::new(&Camera::default());
         let p = base_params(

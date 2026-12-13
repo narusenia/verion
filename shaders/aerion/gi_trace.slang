@@ -348,6 +348,12 @@ float opacityAtGi(uint instIdx, uint prim, float2 bary)
             .SampleLevel(texHeap.linearSampler, uv, 1.0)
             .x;
     }
+    if (params[58u] != 0u)
+    {
+        uint po = lights[params[58u] - 1u + instIdx];
+        if (po != 0u)
+            op *= asfloat(lights[po + 3u]);
+    }
     return clamp(op, 0.0, 1.0);
 }
 
@@ -656,6 +662,15 @@ float3 traceRtBounce(
             .rgb;
     }
     float3 hitEm = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]);
+    if (params[58u] != 0u)
+    {
+        uint po = lights[params[58u] - 1u + instIdx];
+        if (po != 0u)
+        {
+            hitAlb *= float3(asfloat(lights[po]), asfloat(lights[po + 1u]), asfloat(lights[po + 2u]));
+            hitEm += float3(asfloat(lights[po + 4u]), asfloat(lights[po + 5u]), asfloat(lights[po + 6u]));
+        }
+    }
     float hitMetal = materials[mi + 6u];
 
     return shadeOpaqueHit(
@@ -758,6 +773,15 @@ float3 traceSpecularChain(
                 .rgb;
         }
         float3 hitEm = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]);
+        if (params[58u] != 0u)
+        {
+            uint po = lights[params[58u] - 1u + instIdx];
+            if (po != 0u)
+            {
+                hitAlb *= float3(asfloat(lights[po]), asfloat(lights[po + 1u]), asfloat(lights[po + 2u]));
+                hitEm += float3(asfloat(lights[po + 4u]), asfloat(lights[po + 5u]), asfloat(lights[po + 6u]));
+            }
+        }
         float hitMetal = materials[mi + 6u];
         float hitRough = materials[mi + 7u];
         float hitTrans = materials[mi + 8u];

@@ -1,23 +1,45 @@
 //! Packs the scene's participating media into the tail of the `lights` word table, where
 //! `shaders/include/volume.slang` reads them (Verion and Aerion share the layout).
 //!
-//! One 32-word header per volume, then the grids. Header words (floats as bits unless noted):
-//! 0..11 world-to-grid 3x4 (row-major; grid coordinates put voxel centers on integers),
-//! 12..14 resolution (u32), 15 density grid word offset (u32), 16 temperature grid offset + 1
-//! (u32, 0 = none), 17 emission grid offset + 1 (u32, 0 = none; rgb per voxel),
-//! 18..20 sigma_s and 21..23 sigma_a per unit grid density (density scale applied),
-//! 24 Henyey-Greenstein g, 25 majorant (1 / world unit; bounds sigma_t everywhere in the box),
-//! 26 blackbody table offset + 1 (u32, 0 = none; [`BLACKBODY_ENTRIES`] rgb radiances evenly over
-//! grid temperatures 0..=word 27), 27 the table's top grid temperature, 28 emission scale,
-//! 29 majorant grid offset (u32): one majorant per [`MAJORANT_BRICK`]^3 voxels, x fastest, bounding
-//! sigma_t of every trilinear lookup inside the brick, 30..31 0.
+//! One 48-word header per volume, then the grids. Header words (floats as bits unless noted):
+//! - 0..11 world-to-grid 3x4 (row-major; grid coordinates put voxel centers on integers)
+//! - 12..14 resolution (u32)
+//! - 15 density grid word offset (u32)
+//! - 16 temperature grid offset + 1 (u32, 0 = none)
+//! - 17 emission grid offset + 1 (u32, 0 = none; rgb per voxel)
+//! - 18..20 sigma_s and 21..23 sigma_a per unit grid density (density scale applied)
+//! - 24 primary Henyey-Greenstein g
+//! - 25 majorant (1 / world unit; bounds sigma_t everywhere in the box)
+//! - 26 blackbody table offset + 1 (u32, 0 = none; [`BLACKBODY_ENTRIES`] rgb radiances evenly over
+//!   grid temperatures 0..=word 27, with `temperature_offset` and `blackbody_tint` baked in)
+//! - 27 the table's top grid temperature
+//! - 28 emission scale
+//! - 29 majorant grid offset (u32): one majorant per [`MAJORANT_BRICK`]^3 voxels, x fastest, bounding
+//!   sigma_t of every trilinear lookup inside the brick
+//! - 30 scatter_color grid offset + 1 (u32, 0 = none; rgb per voxel)
+//! - 31..34 density_remap (`[min, max, gamma, bias]`)
+//! - 35..38 emission_remap (`[min, max, gamma, bias]`)
+//! - 39 back_anisotropy (secondary Henyey-Greenstein g)
+//! - 40 lobe_blend (weight of secondary lobe in `[0, 1]`)
+//! - 41 multi_scatter_boost (cloud multi-scatter approximation lift in `[0, 2]`)
+//! - 42..47 reserved (0)
 
 use verion_scene::{Scene, Volume};
 
-pub const VOLUME_WORDS: usize = 32;
+pub const VOLUME_WORDS: usize = 48;
 pub const BLACKBODY_ENTRIES: usize = 64;
 /// Voxels per majorant grid cell along each axis (`volMajorantAt` in volume.slang reads it from here).
 pub const MAJORANT_BRICK: u32 = 8;
+
+/// Monotonic curve remap matching `volRemap` in `shaders/include/volume.slang`.
+pub fn vol_remap(x: f32, remap: [f32; 4]) -> f32 {
+    if remap == [0.0, 1.0, 1.0, 0.0] {
+        return x;
+    }
+    let span = (remap[1] - remap[0]).max(1.0e-6);
+    let t = (x - remap[0]).max(0.0) / span;
+    t.powf(remap[2].max(1.0e-3)) + remap[3]
+}
 
 /// Appends the visible volumes of `scene` to `words`; returns the header offset (0 when none) and count.
 pub fn pack_volumes(scene: &Scene, words: &mut Vec<u32>) -> (u32, u32) {
@@ -39,12 +61,14 @@ pub fn pack_volumes(scene: &Scene, words: &mut Vec<u32>) -> (u32, u32) {
 fn emits_at(v: &Volume, i: usize) -> bool {
     let m = &v.medium;
     let hot = m.blackbody_intensity > 0.0
-        && m.temperature_scale > 0.0
-        && v.temperature.as_ref().is_some_and(|t| t[i] > 0.0);
+        && m.blackbody_tint.iter().any(|&c| c > 0.0)
+        && v.temperature
+            .as_ref()
+            .is_some_and(|t| t[i] * m.temperature_scale + m.temperature_offset > 0.0);
     let glow = m.emission_scale > 0.0
         && v.emission
             .as_ref()
-            .is_some_and(|e| e[i].iter().any(|&x| x > 0.0));
+            .is_some_and(|e| e[i].iter().any(|&x| vol_remap(x, m.emission_remap) > 0.0));
     hot || glow
 }
 
@@ -52,14 +76,15 @@ fn emits(v: &Volume) -> bool {
     (0..v.voxel_count()).any(|i| emits_at(v, i))
 }
 
+/// Upper bound on `sigma_t` per unit remapped density for voxel `i` (including `scatter_color`).
+fn scatter_color_max(v: &Volume, i: usize) -> [f32; 3] {
+    v.scatter_color.as_ref().map_or([1.0; 3], |sc| sc[i])
+}
+
 /// Per-brick majorants. A trilinear lookup in brick `c` reads voxels `c * B - 1 ..= (c + 1) * B`,
 /// so each brick takes the maximum over that range. Bricks with emission get at least `floor`.
 fn majorant_grid(v: &Volume, floor: f32) -> Vec<f32> {
     let m = &v.medium;
-    let sigma_t = (0..3)
-        .map(|c| m.scattering[c] + m.absorption[c])
-        .fold(0.0, f32::max)
-        * m.density_scale;
     let res = v.resolution.map(|r| r as usize);
     let b = MAJORANT_BRICK as usize;
     let n = res.map(|r| r.div_ceil(b));
@@ -68,17 +93,32 @@ fn majorant_grid(v: &Volume, floor: f32) -> Vec<f32> {
     for cz in 0..n[2] {
         for cy in 0..n[1] {
             for cx in 0..n[0] {
-                let (mut d, mut glow) = (0.0f32, false);
+                let (mut d_max, mut glow) = (0.0f32, false);
+                let mut sc_max = if v.scatter_color.is_some() {
+                    [0.0f32; 3]
+                } else {
+                    [1.0f32; 3]
+                };
                 for z in range(cz, 2) {
                     for y in range(cy, 1) {
                         for x in range(cx, 0) {
                             let i = x + res[0] * (y + res[1] * z);
-                            d = d.max(v.density[i]);
+                            d_max = d_max.max(v.density[i]);
+                            if v.scatter_color.is_some() {
+                                let sc = scatter_color_max(v, i);
+                                for c in 0..3 {
+                                    sc_max[c] = sc_max[c].max(sc[c]);
+                                }
+                            }
                             glow |= emits_at(v, i);
                         }
                     }
                 }
-                let mu = d * sigma_t;
+                let d_eff = vol_remap(d_max, m.density_remap) * m.density_scale;
+                let sigma_t = (0..3)
+                    .map(|c| m.scattering[c] * sc_max[c] + m.absorption[c])
+                    .fold(0.0f32, f32::max);
+                let mu = d_eff * sigma_t;
                 out.push(if glow { mu.max(floor) } else { mu });
             }
         }
@@ -92,9 +132,22 @@ fn visible(v: &Volume) -> bool {
 
 fn sigma_t_max(v: &Volume) -> f32 {
     let m = &v.medium;
-    let d = v.density.iter().fold(0.0f32, |a, &b| a.max(b)) * m.density_scale;
+    let d_raw = v.density.iter().fold(0.0f32, |a, &b| a.max(b));
+    let d = vol_remap(d_raw, m.density_remap) * m.density_scale;
+    let mut sc_max = if v.scatter_color.is_some() {
+        [0.0f32; 3]
+    } else {
+        [1.0f32; 3]
+    };
+    if let Some(sc) = &v.scatter_color {
+        for px in sc {
+            for c in 0..3 {
+                sc_max[c] = sc_max[c].max(px[c]);
+            }
+        }
+    }
     let t = (0..3)
-        .map(|c| m.scattering[c] + m.absorption[c])
+        .map(|c| m.scattering[c] * sc_max[c] + m.absorption[c])
         .fold(0.0, f32::max);
     d * t
 }
@@ -117,15 +170,22 @@ fn pack_one(v: &Volume, words: &mut Vec<u32>) -> [u32; VOLUME_WORDS] {
         h[26] = words.len() as u32 + 1;
         h[27] = top.to_bits();
         for i in 0..BLACKBODY_ENTRIES {
-            let kelvin = top * m.temperature_scale * i as f32 / (BLACKBODY_ENTRIES - 1) as f32;
+            let raw_t = top * i as f32 / (BLACKBODY_ENTRIES - 1) as f32;
+            let kelvin = (raw_t * m.temperature_scale + m.temperature_offset).max(0.0);
             let c = blackbody_rgb(kelvin);
             let k = m.blackbody_intensity * (kelvin / 1000.0).powi(4);
-            words.extend(c.map(|x| (x * k).to_bits()));
+            for (&val, &tint) in c.iter().zip(&m.blackbody_tint) {
+                words.push((val * tint * k).to_bits());
+            }
         }
     }
     if let Some(e) = &v.emission {
         h[17] = words.len() as u32 + 1;
         words.extend(e.iter().flatten().map(|d| d.to_bits()));
+    }
+    if let Some(sc) = &v.scatter_color {
+        h[30] = words.len() as u32 + 1;
+        words.extend(sc.iter().flatten().map(|d| d.to_bits()));
     }
     for c in 0..3 {
         h[18 + c] = (m.scattering[c] * m.density_scale).to_bits();
@@ -146,6 +206,13 @@ fn pack_one(v: &Volume, words: &mut Vec<u32>) -> [u32; VOLUME_WORDS] {
             .iter()
             .map(|x| x.to_bits()),
     );
+    for c in 0..4 {
+        h[31 + c] = m.density_remap[c].to_bits();
+        h[35 + c] = m.emission_remap[c].to_bits();
+    }
+    h[39] = m.back_anisotropy.to_bits();
+    h[40] = m.lobe_blend.to_bits();
+    h[41] = m.multi_scatter_boost.to_bits();
     h
 }
 
@@ -284,6 +351,31 @@ mod tests {
         assert_eq!(f32::from_bits(h[25]), 0.5);
         assert_eq!(f32::from_bits(words[h[29] as usize]), 0.5);
         assert_eq!(words.len(), 3 + VOLUME_WORDS + 8 + 1);
+    }
+
+    #[test]
+    fn packs_scatter_color_remap_and_dual_lobe_fields() {
+        let mut s = Scene::new();
+        let mut v = Volume::new(IDENTITY, [0.0; 3], 1.0, [2, 2, 2], vec![0.8; 8]).unwrap();
+        v.scatter_color = Some(vec![[0.2, 0.5, 1.5]; 8]);
+        v.medium.density_remap = [0.2, 1.0, 1.0, 0.0];
+        v.medium.back_anisotropy = -0.35;
+        v.medium.lobe_blend = 0.25;
+        v.medium.multi_scatter_boost = 0.7;
+        s.add_volume(v).unwrap();
+        let mut words = Vec::new();
+        let (at, n) = pack_volumes(&s, &mut words);
+        assert_eq!((at, n), (0, 1));
+        let h = &words[0..VOLUME_WORDS];
+        assert!(h[30] > 0, "scatter_color offset packed");
+        let sc_off = (h[30] - 1) as usize;
+        assert_eq!(f32::from_bits(words[sc_off + 2]), 1.5);
+        assert_eq!(f32::from_bits(h[39]), -0.35);
+        assert_eq!(f32::from_bits(h[40]), 0.25);
+        assert_eq!(f32::from_bits(h[41]), 0.7);
+        // Remapped density (0.8 - 0.2) / 0.8 = 0.75; max sigma_t = 0.9 * 1.5 + 0.1 = 1.45.
+        let expected_mu = 0.75 * 1.45;
+        assert!((f32::from_bits(h[25]) - expected_mu).abs() < 1e-5);
     }
 
     #[test]

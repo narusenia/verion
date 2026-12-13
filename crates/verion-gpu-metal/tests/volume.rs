@@ -5,7 +5,8 @@
 use verion_gpu::{Accumulation as _, PathConfig, RayTracingBackend as _};
 use verion_gpu_metal::{Error, Integrator, MetalContext, Renderer};
 use verion_scene::{
-    BaseBsdf, Camera, IDENTITY, Instance, Light, Material, Medium, Mesh, Scene, Transform, Volume,
+    BaseBsdf, Camera, IDENTITY, Instance, Light, Material, Medium, Mesh, Particle, ParticleSet,
+    ParticleShape, Scene, Transform, Volume,
 };
 
 fn context() -> Option<MetalContext> {
@@ -326,4 +327,65 @@ fn heterogeneous_grid_transmittance_integrates_the_trilinear_density() {
         * (2.0 / steps as f32);
     let got = center(&render(&ctx, &s, 1024, 8), 33);
     assert_near(got, [1.0, 2.0, 0.5].map(|a| (-a * tau).exp()), 0.03);
+}
+
+#[test]
+fn colored_scatter_and_dual_lobe_volume_renders_per_voxel_color() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    // Backdrop needed so scene has at least one mesh instance.
+    add_mesh(&mut s, plane(0.01, 0.0, -50.0), lambert([0.0; 3], [0.0; 3]));
+    // Directional light over a black background so only scattered volume radiance is measured.
+    s.add_light(Light::Directional {
+        direction: [0.0, -1.0, -0.5],
+        color: [1.0; 3],
+        intensity: 4.0,
+    });
+    let mut v = slab(
+        [-2.0, -2.0, -1.0],
+        [2.0, 2.0, 1.0],
+        Medium {
+            scattering: [1.0; 3],
+            absorption: [0.1; 3],
+            anisotropy: 0.65,
+            back_anisotropy: -0.35,
+            lobe_blend: 0.3,
+            multi_scatter_boost: 0.5,
+            density_remap: [0.1, 1.0, 1.0, 0.0],
+            ..Medium::default()
+        },
+    );
+    v.scatter_color = Some(vec![[1.0, 0.1, 0.05]]);
+    s.add_volume(v).unwrap();
+    s.set_camera(camera_at_z(3.0));
+    let got = center(&render(&ctx, &s, 128, 4), 33);
+    assert!(got[0] > got[1] * 3.0 && got[0] > got[2] * 3.0, "{got:?}");
+}
+
+#[test]
+fn native_gpu_particle_set_renders_per_particle_hdr_color_and_emission() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    let mat = s.add_material(lambert([1.0; 3], [0.0; 3]));
+    s.add_particles(ParticleSet {
+        material: mat,
+        shape: ParticleShape::Sphere,
+        velocity_stretch: 0.0,
+        particles: vec![Particle {
+            pos: [0.0, 0.0, 0.0],
+            radius: 0.8,
+            vel: [0.0; 3],
+            color: [0.0, 0.0, 0.0],
+            emission: [4.0, 0.5, 0.1],
+            age_norm: 0.5,
+            opacity: 1.0,
+        }],
+    })
+    .unwrap();
+    s.set_camera(camera_at_z(3.0));
+    let got = center(&render(&ctx, &s, 32, 2), 33);
+    assert!(
+        got[0] > 3.5 && got[0] < 4.5 && got[1] > 0.35 && got[1] < 0.65 && got[2] < 0.2,
+        "expected HDR particle emission [4.0, 0.5, 0.1], got {got:?}"
+    );
 }

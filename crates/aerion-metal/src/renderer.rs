@@ -53,7 +53,7 @@ const STYLIZE_MSL: &str = include_str!("../../verion-gpu-metal/shaders/stylize.m
 const POSTPROCESS_MSL: &str = include_str!("../../verion-gpu-metal/shaders/postprocess.metal");
 
 const CULL_PARAM_WORDS: usize = 48;
-const RESOLVE_PARAM_WORDS: usize = 52;
+const RESOLVE_PARAM_WORDS: usize = 56;
 const GI_PARAM_WORDS: usize = 60;
 const GI_HASH_CAPACITY: u32 = 262_144;
 const LIGHTING_STRIDE: usize = 65;
@@ -2601,6 +2601,7 @@ fn build_resolve_params(
     p[49] = vbuf_height;
     p[50] = jitter_px[0].to_bits();
     p[51] = jitter_px[1].to_bits();
+    p[52] = info.particle_map_offset;
     p
 }
 
@@ -2657,7 +2658,7 @@ fn build_gi_params(
         compose,
         false,
     );
-    p[..RESOLVE_PARAM_WORDS].copy_from_slice(&base);
+    p[..52].copy_from_slice(&base[..52]);
     let cur_w2c = invert_rigid_3x4(&rscene.view().camera[4..16]);
     for (i, v) in cur_w2c.iter().flatten().enumerate() {
         p[33 + i] = v.to_bits();
@@ -2681,6 +2682,7 @@ fn build_gi_params(
     p[55] = u32::from(has_prev_screen);
     p[56] = opts.gi.ao_radius.clamp(0.05, 8.0).to_bits();
     p[57] = opts.gi.ao_strength.clamp(0.0, 2.0).to_bits();
+    p[58] = rscene.info().particle_map_offset;
     p
 }
 

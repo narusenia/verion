@@ -6,6 +6,7 @@ mod ies;
 mod image;
 mod material;
 mod mesh;
+mod particles;
 mod scene;
 mod shading;
 mod volume;
@@ -19,10 +20,11 @@ pub use material::{
     StylizationLayer, StylizedSpecular, ToonRamp,
 };
 pub use mesh::{Mesh, MeshError};
+pub use particles::{Particle, ParticleAttr, ParticleSet, ParticleShape, particle_transform};
 pub use scene::{
     Camera, Changes, FrameTime, IDENTITY, ImageId, Instance, InstanceId, Light, LightExtra,
-    LightId, MaterialId, MeshId, PrevFrame, Revisions, Scene, SceneError, StylizationWorld,
-    Transform, VolumeId,
+    LightId, MaterialId, MeshId, ParticleSetId, PrevFrame, Revisions, Scene, SceneError,
+    StylizationWorld, Transform, VolumeId,
 };
 pub use shading::{LIGHT_SLOTS, LightComponents, ShadingContext};
 pub use volume::{MAX_VOXELS, Medium, Volume, VolumeError};

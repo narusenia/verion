@@ -150,7 +150,7 @@ struct Parts_0
 };
 
 
-#line 778
+#line 800
 struct PathState_0
 {
     float3 org_0;
@@ -171,7 +171,7 @@ struct PathState_0
 };
 
 
-#line 809
+#line 831
 PathState_0 generatePathFor_0(uint px_0, uint py_0, uint sample_0, KernelContext_0 thread* kernelContext_2)
 {
     uint w_1 = kernelContext_2->params_0[int(0)];
@@ -180,143 +180,143 @@ PathState_0 generatePathFor_0(uint px_0, uint py_0, uint sample_0, KernelContext
     thread Rng_0 rng_1;
     (&rng_1)->state_1 = pcg_0((py_0 * w_1 + px_0) ^ (pcg_0(sample_0 * 2654435769U + 2135587861U + kernelContext_2->params_0[int(43)] * 1759714724U)));
 
-#line 815
+#line 837
     float _S4 = pf_0(2U, kernelContext_2);
 
     float _S5 = float(w_1);
 
-#line 817
+#line 839
     float _S6 = float(h_0);
 
-#line 817
+#line 839
     float aspect_0 = _S5 / _S6;
     float _S7 = float(px_0);
 
-#line 818
+#line 840
     float _S8 = Rng_next_0(&rng_1);
 
-#line 818
+#line 840
     float _S9 = 2.0f * (_S7 + _S8) / _S5 - 1.0f;
 
-#line 818
+#line 840
     float _S10 = pf_0(39U, kernelContext_2);
 
-#line 818
+#line 840
     float u_0 = (_S9 + _S10) * aspect_0 * _S4;
     float _S11 = float(py_0);
 
-#line 819
+#line 841
     float _S12 = Rng_next_0(&rng_1);
 
-#line 819
+#line 841
     float _S13 = 1.0f - 2.0f * (_S11 + _S12) / _S6;
 
-#line 819
+#line 841
     float _S14 = pf_0(40U, kernelContext_2);
     float3 _S15 = float3(u_0, (_S13 + _S14) * _S4, -1.0f);
 
-#line 820
+#line 842
     float _S16 = pf_0(4U, kernelContext_2);
 
-#line 820
+#line 842
     float3 focal_0 = _S15 * float3(_S16) ;
 
-#line 820
+#line 842
     float _S17 = pf_0(3U, kernelContext_2);
     float _S18 = Rng_next_0(&rng_1);
 
-#line 821
+#line 843
     float lensR_0 = _S17 * sqrt(_S18);
     float _S19 = Rng_next_0(&rng_1);
 
-#line 822
+#line 844
     float lensA_0 = 6.2831854820251465f * _S19;
     float _S20 = lensR_0 * cos(lensA_0);
 
-#line 823
+#line 845
     float _S21 = lensR_0 * sin(lensA_0);
     float3 dc_0 = normalize(focal_0 - float3(_S20, _S21, 0.0f));
     thread PathState_0 s_1;
 
-#line 825
+#line 847
     float _S22 = pf_0(98U, kernelContext_2);
 
     if(_S22 > 0.0f)
     {
         float _S23 = Rng_next_0(&rng_1);
 
-#line 829
+#line 851
         float st_0 = _S23 * _S22;
 
-#line 829
+#line 851
         float _S24 = pf_0(9U, kernelContext_2);
 
-#line 829
+#line 851
         float _S25 = pf_0(13U, kernelContext_2);
 
-#line 829
+#line 851
         float _S26 = pf_0(17U, kernelContext_2);
 
-#line 836
+#line 858
         float3 _S27 = float3(_S24, _S25, _S26);
 
-#line 836
+#line 858
         float _S28 = pf_0(87U, kernelContext_2);
 
-#line 836
+#line 858
         float _S29 = pf_0(91U, kernelContext_2);
 
-#line 836
+#line 858
         float _S30 = pf_0(95U, kernelContext_2);
 
         float3 _S31 = float3(st_0) ;
 
-#line 835
+#line 857
         float3 cy_0 = mix(_S27, float3(_S28, _S29, _S30), _S31);
 
-#line 835
+#line 857
         float _S32 = pf_0(10U, kernelContext_2);
 
-#line 835
+#line 857
         float _S33 = pf_0(14U, kernelContext_2);
 
-#line 835
+#line 857
         float _S34 = pf_0(18U, kernelContext_2);
 
-#line 841
+#line 863
         float3 _S35 = float3(_S32, _S33, _S34);
 
-#line 841
+#line 863
         float _S36 = pf_0(88U, kernelContext_2);
 
-#line 841
+#line 863
         float _S37 = pf_0(92U, kernelContext_2);
 
-#line 841
+#line 863
         float _S38 = pf_0(96U, kernelContext_2);
 
-#line 840
+#line 862
         float3 cz_0 = mix(_S35, float3(_S36, _S37, _S38), _S31);
 
-#line 840
+#line 862
         float _S39 = pf_0(11U, kernelContext_2);
 
-#line 840
+#line 862
         float _S40 = pf_0(15U, kernelContext_2);
 
-#line 840
+#line 862
         float _S41 = pf_0(19U, kernelContext_2);
 
-#line 846
+#line 868
         float3 _S42 = float3(_S39, _S40, _S41);
 
-#line 846
+#line 868
         float _S43 = pf_0(89U, kernelContext_2);
 
-#line 846
+#line 868
         float _S44 = pf_0(93U, kernelContext_2);
 
-#line 846
+#line 868
         float _S45 = pf_0(97U, kernelContext_2);
 
 
@@ -327,56 +327,56 @@ PathState_0 generatePathFor_0(uint px_0, uint py_0, uint sample_0, KernelContext
         (&s_1)->org_0 = cx_0 * float3(_S20)  + cy_1 * float3(_S21)  + cz_1 * float3(0.0f)  + mix(_S42, float3(_S43, _S44, _S45), _S31);
         (&s_1)->dir_0 = normalize(cx_0 * float3(dc_0.x)  + cy_1 * float3(dc_0.y)  + cz_1 * float3(dc_0.z) );
 
-#line 827
+#line 849
     }
     else
     {
 
-#line 827
+#line 849
         uint r_0 = 0U;
 
-#line 858
+#line 880
         for(;;)
         {
 
-#line 858
+#line 880
             if(r_0 < 3U)
             {
             }
             else
             {
 
-#line 858
+#line 880
                 break;
             }
             uint _S46 = 4U * r_0;
 
-#line 860
+#line 882
             uint _S47 = 8U + _S46;
 
-#line 860
+#line 882
             uint _S48 = 9U + _S46;
 
-#line 860
+#line 882
             uint _S49 = 10U + _S46;
 
-#line 860
+#line 882
             (&s_1)->org_0[r_0] = (as_type<float>((kernelContext_2->params_0[_S47]))) * _S20 + (as_type<float>((kernelContext_2->params_0[_S48]))) * _S21 + (as_type<float>((kernelContext_2->params_0[_S49]))) * 0.0f + (as_type<float>((kernelContext_2->params_0[11U + _S46])));
             (&s_1)->dir_0[r_0] = (as_type<float>((kernelContext_2->params_0[_S47]))) * dc_0.x + (as_type<float>((kernelContext_2->params_0[_S48]))) * dc_0.y + (as_type<float>((kernelContext_2->params_0[_S49]))) * dc_0.z;
 
-#line 858
+#line 880
             r_0 = r_0 + 1U;
 
-#line 858
+#line 880
         }
 
-#line 863
+#line 885
         (&s_1)->dir_0 = normalize((&s_1)->dir_0);
 
-#line 827
+#line 849
     }
 
-#line 865
+#line 887
     (&s_1)->thr_0 = float3(1.0f) ;
     (&s_1)->rng_0 = (&rng_1)->state_1;
     (&s_1)->cls_0 = 0U;
@@ -391,35 +391,35 @@ PathState_0 generatePathFor_0(uint px_0, uint py_0, uint sample_0, KernelContext
     (&s_1)->visTotal_0 = 0.0f;
     float3 _S50 = float3(0.0f) ;
 
-#line 877
+#line 899
     (&(&s_1)->parts_0)->total_0 = _S50;
 
-#line 877
+#line 899
     (&(&s_1)->parts_0)->directDiffuse_0 = _S50;
 
-#line 877
+#line 899
     (&(&s_1)->parts_0)->indirectDiffuse_0 = _S50;
 
-#line 877
+#line 899
     (&(&s_1)->parts_0)->specular_0 = _S50;
 
-#line 877
+#line 899
     (&(&s_1)->parts_0)->transmission_0 = _S50;
 
-#line 877
+#line 899
     (&(&s_1)->parts_0)->emission_0 = _S50;
     return s_1;
 }
 
 
-#line 2369
+#line 2405
 PathState_0 generatePath_0(uint px_1, uint py_1, KernelContext_0 thread* kernelContext_3)
 {
 
-#line 2369
+#line 2405
     PathState_0 _S51 = generatePathFor_0(px_1, py_1, kernelContext_3->params_0[int(6)], kernelContext_3);
 
-#line 2369
+#line 2405
     return _S51;
 }
 
@@ -461,7 +461,7 @@ float3 get3_0(uint f_1, uint p_1, KernelContext_0 thread* kernelContext_6)
 }
 
 
-#line 798 "shaders/include/pt_core.slang"
+#line 820 "shaders/include/pt_core.slang"
 struct Hit_0
 {
     bool hit_0;
@@ -483,7 +483,7 @@ struct RayDesc_0
 };
 
 
-#line 881 "shaders/include/pt_core.slang"
+#line 903 "shaders/include/pt_core.slang"
 Hit_0 traceClosest_0(float3 org_1, float3 dir_1, KernelContext_0 thread* kernelContext_7)
 {
     thread RayDesc_0 ray_0;
@@ -496,126 +496,126 @@ Hit_0 traceClosest_0(float3 org_1, float3 dir_1, KernelContext_0 thread* kernelC
     for(;;)
     {
 
-#line 890
+#line 912
         bool _S56 = ((&q_0)->next());
 
-#line 890
+#line 912
         if(_S56)
         {
         }
         else
         {
 
-#line 890
+#line 912
             break;
         }
 
-#line 890
+#line 912
     }
     thread Hit_0 h_1;
     uint _S57 = (_slang_committed_intersection_type_to_uint((&q_0)->get_committed_intersection_type()));
 
-#line 892
+#line 914
     bool _S58 = _S57 == 1U;
 
-#line 892
+#line 914
     (&h_1)->hit_0 = _S58;
 
-#line 892
+#line 914
     uint _S59;
     if(_S58)
     {
 
-#line 893
+#line 915
         uint _S60 = ((&q_0)->get_committed_instance_id());
 
-#line 893
+#line 915
         _S59 = _S60;
 
-#line 893
+#line 915
     }
     else
     {
 
-#line 893
+#line 915
         _S59 = 0U;
 
-#line 893
+#line 915
     }
 
-#line 893
+#line 915
     (&h_1)->inst_0 = _S59;
     if((&h_1)->hit_0)
     {
 
-#line 894
+#line 916
         uint _S61 = ((&q_0)->get_committed_primitive_id());
 
-#line 894
+#line 916
         _S59 = _S61;
 
-#line 894
+#line 916
     }
     else
     {
 
-#line 894
+#line 916
         _S59 = 0U;
 
-#line 894
+#line 916
     }
 
-#line 894
+#line 916
     (&h_1)->prim_0 = _S59;
 
-#line 894
+#line 916
     float _S62;
     if((&h_1)->hit_0)
     {
 
-#line 895
+#line 917
         float _S63 = ((&q_0)->get_committed_distance());
 
-#line 895
+#line 917
         _S62 = _S63;
 
-#line 895
+#line 917
     }
     else
     {
 
-#line 895
+#line 917
         _S62 = 0.0f;
 
-#line 895
+#line 917
     }
 
-#line 895
+#line 917
     (&h_1)->t_0 = _S62;
 
-#line 895
+#line 917
     float2 _S64;
     if((&h_1)->hit_0)
     {
 
-#line 896
+#line 918
         float2 _S65 = ((&q_0)->get_committed_triangle_barycentric_coord());
 
-#line 896
+#line 918
         _S64 = _S65;
 
-#line 896
+#line 918
     }
     else
     {
 
-#line 896
+#line 918
         _S64 = float2(0.0f) ;
 
-#line 896
+#line 918
     }
 
-#line 896
+#line 918
     (&h_1)->bary_0 = _S64;
     (&h_1)->hasBary_0 = true;
     return h_1;

@@ -91,8 +91,8 @@ void volume_march(uint3 tid : SV_DispatchThreadID)
         float3 sigT = v.sigS + v.sigA;
         if (all(sigT <= 0.0) && all(v.emit <= 0.0))
             continue;
-        float g = v.sW > 0.0 ? v.gW / v.sW : 0.0;
-        float3 src = v.emit + v.sigS * sky;
+        VolPhase ph = volPhaseOf(v);
+        float3 src = v.emit + v.sigS * sky * (1.0 + ph.msBoost * 0.25);
         for (uint li = 0; li < params[17]; li++)
         {
             uint o = 16 * li;
@@ -123,7 +123,18 @@ void volume_march(uint3 tid : SV_DispatchThreadID)
                 }
             }
             if (any(col > 0.0))
-                src += v.sigS * hgPhase(g, dot(dir, wi)) * col * shadowTr(x, wi, dist);
+            {
+                float c = dot(dir, wi);
+                float3 trL = shadowTr(x, wi, dist);
+                float3 scatter = dualHgPhase(ph, c) * trL;
+                if (ph.msBoost > 0.0)
+                {
+                    // Wrenninge/Oz 2nd octave approximation for luminous multi-scattered clouds.
+                    float3 tr2 = pow(max(trL, float3(0.0)), float3(0.35));
+                    scatter += ph.msBoost * 0.45 * hgPhase(ph.g * 0.35, c) * tr2;
+                }
+                src += v.sigS * scatter * col;
+            }
         }
         // Integrates the constant source over the step exactly (Hillaire 2015), so dense steps stay energy conserving.
         float3 stepTr = exp(-sigT * dt);

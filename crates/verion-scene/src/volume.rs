@@ -24,6 +24,20 @@ pub struct Medium {
     pub temperature_scale: f32,
     /// Multiplies the emission grid (radiance per world unit, rgb).
     pub emission_scale: f32,
+    /// Multiplies the blackbody emission spectrum (rgb, >= 0) for art-directed fire/plasma tints.
+    pub blackbody_tint: [f32; 3],
+    /// Constant kelvin offset added to `temperature * temperature_scale` before blackbody evaluation.
+    pub temperature_offset: f32,
+    /// Density curve remap `[min, max, gamma, bias]`; `[0.0, 1.0, 1.0, 0.0]` is exact identity.
+    pub density_remap: [f32; 4],
+    /// Emission curve remap `[min, max, gamma, bias]`; `[0.0, 1.0, 1.0, 0.0]` is exact identity.
+    pub emission_remap: [f32; 4],
+    /// Secondary Henyey-Greenstein lobe g in (-1, 1) for dual-lobe cloud phase functions.
+    pub back_anisotropy: f32,
+    /// Blend weight in `[0, 1]` of `back_anisotropy` relative to `anisotropy` (`0` = single lobe).
+    pub lobe_blend: f32,
+    /// Multi-scatter cloud approximation lift in `[0, 2]` (`0` = off).
+    pub multi_scatter_boost: f32,
 }
 
 impl Default for Medium {
@@ -37,6 +51,13 @@ impl Default for Medium {
             blackbody_intensity: 0.0,
             temperature_scale: 1.0,
             emission_scale: 1.0,
+            blackbody_tint: [1.0; 3],
+            temperature_offset: 0.0,
+            density_remap: [0.0, 1.0, 1.0, 0.0],
+            emission_remap: [0.0, 1.0, 1.0, 0.0],
+            back_anisotropy: 0.0,
+            lobe_blend: 0.0,
+            multi_scatter_boost: 0.0,
         }
     }
 }
@@ -61,6 +82,8 @@ pub struct Volume {
     pub temperature: Option<Vec<f32>>,
     /// Emitted radiance per world unit per voxel (rgb, >= 0).
     pub emission: Option<Vec<[f32; 3]>>,
+    /// Per-voxel scattering color multiplier (rgb, >= 0) for colored smoke/pyro volumes.
+    pub scatter_color: Option<Vec<[f32; 3]>>,
     pub medium: Medium,
 }
 
@@ -110,6 +133,7 @@ impl Volume {
             density,
             temperature: None,
             emission: None,
+            scatter_color: None,
             medium: Medium::default(),
         };
         v.validate()?;
@@ -149,6 +173,14 @@ impl Volume {
                 return Err(VolumeError::GridValue("emission"));
             }
         }
+        if let Some(sc) = &self.scatter_color {
+            if sc.len() != n {
+                return Err(VolumeError::GridLength("scatter_color"));
+            }
+            if !sc.iter().flatten().all(|&v| non_negative(v)) {
+                return Err(VolumeError::GridValue("scatter_color"));
+            }
+        }
         if !self.voxel_size.is_finite() || self.voxel_size <= 0.0 {
             return Err(VolumeError::Parameter("voxel_size"));
         }
@@ -168,6 +200,33 @@ impl Volume {
         }
         if m.anisotropy.is_nan() || m.anisotropy.abs() >= 1.0 {
             return Err(VolumeError::Parameter("anisotropy"));
+        }
+        if m.back_anisotropy.is_nan() || m.back_anisotropy.abs() >= 1.0 {
+            return Err(VolumeError::Parameter("back_anisotropy"));
+        }
+        if !m.lobe_blend.is_finite() || !(0.0..=1.0).contains(&m.lobe_blend) {
+            return Err(VolumeError::Parameter("lobe_blend"));
+        }
+        if !m.multi_scatter_boost.is_finite() || !(0.0..=2.0).contains(&m.multi_scatter_boost) {
+            return Err(VolumeError::Parameter("multi_scatter_boost"));
+        }
+        if !m.temperature_offset.is_finite() {
+            return Err(VolumeError::Parameter("temperature_offset"));
+        }
+        if !m.blackbody_tint.iter().copied().all(non_negative) {
+            return Err(VolumeError::Parameter("blackbody_tint"));
+        }
+        for (remap, name) in [
+            (m.density_remap, "density_remap"),
+            (m.emission_remap, "emission_remap"),
+        ] {
+            if !remap.iter().all(|v| v.is_finite())
+                || remap[1] <= remap[0]
+                || remap[2] <= 0.0
+                || remap[3] < 0.0
+            {
+                return Err(VolumeError::Parameter(name));
+            }
         }
         for (v, name) in [
             (m.density_scale, "density_scale"),
