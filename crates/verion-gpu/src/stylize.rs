@@ -23,6 +23,7 @@ pub const LAYER_STYLIZED_SPECULAR: u32 = 4;
 pub const LAYER_FACE_SHADOW: u32 = 5;
 pub const LAYER_HAIR_HIGHLIGHT: u32 = 6;
 pub const LAYER_HATCH: u32 = 7;
+pub const LAYER_PAINTERLY: u32 = 8;
 
 pub const SHAPE_BAND: u32 = 0;
 pub const SHAPE_ELLIPSE: u32 = 1;
@@ -322,6 +323,16 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     if h.projection == HatchProjection::Uv {
                         needs_uv_sdf_tangent = true;
                     }
+                }
+                StylizationLayer::Painterly(p) => {
+                    rec[0] = LAYER_PAINTERLY;
+                    rec[1] = p.brush_scale.to_bits();
+                    rec[2] = p.brush_strength.to_bits();
+                    rec[3] = p.watercolor_edge.to_bits();
+                    rec[4] = p.paper_grain.to_bits();
+                    rec[5] = p.pigment_bleed.to_bits();
+                    rec[6] = p.opacity.to_bits();
+                    layer_flags |= (1 << 0) | (1 << 5);
                 }
             }
             layers.extend_from_slice(&rec);

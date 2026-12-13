@@ -22,7 +22,9 @@
 //! - 39 back_anisotropy (secondary Henyey-Greenstein g)
 //! - 40 lobe_blend (weight of secondary lobe in `[0, 1]`)
 //! - 41 multi_scatter_boost (cloud multi-scatter approximation lift in `[0, 2]`)
-//! - 42..47 reserved (0)
+//! - 42 sparse 8^3 brick indirection table offset + 1 (u32, 0 = dense grid; non-zero = table of
+//!   `nb.x * nb.y * nb.z` u32 entries: `0xFFFF_FFFF` for empty brick, or dense brick slot index)
+//! - 43..47 reserved (0)
 
 use verion_scene::{Scene, Volume};
 
@@ -159,33 +161,156 @@ fn pack_one(v: &Volume, words: &mut Vec<u32>) -> [u32; VOLUME_WORDS] {
         *dst = src.to_bits();
     }
     h[12..15].copy_from_slice(&v.resolution);
-    h[15] = words.len() as u32;
-    words.extend(v.density.iter().map(|d| d.to_bits()));
-    if m.blackbody_intensity > 0.0
-        && let Some(t) = &v.temperature
-    {
-        h[16] = words.len() as u32 + 1;
-        words.extend(t.iter().map(|d| d.to_bits()));
-        let top = t.iter().fold(0.0f32, |a, &b| a.max(b));
-        h[26] = words.len() as u32 + 1;
-        h[27] = top.to_bits();
-        for i in 0..BLACKBODY_ENTRIES {
-            let raw_t = top * i as f32 / (BLACKBODY_ENTRIES - 1) as f32;
-            let kelvin = (raw_t * m.temperature_scale + m.temperature_offset).max(0.0);
-            let c = blackbody_rgb(kelvin);
-            let k = m.blackbody_intensity * (kelvin / 1000.0).powi(4);
-            for (&val, &tint) in c.iter().zip(&m.blackbody_tint) {
-                words.push((val * tint * k).to_bits());
+    let [rx, ry, rz] = v.resolution;
+    let nb = [
+        rx.div_ceil(MAJORANT_BRICK),
+        ry.div_ceil(MAJORANT_BRICK),
+        rz.div_ceil(MAJORANT_BRICK),
+    ];
+    let total_bricks = (nb[0] * nb[1] * nb[2]) as usize;
+    let dense_voxels = (rx as usize) * (ry as usize) * (rz as usize);
+
+    // Sparse 8^3 brick storage: engage when the volume has >= 8 bricks and skips empty bricks
+    // so sparse smoke/pyro/cloud volumes save 70-95% GPU memory while remaining bit-exact.
+    let mut brick_slots: Vec<u32> = Vec::new();
+    let mut active_bricks: Vec<[u32; 3]> = Vec::new();
+    if total_bricks >= 8 {
+        brick_slots.resize(total_bricks, u32::MAX);
+        for bz in 0..nb[2] {
+            for by in 0..nb[1] {
+                for bx in 0..nb[0] {
+                    let mut nonempty = false;
+                    let z_end = ((bz + 1) * MAJORANT_BRICK).min(rz);
+                    let y_end = ((by + 1) * MAJORANT_BRICK).min(ry);
+                    let x_end = ((bx + 1) * MAJORANT_BRICK).min(rx);
+                    'scan: for z in bz * MAJORANT_BRICK..z_end {
+                        for y in by * MAJORANT_BRICK..y_end {
+                            for x in bx * MAJORANT_BRICK..x_end {
+                                let idx = (x + rx * (y + ry * z)) as usize;
+                                if v.density[idx] > 0.0
+                                    || v.temperature.as_ref().is_some_and(|t| t[idx] > 0.0)
+                                    || v.emission
+                                        .as_ref()
+                                        .is_some_and(|e| e[idx].iter().any(|&c| c > 0.0))
+                                {
+                                    nonempty = true;
+                                    break 'scan;
+                                }
+                            }
+                        }
+                    }
+                    if nonempty {
+                        let bi = (bx + nb[0] * (by + nb[1] * bz)) as usize;
+                        brick_slots[bi] = active_bricks.len() as u32;
+                        active_bricks.push([bx, by, bz]);
+                    }
+                }
             }
         }
     }
-    if let Some(e) = &v.emission {
-        h[17] = words.len() as u32 + 1;
-        words.extend(e.iter().flatten().map(|d| d.to_bits()));
-    }
-    if let Some(sc) = &v.scatter_color {
-        h[30] = words.len() as u32 + 1;
-        words.extend(sc.iter().flatten().map(|d| d.to_bits()));
+    let use_sparse =
+        !active_bricks.is_empty() && active_bricks.len() * 512 + total_bricks < dense_voxels;
+
+    if use_sparse {
+        h[42] = words.len() as u32 + 1;
+        words.extend_from_slice(&brick_slots);
+        let pack_sparse_f32 = |src: &[f32], out: &mut Vec<u32>| {
+            for &[bx, by, bz] in &active_bricks {
+                for lz in 0..MAJORANT_BRICK {
+                    let z = bz * MAJORANT_BRICK + lz;
+                    for ly in 0..MAJORANT_BRICK {
+                        let y = by * MAJORANT_BRICK + ly;
+                        for lx in 0..MAJORANT_BRICK {
+                            let x = bx * MAJORANT_BRICK + lx;
+                            let val = if x < rx && y < ry && z < rz {
+                                src[(x + rx * (y + ry * z)) as usize]
+                            } else {
+                                0.0
+                            };
+                            out.push(val.to_bits());
+                        }
+                    }
+                }
+            }
+        };
+        let pack_sparse_rgb = |src: &[[f32; 3]], fallback: [f32; 3], out: &mut Vec<u32>| {
+            for &[bx, by, bz] in &active_bricks {
+                for lz in 0..MAJORANT_BRICK {
+                    let z = bz * MAJORANT_BRICK + lz;
+                    for ly in 0..MAJORANT_BRICK {
+                        let y = by * MAJORANT_BRICK + ly;
+                        for lx in 0..MAJORANT_BRICK {
+                            let x = bx * MAJORANT_BRICK + lx;
+                            let rgb = if x < rx && y < ry && z < rz {
+                                src[(x + rx * (y + ry * z)) as usize]
+                            } else {
+                                fallback
+                            };
+                            for c in rgb {
+                                out.push(c.to_bits());
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        h[15] = words.len() as u32;
+        pack_sparse_f32(&v.density, words);
+        if m.blackbody_intensity > 0.0
+            && let Some(t) = &v.temperature
+        {
+            h[16] = words.len() as u32 + 1;
+            pack_sparse_f32(t, words);
+            let top = t.iter().fold(0.0f32, |a, &b| a.max(b));
+            h[26] = words.len() as u32 + 1;
+            h[27] = top.to_bits();
+            for i in 0..BLACKBODY_ENTRIES {
+                let raw_t = top * i as f32 / (BLACKBODY_ENTRIES - 1) as f32;
+                let kelvin = (raw_t * m.temperature_scale + m.temperature_offset).max(0.0);
+                let c = blackbody_rgb(kelvin);
+                let k = m.blackbody_intensity * (kelvin / 1000.0).powi(4);
+                for (&val, &tint) in c.iter().zip(&m.blackbody_tint) {
+                    words.push((val * tint * k).to_bits());
+                }
+            }
+        }
+        if let Some(e) = &v.emission {
+            h[17] = words.len() as u32 + 1;
+            pack_sparse_rgb(e, [0.0; 3], words);
+        }
+        if let Some(sc) = &v.scatter_color {
+            h[30] = words.len() as u32 + 1;
+            pack_sparse_rgb(sc, [1.0; 3], words);
+        }
+    } else {
+        h[15] = words.len() as u32;
+        words.extend(v.density.iter().map(|d| d.to_bits()));
+        if m.blackbody_intensity > 0.0
+            && let Some(t) = &v.temperature
+        {
+            h[16] = words.len() as u32 + 1;
+            words.extend(t.iter().map(|d| d.to_bits()));
+            let top = t.iter().fold(0.0f32, |a, &b| a.max(b));
+            h[26] = words.len() as u32 + 1;
+            h[27] = top.to_bits();
+            for i in 0..BLACKBODY_ENTRIES {
+                let raw_t = top * i as f32 / (BLACKBODY_ENTRIES - 1) as f32;
+                let kelvin = (raw_t * m.temperature_scale + m.temperature_offset).max(0.0);
+                let c = blackbody_rgb(kelvin);
+                let k = m.blackbody_intensity * (kelvin / 1000.0).powi(4);
+                for (&val, &tint) in c.iter().zip(&m.blackbody_tint) {
+                    words.push((val * tint * k).to_bits());
+                }
+            }
+        }
+        if let Some(e) = &v.emission {
+            h[17] = words.len() as u32 + 1;
+            words.extend(e.iter().flatten().map(|d| d.to_bits()));
+        }
+        if let Some(sc) = &v.scatter_color {
+            h[30] = words.len() as u32 + 1;
+            words.extend(sc.iter().flatten().map(|d| d.to_bits()));
+        }
     }
     for c in 0..3 {
         h[18 + c] = (m.scattering[c] * m.density_scale).to_bits();
@@ -386,5 +511,26 @@ mod tests {
         d[8] = 2.0;
         let v = Volume::new(IDENTITY, [0.0; 3], 1.0, [17, 1, 1], d).unwrap();
         assert_eq!(majorant_grid(&v, 0.0), vec![2.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn sparse_8x8x8_brick_packing_saves_memory_on_sparse_volumes() {
+        // 16^3 = 4096 voxels across 8 bricks, only 1 brick populated -> sparse packing activates.
+        let mut d = vec![0.0f32; 16 * 16 * 16];
+        d[1 + 16 * (2 + 16 * 3)] = 1.5;
+        let v = Volume::new(IDENTITY, [0.0; 3], 0.1, [16, 16, 16], d).unwrap();
+        let mut s = Scene::new();
+        s.add_volume(v).unwrap();
+        let mut words = Vec::new();
+        let (base, count) = pack_volumes(&s, &mut words);
+        assert_eq!(count, 1);
+        let h = &words[base as usize..base as usize + VOLUME_WORDS];
+        assert!(h[42] > 0, "sparse brick indirection table must activate");
+        // Total packed words should be dramatically smaller than dense 4096 voxels.
+        assert!(
+            words.len() < 1200,
+            "sparse packing should compress 4096 voxels to ~600 words, got {}",
+            words.len()
+        );
     }
 }

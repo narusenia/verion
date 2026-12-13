@@ -104,6 +104,7 @@ pub enum StylizationLayer {
     FaceShadow(FaceShadow),
     HairHighlight(HairHighlight),
     Hatch(HatchLayer),
+    Painterly(PainterlyLayer),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +128,7 @@ impl StylizationLayer {
             Self::FaceShadow(f) => f.validate(),
             Self::HairHighlight(h) => h.validate(),
             Self::Hatch(h) => h.validate(),
+            Self::Painterly(p) => p.validate(),
         }
     }
 }
@@ -742,6 +744,50 @@ impl HatchLayer {
         }
         unit_range("hatch.strength", self.strength)?;
         unit_range("hatch.paper_boost", self.paper_boost)?;
+        Ok(())
+    }
+}
+
+/// Painterly / watercolor / Kuwahara brush & paper-grain stylization layer (`LAYER_PAINTERLY`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PainterlyLayer {
+    /// Spatial frequency of procedural brush dabs (`2.0..=128.0`, default `24.0`).
+    pub brush_scale: f32,
+    /// Brush stroke / pigment-quantization strength (`0.0..=1.0`, default `0.45`).
+    pub brush_strength: f32,
+    /// Watercolor edge-pooling darkening along grazing silhouettes and brush rims (`0.0..=1.0`).
+    pub watercolor_edge: f32,
+    /// Canvas / cold-press paper tooth texture strength (`0.0..=1.0`, default `0.25`).
+    pub paper_grain: f32,
+    /// Warm-cool pigment bleed / granulation shift (`0.0..=1.0`, default `0.2`).
+    pub pigment_bleed: f32,
+    /// Overall layer blend opacity (`0.0..=1.0`, default `1.0`).
+    pub opacity: f32,
+}
+
+impl Default for PainterlyLayer {
+    fn default() -> Self {
+        Self {
+            brush_scale: 24.0,
+            brush_strength: 0.45,
+            watercolor_edge: 0.35,
+            paper_grain: 0.25,
+            pigment_bleed: 0.2,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl PainterlyLayer {
+    fn validate(&self) -> Result<(), StylizationError> {
+        if !(2.0..=128.0).contains(&self.brush_scale) {
+            return Err(StylizationError::OutOfRange("painterly.brush_scale"));
+        }
+        unit_range("painterly.brush_strength", self.brush_strength)?;
+        unit_range("painterly.watercolor_edge", self.watercolor_edge)?;
+        unit_range("painterly.paper_grain", self.paper_grain)?;
+        unit_range("painterly.pigment_bleed", self.pigment_bleed)?;
+        unit_range("painterly.opacity", self.opacity)?;
         Ok(())
     }
 }

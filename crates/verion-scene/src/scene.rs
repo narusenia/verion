@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::{
-    ColorSpace, Image, Material, Mesh, ParticleAttr, ParticleSet, ParticleShape, Volume,
+    ColorSpace, CurveSet, Image, Material, Mesh, ParticleAttr, ParticleSet, ParticleShape, Volume,
     VolumeError, particle_transform,
 };
 
@@ -28,6 +28,8 @@ pub struct ImageId(u32);
 pub struct VolumeId(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParticleSetId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CurveSetId(u32);
 
 macro_rules! id_index {
     ($($t:ty),*) => {$(impl $t { pub fn index(self) -> usize { self.0 as usize } })*};
@@ -39,7 +41,8 @@ id_index!(
     LightId,
     ImageId,
     VolumeId,
-    ParticleSetId
+    ParticleSetId,
+    CurveSetId
 );
 
 /// A placed copy of a mesh with a material.
@@ -285,6 +288,7 @@ pub struct Scene {
     lights: Vec<Light>,
     volumes: Vec<Volume>,
     particle_sets: Vec<ParticleSet>,
+    curve_sets: Vec<CurveSet>,
     instance_particle_attrs: Vec<Option<ParticleAttr>>,
     particle_sphere_mesh: Option<MeshId>,
     particle_capsule_mesh: Option<MeshId>,
@@ -526,6 +530,14 @@ impl Scene {
                     id
                 }
             },
+            ParticleShape::SoftSprite => match self.particle_sphere_mesh {
+                Some(id) => id,
+                None => {
+                    let id = self.add_mesh(crate::particles::unit_sphere_mesh());
+                    self.particle_sphere_mesh = Some(id);
+                    id
+                }
+            },
         };
         let stretch = set.velocity_stretch;
         let shape = set.shape;
@@ -537,14 +549,63 @@ impl Scene {
                 material,
                 transform,
             });
-            self.instance_particle_attrs
-                .push(Some(ParticleAttr::from(p)));
+            let mut attr = ParticleAttr::from(p);
+            if shape == ParticleShape::SoftSprite {
+                // Soft volumetric smoke/cloud sprite attenuates base opacity for translucent layering.
+                attr.opacity = (attr.opacity * 0.65).clamp(0.0, 0.99);
+            }
+            self.instance_particle_attrs.push(Some(attr));
         }
         self.revisions.geometry += 1;
         self.changes.geometry = true;
         self.changes.lights = true;
         self.particle_sets.push(set);
         Ok(ParticleSetId(self.particle_sets.len() as u32 - 1))
+    }
+
+    pub fn curve_sets(&self) -> &[CurveSet] {
+        &self.curve_sets
+    }
+
+    /// Adds a native GPU curve/ribbon set (hair, spline trails, foliage) with per-strand HDR
+    /// color, emission, and opacity attributes.
+    pub fn add_curves(&mut self, set: CurveSet) -> Result<CurveSetId, SceneError> {
+        if set.material.index() >= self.materials.len() {
+            return Err(SceneError::DanglingReference("material"));
+        }
+        let shape = set.shape;
+        let radial = set.radial_segments;
+        let material = set.material;
+        for strand in &set.strands {
+            let Some(mesh) = crate::particles::curve_strand_mesh(strand, shape, radial) else {
+                continue;
+            };
+            let mesh_id = self.add_mesh(mesh);
+            self.instances.push(Instance {
+                mesh: mesh_id,
+                material,
+                transform: crate::IDENTITY,
+            });
+            self.instance_particle_attrs.push(Some(ParticleAttr {
+                color: strand
+                    .color
+                    .map(|c| if c.is_finite() { c.max(0.0) } else { 0.0 }),
+                opacity: if strand.opacity.is_finite() {
+                    strand.opacity.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
+                emission: strand
+                    .emission
+                    .map(|c| if c.is_finite() { c.max(0.0) } else { 0.0 }),
+                age_norm: 0.0,
+            }));
+        }
+        self.revisions.geometry += 1;
+        self.changes.geometry = true;
+        self.changes.lights = true;
+        self.curve_sets.push(set);
+        Ok(CurveSetId(self.curve_sets.len() as u32 - 1))
     }
 
     pub fn set_instance(&mut self, id: InstanceId, instance: Instance) -> Result<(), SceneError> {

@@ -159,6 +159,7 @@ fn layer_name(l: &StylizationLayer) -> &'static str {
         StylizationLayer::FaceShadow(_) => "Face shadow",
         StylizationLayer::HairHighlight(_) => "Hair highlight",
         StylizationLayer::Hatch(_) => "Hatch / Halftone",
+        StylizationLayer::Painterly(_) => "Painterly / Watercolor",
     }
 }
 
@@ -173,7 +174,7 @@ fn stylization(ui: &mut Ui, m: &mut Material, images: &[ImageId]) {
             *layers = toon_default();
         }
         ui.menu_button((ICON_ADD.rich_text(), "Add layer"), |ui| {
-            let new: [(&str, StylizationLayer); 9] = [
+            let new: [(&str, StylizationLayer); 10] = [
                 (
                     "Hybrid surface",
                     StylizationLayer::HybridSurface(HybridSurface::TOON),
@@ -203,6 +204,10 @@ fn stylization(ui: &mut Ui, m: &mut Material, images: &[ImageId]) {
                 (
                     "Hatch / Halftone",
                     StylizationLayer::Hatch(verion_scene::HatchLayer::default()),
+                ),
+                (
+                    "Painterly / Watercolor",
+                    StylizationLayer::Painterly(verion_scene::PainterlyLayer::default()),
                 ),
             ];
             for (name, layer) in new {
@@ -393,6 +398,14 @@ fn layer_ui(ui: &mut Ui, layer: &mut StylizationLayer, id: usize, images: &[Imag
             slider(ui, &mut h.thickness, 0.05..=0.95, "thickness");
             unit(ui, &mut h.strength, "strength");
             unit(ui, &mut h.paper_boost, "paper boost");
+        }
+        StylizationLayer::Painterly(p) => {
+            slider(ui, &mut p.brush_scale, 2.0..=128.0, "brush scale");
+            unit(ui, &mut p.brush_strength, "brush strength");
+            unit(ui, &mut p.watercolor_edge, "watercolor edge");
+            unit(ui, &mut p.paper_grain, "paper grain");
+            unit(ui, &mut p.pigment_bleed, "pigment bleed");
+            unit(ui, &mut p.opacity, "opacity");
         }
     }
 }

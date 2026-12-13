@@ -15,8 +15,8 @@ pub use postprocess::{
 
 use verion_scene::{
     Camera, ColorAdjust, FaceShadow, HairHighlight, HatchLayer, HatchProjection, HatchStyle,
-    HighlightShape, HybridSurface, IDENTITY, Image, LIGHT_SLOTS, Material, RimLight, ShadowPalette,
-    StylizationLayer, StylizedSpecular, ToonRamp, Transform,
+    HighlightShape, HybridSurface, IDENTITY, Image, LIGHT_SLOTS, Material, PainterlyLayer,
+    RimLight, ShadowPalette, StylizationLayer, StylizedSpecular, ToonRamp, Transform,
 };
 
 /// The first-hit lighting split of one pixel, in the working space (see `LightingAovs`).
@@ -276,6 +276,9 @@ pub fn stylize_with(layers: &[StylizationLayer], p: &PixelInput, images: &[Image
             }
             StylizationLayer::Hatch(h) => {
                 apply_hatch(h, p, &mut diffuse, &mut indirect);
+            }
+            StylizationLayer::Painterly(pl) => {
+                apply_painterly(pl, p, &mut diffuse, &mut indirect);
             }
         }
     }
@@ -697,6 +700,59 @@ pub fn apply_hatch(
     for i in 0..3 {
         diffuse[i] += (h.ink_color[i] - diffuse[i]) * m;
         indirect[i] *= 1.0 - m;
+    }
+}
+
+/// Applies painterly brush dabs, watercolor edge pooling, pigment bleed, and cold-press paper grain.
+pub fn apply_painterly(
+    pl: &PainterlyLayer,
+    p: &PixelInput,
+    diffuse: &mut [f32; 3],
+    indirect: &mut [f32; 3],
+) {
+    if pl.opacity <= 0.0 {
+        return;
+    }
+    let frac = |v: f32| v - v.floor();
+    let sp = [
+        p.pixel_pos[0] * (pl.brush_scale * 0.01),
+        p.pixel_pos[1] * (pl.brush_scale * 0.01),
+    ];
+    let cell = [sp[0].floor(), sp[1].floor()];
+    let h1 = frac(((cell[0] * 127.1 + cell[1] * 311.7).sin()) * 43_758.547);
+    let h2 = frac((((cell[0] + 19.3) * 269.5 + (cell[1] + 7.1) * 183.3).sin()) * 43_758.547);
+    let lp = [frac(sp[0]) - 0.5, frac(sp[1]) - 0.5];
+    let (sa, ca) = (h1 * std::f32::consts::TAU).sin_cos();
+    let stroke = ((lp[0] * ca + lp[1] * sa) * std::f32::consts::TAU).sin();
+    let dab = 1.0 + (h1 - 0.5) * 0.28 * pl.brush_strength + stroke * 0.10 * pl.brush_strength;
+
+    let lit = [
+        diffuse[0] + indirect[0],
+        diffuse[1] + indirect[1],
+        diffuse[2] + indirect[2],
+    ];
+    let l = lum(lit).max(1.0e-5);
+    let q = ((l * 5.0 + 0.5 * h1).floor() + 0.5) / 5.0;
+    let l_mod = (l + (q - l) * (pl.brush_strength * 0.45)) * dab;
+    let scale = l_mod / l;
+    let wc_tint = [
+        1.0 + (h2 - 0.5) * 0.18 * pl.pigment_bleed,
+        1.0,
+        1.0 - (h2 - 0.5) * 0.18 * pl.pigment_bleed,
+    ];
+    let ndv = (p.normal[0] * p.view[0] + p.normal[1] * p.view[1] + p.normal[2] * p.view[2])
+        .abs()
+        .clamp(0.0, 1.0);
+    let rim_pool =
+        (1.0 - ndv).powf(2.2) + ((lp[0] * lp[0] + lp[1] * lp[1]).sqrt() - 0.35).max(0.0) * 0.9;
+    let edge_mul = 1.0 - (rim_pool * pl.watercolor_edge * 0.45).clamp(0.0, 0.55);
+    let tooth = frac(((p.pixel_pos[0] * 12.9898 + p.pixel_pos[1] * 78.233).sin()) * 43_758.547);
+    let grain_mul = 1.0 + (tooth - 0.5) * 0.22 * pl.paper_grain;
+    let op = pl.opacity.clamp(0.0, 1.0);
+    for i in 0..3 {
+        let painted = lit[i] * scale * wc_tint[i] * edge_mul * grain_mul;
+        diffuse[i] += (painted * 0.85 - diffuse[i]) * op;
+        indirect[i] += (painted * 0.15 - indirect[i]) * op;
     }
 }
 

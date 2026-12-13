@@ -8,6 +8,143 @@ pub enum ParticleShape {
     Sphere,
     /// Velocity-aligned smooth capsule (stretched along `vel` by `velocity_stretch`).
     Capsule,
+    /// Soft volumetric cloud/smoke sprite with radial grazing-edge falloff.
+    SoftSprite,
+}
+
+/// Cross-section primitive shape for a [`CurveSet`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CurveShape {
+    /// Smooth cylindrical hair/trail tube.
+    #[default]
+    Tube,
+    /// Flat stylized ribbon (anime hair, grass blades, spline trails).
+    Ribbon,
+}
+
+/// One curve strand with per-vertex radius and HDR shading attributes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveStrand {
+    pub positions: Vec<[f32; 3]>,
+    /// Per-vertex radius (falls back to `0.02` if empty or shorter than `positions`).
+    pub radii: Vec<f32>,
+    pub color: [f32; 3],
+    pub emission: [f32; 3],
+    pub opacity: f32,
+}
+
+/// A collection of curve strands (hair, spline trails, grass, roots) sharing one material & shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveSet {
+    pub material: crate::MaterialId,
+    pub shape: CurveShape,
+    /// Number of radial segments for `CurveShape::Tube` (clamped `3..=16`, default `6`).
+    pub radial_segments: u32,
+    pub strands: Vec<CurveStrand>,
+}
+
+/// Builds a smooth mesh for one [`CurveStrand`] (`Tube` or `Ribbon`) with continuous tangent frames
+/// and `(u_around, v_along)` UVs.
+pub(crate) fn curve_strand_mesh(
+    strand: &CurveStrand,
+    shape: CurveShape,
+    radial_segments: u32,
+) -> Option<Mesh> {
+    let n = strand.positions.len();
+    if n < 2 {
+        return None;
+    }
+    let sides = match shape {
+        CurveShape::Ribbon => 2usize,
+        CurveShape::Tube => radial_segments.clamp(3, 16) as usize,
+    };
+    let ring = sides + 1;
+    let mut positions = Vec::with_capacity(n * ring);
+    let mut normals = Vec::with_capacity(n * ring);
+    let mut uvs = Vec::with_capacity(n * ring);
+    let mut indices = Vec::with_capacity((n - 1) * sides * 6);
+
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let mul = |a: [f32; 3], s: f32| [a[0] * s, a[1] * s, a[2] * s];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let norm = |a: [f32; 3]| {
+        let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        if l > 1e-8 {
+            [a[0] / l, a[1] / l, a[2] / l]
+        } else {
+            [0.0, 1.0, 0.0]
+        }
+    };
+
+    let mut prev_u = [1.0f32, 0.0, 0.0];
+    for i in 0..n {
+        let p = strand.positions[i];
+        let t = if i == 0 {
+            norm(sub(strand.positions[1], p))
+        } else if i + 1 == n {
+            norm(sub(p, strand.positions[i - 1]))
+        } else {
+            norm(sub(strand.positions[i + 1], strand.positions[i - 1]))
+        };
+        let mut u = sub(prev_u, mul(t, dot(prev_u, t)));
+        if dot(u, u) < 1e-6 {
+            let up = if t[1].abs() < 0.9 {
+                [0.0, 1.0, 0.0]
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+            u = cross(up, t);
+        }
+        u = norm(u);
+        let v = norm(cross(t, u));
+        prev_u = u;
+
+        let r = strand
+            .radii
+            .get(i)
+            .copied()
+            .or_else(|| strand.radii.last().copied())
+            .unwrap_or(0.02)
+            .max(1e-4);
+        let v_along = i as f32 / (n - 1) as f32;
+        for s in 0..=sides {
+            let u_frac = s as f32 / sides as f32;
+            let (offset, nrm) = match shape {
+                CurveShape::Ribbon => {
+                    let side = u_frac * 2.0 - 1.0;
+                    (mul(u, side * r), v)
+                }
+                CurveShape::Tube => {
+                    let ang = u_frac * std::f32::consts::TAU;
+                    let (sa, ca) = ang.sin_cos();
+                    let dir = add(mul(u, ca), mul(v, sa));
+                    (mul(dir, r), dir)
+                }
+            };
+            positions.push(add(p, offset));
+            normals.push(nrm);
+            uvs.push([u_frac, v_along]);
+        }
+    }
+    let r_u32 = ring as u32;
+    for i in 0..(n - 1) as u32 {
+        for s in 0..sides as u32 {
+            let a = i * r_u32 + s;
+            let b = a + 1;
+            let c = a + r_u32;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+    Mesh::new(positions, Some(normals), Some(uvs), indices).ok()
 }
 
 /// One particle with per-particle HDR shading attributes.
@@ -265,5 +402,20 @@ mod tests {
         assert!((xf[0][3] - 1.0).abs() < 1e-5);
         assert!((xf[1][3] - 2.0).abs() < 1e-5);
         assert!((xf[2][3] - 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn curve_strand_tessellates_tube_and_ribbon_smoothly() {
+        let strand = CurveStrand {
+            positions: vec![[0.0, 0.0, 0.0], [0.0, 0.5, 0.1], [0.1, 1.0, 0.0]],
+            radii: vec![0.05, 0.03, 0.01],
+            color: [0.9, 0.6, 0.3],
+            emission: [0.0; 3],
+            opacity: 1.0,
+        };
+        let tube = curve_strand_mesh(&strand, CurveShape::Tube, 6).expect("tube mesh");
+        assert!(tube.positions().len() == 3 * 7 && !tube.indices().is_empty());
+        let ribbon = curve_strand_mesh(&strand, CurveShape::Ribbon, 6).expect("ribbon mesh");
+        assert!(ribbon.positions().len() == 3 * 3 && !ribbon.indices().is_empty());
     }
 }

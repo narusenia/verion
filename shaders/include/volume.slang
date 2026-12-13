@@ -80,19 +80,34 @@ float volMajorantAt(uint base, uint count, float3 o, float3 d, float t, float tE
     return mu;
 }
 
-// Trilinear lookup of a grid with `stride` words per voxel (component `c`), clamped to the voxel centers.
-float volGrid(uint off, uint3 res, float3 g, uint stride, uint c)
+float volVoxel(uint off, uint brickOff, uint3 res, uint3 nb, uint3 p, uint stride, uint c, float emptyVal)
+{
+    if (brickOff == 0u)
+    {
+        return volF(off + stride * (p.x + res.x * (p.y + res.y * p.z)) + c);
+    }
+    uint3 b = p >> 3u;
+    uint slot = lights[brickOff - 1u + b.x + nb.x * (b.y + nb.y * b.z)];
+    if (slot == 0xFFFFFFFFu)
+    {
+        return emptyVal;
+    }
+    uint localIdx = (p.x & 7u) | ((p.y & 7u) << 3u) | ((p.z & 7u) << 6u);
+    return volF(off + stride * ((slot << 9u) + localIdx) + c);
+}
+
+// Trilinear lookup of a dense or sparse 8^3-brick grid with `stride` words per voxel (component `c`).
+float volGrid(uint off, uint brickOff, uint3 res, float3 g, uint stride, uint c, float emptyVal)
 {
     g = clamp(g, float3(0.0), float3(res - 1));
     uint3 i0 = min(uint3(g), res - 1);
     uint3 i1 = min(i0 + 1, res - 1);
     float3 f = g - float3(i0);
-    uint sy = res.x;
-    uint sz = res.x * res.y;
-    float c00 = lerp(volF(off + stride * (i0.x + i0.y * sy + i0.z * sz) + c), volF(off + stride * (i1.x + i0.y * sy + i0.z * sz) + c), f.x);
-    float c10 = lerp(volF(off + stride * (i0.x + i1.y * sy + i0.z * sz) + c), volF(off + stride * (i1.x + i1.y * sy + i0.z * sz) + c), f.x);
-    float c01 = lerp(volF(off + stride * (i0.x + i0.y * sy + i1.z * sz) + c), volF(off + stride * (i1.x + i0.y * sy + i1.z * sz) + c), f.x);
-    float c11 = lerp(volF(off + stride * (i0.x + i1.y * sy + i1.z * sz) + c), volF(off + stride * (i1.x + i1.y * sy + i1.z * sz) + c), f.x);
+    uint3 nb = (res + VOL_BRICK - 1u) / VOL_BRICK;
+    float c00 = lerp(volVoxel(off, brickOff, res, nb, uint3(i0.x, i0.y, i0.z), stride, c, emptyVal), volVoxel(off, brickOff, res, nb, uint3(i1.x, i0.y, i0.z), stride, c, emptyVal), f.x);
+    float c10 = lerp(volVoxel(off, brickOff, res, nb, uint3(i0.x, i1.y, i0.z), stride, c, emptyVal), volVoxel(off, brickOff, res, nb, uint3(i1.x, i1.y, i0.z), stride, c, emptyVal), f.x);
+    float c01 = lerp(volVoxel(off, brickOff, res, nb, uint3(i0.x, i0.y, i1.z), stride, c, emptyVal), volVoxel(off, brickOff, res, nb, uint3(i1.x, i0.y, i1.z), stride, c, emptyVal), f.x);
+    float c11 = lerp(volVoxel(off, brickOff, res, nb, uint3(i0.x, i1.y, i1.z), stride, c, emptyVal), volVoxel(off, brickOff, res, nb, uint3(i1.x, i1.y, i1.z), stride, c, emptyVal), f.x);
     return lerp(lerp(c00, c10, f.y), lerp(c01, c11, f.y), f.z);
 }
 
@@ -144,13 +159,17 @@ VolPoint volAt(uint base, uint count, float3 p, bool withEmission)
         uint3 res = volRes(h);
         if (any(g < float3(-0.5)) || any(g > float3(res) - 0.5))
             continue;
+        uint brickOff = lights[h + 42];
         float4 dRemap = float4(volF(h + 31), volF(h + 32), volF(h + 33), volF(h + 34));
-        float d = volRemap(volGrid(lights[h + 15], res, g, 1, 0), dRemap);
+        float d = volRemap(volGrid(lights[h + 15], brickOff, res, g, 1, 0, 0.0), dRemap);
         float3 scCol = float3(1.0);
         if (lights[h + 30] != 0)
         {
             uint sco = lights[h + 30] - 1;
-            scCol = float3(volGrid(sco, res, g, 3, 0), volGrid(sco, res, g, 3, 1), volGrid(sco, res, g, 3, 2));
+            scCol = float3(
+                volGrid(sco, brickOff, res, g, 3, 0, 1.0),
+                volGrid(sco, brickOff, res, g, 3, 1, 1.0),
+                volGrid(sco, brickOff, res, g, 3, 2, 1.0));
         }
         float3 sS = d * float3(volF(h + 18), volF(h + 19), volF(h + 20)) * scCol;
         float w = avg3(sS);
@@ -166,7 +185,7 @@ VolPoint volAt(uint base, uint count, float3 p, bool withEmission)
         if (lights[h + 16] != 0)
         {
             float top = volF(h + 27);
-            float x = clamp(volGrid(lights[h + 16] - 1, res, g, 1, 0) / max(top, 1.0e-20), 0.0, 1.0) * 63.0;
+            float x = clamp(volGrid(lights[h + 16] - 1, brickOff, res, g, 1, 0, 0.0) / max(top, 1.0e-20), 0.0, 1.0) * 63.0;
             uint k = min(uint(x), 62u);
             uint tb = lights[h + 26] - 1 + 3 * k;
             float3 a = float3(volF(tb), volF(tb + 1), volF(tb + 2));
@@ -178,9 +197,9 @@ VolPoint volAt(uint base, uint count, float3 p, bool withEmission)
             uint eo = lights[h + 17] - 1;
             float4 eRemap = float4(volF(h + 35), volF(h + 36), volF(h + 37), volF(h + 38));
             float3 er = float3(
-                volRemap(volGrid(eo, res, g, 3, 0), eRemap),
-                volRemap(volGrid(eo, res, g, 3, 1), eRemap),
-                volRemap(volGrid(eo, res, g, 3, 2), eRemap));
+                volRemap(volGrid(eo, brickOff, res, g, 3, 0, 0.0), eRemap),
+                volRemap(volGrid(eo, brickOff, res, g, 3, 1, 0.0), eRemap),
+                volRemap(volGrid(eo, brickOff, res, g, 3, 2, 0.0), eRemap));
             v.emit += volF(h + 28) * er;
         }
     }

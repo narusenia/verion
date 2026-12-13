@@ -19,6 +19,7 @@ static const uint LAYER_STYLIZED_SPECULAR = 4u;
 static const uint LAYER_FACE_SHADOW = 5u;
 static const uint LAYER_HAIR_HIGHLIGHT = 6u;
 static const uint LAYER_HATCH = 7u;
+static const uint LAYER_PAINTERLY = 8u;
 
 static const uint SHAPE_BAND = 0u;
 static const uint SHAPE_ELLIPSE = 1u;
@@ -595,6 +596,44 @@ float3 evalStylizePixel(
                 float m = clamp(ink * hStr, 0.0, 1.0);
                 diffuse = lerp(diffuse, inkCol, m);
                 indirect *= 1.0 - m;
+            }
+        }
+        else if (kind == LAYER_PAINTERLY)
+        {
+            float bScale = asfloat(stylizeLayers[lo2 + 1u]);
+            float bStr = asfloat(stylizeLayers[lo2 + 2u]);
+            float wcEdge = asfloat(stylizeLayers[lo2 + 3u]);
+            float pGrain = asfloat(stylizeLayers[lo2 + 4u]);
+            float pBleed = asfloat(stylizeLayers[lo2 + 5u]);
+            float pOp = asfloat(stylizeLayers[lo2 + 6u]);
+            if (pOp > 0.0)
+            {
+                float2 sp = float2(float(tid.x), float(tid.y)) * (bScale * 0.01);
+                float2 cell = floor(sp);
+                float h1 = frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+                float h2 = frac(sin(dot(cell + float2(19.3, 7.1), float2(269.5, 183.3))) * 43758.5453);
+                float2 localP = frac(sp) - 0.5;
+                float stroke = sin((localP.x * cos(h1 * 6.28318) + localP.y * sin(h1 * 6.28318)) * 6.28318);
+                float dab = 1.0 + (h1 - 0.5) * 0.28 * bStr + stroke * 0.10 * bStr;
+
+                float3 lit = diffuse + indirect;
+                float l = max(styLum(lit), 1.0e-5);
+                float q = (floor(l * 5.0 + 0.5 * h1) + 0.5) / 5.0;
+                float lMod = lerp(l, q, bStr * 0.45) * dab;
+                float3 painted = lit * (lMod / l);
+
+                float3 warmCool = float3(1.0 + (h2 - 0.5) * 0.18 * pBleed, 1.0, 1.0 - (h2 - 0.5) * 0.18 * pBleed);
+                painted *= warmCool;
+
+                float ndv = abs(dot(n, view));
+                float rimPool = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.2) + max(0.0, length(localP) - 0.35) * 0.9;
+                painted *= 1.0 - clamp(rimPool * wcEdge * 0.45, 0.0, 0.55);
+
+                float tooth = frac(sin(dot(float2(float(tid.x), float(tid.y)), float2(12.9898, 78.233))) * 43758.5453);
+                painted *= 1.0 + (tooth - 0.5) * 0.22 * pGrain;
+
+                diffuse = lerp(diffuse, painted * 0.85, pOp);
+                indirect = lerp(indirect, painted * 0.15, pOp);
             }
         }
     }
