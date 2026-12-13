@@ -77,6 +77,9 @@ pub struct MetalContext {
     pub(crate) queue: Obj<dyn MTLCommandQueue>,
     /// Bytes copied from the host into GPU buffers through this context (shared by its clones).
     uploaded: Arc<AtomicU64>,
+    /// The mesh acceleration structures of the last scenes built through this context (shared by
+    /// its clones), so a scene built again builds only the meshes it did not have before.
+    pub(crate) blas_cache: Arc<std::sync::Mutex<accel::BlasCache>>,
 }
 
 impl MetalContext {
@@ -108,6 +111,7 @@ impl MetalContext {
             device,
             queue,
             uploaded: Arc::default(),
+            blas_cache: Arc::default(),
         })
     }
 
