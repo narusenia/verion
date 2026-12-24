@@ -207,14 +207,19 @@ Adds a non-physical silhouette rim highlight directly into the additive `added` 
 | Field | Type | Range | Default | Description |
 |---|---|---|---|---|
 | `color` | `[f32; 3]` | Finite `>= 0.0` | `[1.0, 1.0, 1.0]` | Linear RGB rim color. |
-| `width` | `f32` | `0.0..=1.0` | `0.3` | Band thickness; starts where $1 - \max(\mathbf{N}\cdot\mathbf{V}, 0)$ crosses $1 - \text{width}$. |
+| `width` | `f32` | `0.0..=1.0` | `0.3` | Fresnel band thickness; starts where $1 - \max(\mathbf{N}\cdot\mathbf{V}, 0)$ crosses $1 - \text{width}$ (`0.0` disables Fresnel band when using pure depth-offset rim). |
 | `feather` | `f32` | `0.0..=1.0` | `0.05` | Smoothstep edge softness (`0.0` = hard step). |
 | `follow_light` | `f32` | `0.0..=1.0` | `1.0` | `0.0` = rim wraps all around the silhouette; `1.0` = restricted to light-facing side. |
 | `strength` | `f32` | Finite `>= 0.0` | `1.0` | Additive multiplier (`0.0` disables). |
+| `depth_width` | `f32` | `0.0..=16.0` (px) | `0.0` | Optional screen-space depth-offset anime rim width in pixels (`0.0` disables). Samples neighbor depth along the view-projected surface normal for uniform-pixel-width silhouettes even on flat or concave geometry. |
+| `depth_threshold` | `f32` | `0.0..=1.0` | `0.05` | Relative depth jump `(nDepth - myDepth) / max(myDepth, 1e-6)` required to trigger the depth-offset rim. |
 
 **Evaluation formula** (active when `strength > 0` and $|\mathbf{N}|^2 \ge 0.5$):
-$$x = 1 - \max(\mathbf{N}\cdot\mathbf{V},\, 0), \qquad e = 1 - \text{width}$$
-$$\text{band} = \begin{cases} \operatorname{smoothstep}(e - 0.5\,\text{feather},\; e + 0.5\,\text{feather},\; x) & \text{if } \text{feather} > 0 \\ \mathbf{1}[x \ge e] & \text{otherwise} \end{cases}$$
+- **Fresnel band** (when `width > 0`): $x = 1 - \max(\mathbf{N}\cdot\mathbf{V},\, 0)$, $e = 1 - \text{width}$,
+  $$\text{fresnelBand} = \begin{cases} \operatorname{smoothstep}(e - 0.5\,\text{feather},\; e + 0.5\,\text{feather},\; x) & \text{if } \text{feather} > 0 \\ \mathbf{1}[x \ge e] & \text{otherwise} \end{cases}$$
+- **Screen-space depth-offset band** (when `depth_width > 0` and `myDepth > 0`): projects $\mathbf{N}$ into screen space $\mathbf{d}_2 = \operatorname{normalize}(n_{\text{view},x},\, -n_{\text{view},y})$, reads `nDepth` at pixel $\operatorname{clamp}(\operatorname{round}(\text{px} + \mathbf{d}_2 \cdot \text{depth\_width}))$, and sets `depthBand = 1.0` on background (`nDepth <= 0`) or ramps `(nDepth - myDepth) / myDepth` across `depth_threshold` (feathered by `max(depth_threshold * feather, 1e-4)` when `feather > 0`).
+- Combined band: $\text{band} = \max(\text{fresnelBand},\, \text{depthBand})$.
+
 Using per-slot contribution weight $w_s = \operatorname{lum}(\text{lightU}[s]) + \operatorname{lum}(\text{lightS}[s])$ and $W = \sum_{s=0}^{3} w_s > 0$:
 $$\text{lit} = \sum_{s=0}^{3} \frac{w_s}{W} \cdot \operatorname{lerp}\!\left(1,\; \operatorname{clamp}(\mathbf{N}\cdot\text{lightDir}[s],\, 0,\, 1),\; \text{follow\_light}\right) \cdot \text{lightLit}[s]$$
 $$\text{added} \mathrel{+}= \text{color} \cdot (\text{strength} \cdot \text{band} \cdot \text{lit})$$
@@ -344,16 +349,18 @@ Screen-space silhouette, depth-discontinuity, and crease-angle ink outlines exec
 | `smoothness` | `f32` | `0.0..=1.0` | `0.5` | Anti-aliasing ramp width across radial distance, depth, normal thresholds, and 4×4 `coverage` (`0.0` = hard binary). |
 | `distance_fade` | `f32` | Finite `>= 0.0` (m) | `0.0` | World-space reference depth beyond which width scales by `clamp(distance_fade / myDepth, 0, 1)` (`0.0` disables). |
 | `width_mask` | `Option<ImageId>` | Linear grayscale image (red channel in `0..=1`) | `None` | Per-UV multiplier on line width (sub-pixel widths gracefully fade via opacity). |
+| `material_boundary` | `bool` | `true` / `false` | `false` | Draws crisp single-sided ink lines along boundaries between different materials even at equal depth and smooth normals (e.g., clothing seams, collars, hair-over-skin). |
 
 **Detection & anti-aliasing algorithm**:
 1. **Effective width**: Start at `effW = width`. Apply `effW *= clamp(distance_fade / myDepth, 0, 1)` if `distance_fade > 0 && myDepth > 0`, and `effW *= clamp(bilinearTex(mask, u, v).r, 0, 1)` if `width_mask` is set. Early-out if `effW <= 1e-4`.
-2. **Sub-pixel thinning**: `widthAlpha = clamp(effW, 0, 1)`, `searchW = max(effW, 1.0)`, `maxD = searchW + smoothness`, scan integer neighborhood `dx, dy in -ceil(maxD)..=ceil(maxD)` with `dx^2 + dy^2 <= maxD^2`.
+2. **Sub-pixel thinning**: `widthAlpha = clamp(effW, 0, 1)`, `searchW = max(effW, 1.0)`, `maxD = searchW + smoothness`, scan integer neighborhood `dx, dy in -ceil(maxD)..=ceil(maxD)` with `dx^2 + dy^2 <= maxD^2` (skipping `sqrt` whenever `d2 <= searchW^2`, where `wRad = 1.0`).
 3. **Sub-pixel silhouette coverage**: When `smoothness > 0` and `0 < coverage[pixel] < 1`, seed `edgeAlpha = clamp((1 - coverage[pixel]) * 2.0, 0, 1)`.
-4. **Neighbor edge criteria** (each weighted by radial falloff `wRad = sm > 0 ? clamp((maxD - d) / sm, 0, 1) : (d <= searchW ? 1 : 0)`):
+4. **Neighbor edge criteria** (each weighted by radial falloff `wRad = d2 <= searchW^2 ? 1 : (sm > 0 ? clamp((maxD - d) / sm, 0, 1) : 0)`):
    - **Silhouette**: `eSil = (neighbor_matId == 0) ? 1.0 : 0.0`
    - **Depth discontinuity**: `rel = (nDepth - myDepth) / max(myDepth, 1e-6)`; if `sm > 0`: `smoothstep(depthThresh, depthThresh + max(depthThresh * sm, 1e-4), rel)` else `rel > depthThresh`.
-   - **Crease** (only when `neighbor_objId == my_objId`): `ndot = dot(myN, nN)`, `minCos = cos(radians(crease_angle))`; if `sm > 0`: `smoothstep(minCos, minCos - 0.15 * sm, ndot)` else `ndot < minCos`.
-   - Accumulate `edgeAlpha = max(edgeAlpha, max(eSil, max(eDepth, eCrease)) * wRad)` (early-exit loop once `edgeAlpha >= 1.0`).
+   - **Material boundary** (when `material_boundary` is `true` and `neighbor_matId != my_matId`): triggers `eMat = 1.0` when `rel > 0.005` (foreground side) or when coplanar (`|rel| <= 0.005`) and either `my_matId > neighbor_matId` or the neighbor material has no active outline—yielding a clean single-sided stroke with no double-thickness.
+   - **Crease** (only when `neighbor_objId == my_objId` and `max(eDepth, eMat) < 1.0`): `ndot = dot(myN, nN)`, `minCos = cos(radians(crease_angle))`; if `sm > 0`: `smoothstep(minCos, minCos - 0.15 * sm, ndot)` else `ndot < minCos`.
+   - Accumulate `edgeAlpha = max(edgeAlpha, max(eSil, max(eDepth, max(eMat, eCrease))) * wRad)` (early-exit loop once `edgeAlpha >= 1.0`).
 5. **Composite**: `alpha = clamp(HybridSurface::outline * widthAlpha * edgeAlpha, 0, 1)`; `col = lerp(col, lineCol, alpha)`.
 
 ---
@@ -385,7 +392,7 @@ Stored in `stylizeHeaders` with `20` `u32` words per material (`ho = (matId - 1)
 | `16` | `f32` bits | `outline.distance_fade` | Reference fade distance (`>= 0.0`) |
 | `17` | `u32` | `outline.width_mask` slot | 1-based index into `stylizeTexInfo` (`0` = none) |
 | `18` | `u32` | `layer_flags` | Per-material demand bitmask (`0`: light slots, `1`: view/`normalView`, `2`: specular/reflection split, `3`: normals, `4`: albedo, `5`: any stylization active). When bit `5` is `0`, `stylize_core.slang` returns the physical sum immediately without reading G-Buffer or light-slot words. |
-| `19` | `u32` | *(reserved)* | Zero-initialized padding |
+| `19` | `u32` | `outline.material_boundary` | `1` when material-boundary seam outlines are enabled, else `0` |
 
 In addition, `stylizeParams[37]` carries `active_slot_mask(scene)` in bits `0..3` with validity bit `0x10` set, so `stylize_core.slang`, `upsample_stylize.slang`, and Aerion's `resolve_direct.slang` only read and write the light slots populated by the scene's active lights. `PackedStylize` also exposes `needs_outline` and `needs_uv_sdf_tangent` so backends skip `postprocess` and unused `uvSdf`/`tangent` G-Buffer writes when no material requires them.
 
@@ -397,7 +404,7 @@ Stored in `stylizeLayers` (`16` `u32` words per record). `HybridSurface` and `Ou
 |---:|---|---|
 | `0` (`LAYER_TOON_RAMP`) | `ToonRamp` | `1`: `feather`, `2`: `light_wrap`, `3`: `threshold_count` (`u32`), `4`: `data_offset` (`u32` into `stylizeData`) |
 | `1` (`LAYER_SHADOW_PALETTE`) | `ShadowPalette` | `1..4`: `direct` (`hue_shift`, `saturation`, `value`), `4..7`: `indirect` (`hue_shift`, `saturation`, `value`) |
-| `2` (`LAYER_RIM_LIGHT`) | `RimLight` | `1..4`: `color` RGB, `4`: `width`, `5`: `feather`, `6`: `follow_light`, `7`: `strength` |
+| `2` (`LAYER_RIM_LIGHT`) | `RimLight` | `1..4`: `color` RGB, `4`: `width`, `5`: `feather`, `6`: `follow_light`, `7`: `strength`, `8`: `depth_width`, `9`: `depth_threshold` |
 | `3` (`LAYER_MATCAP`) | `MatCap` | `1`: 1-based `tex_slot` (`u32`), `2`: `strength`, `3`: `albedo` |
 | `4` (`LAYER_STYLIZED_SPECULAR`) | `StylizedSpecular` | `1`: `shape` (`0`=`Band`, `1`=`Ellipse`, `2`=`Image`), `2`: `stretch` (`f32`) or `tex_slot` (`u32`), `3`: `angle`, `4`: `size`, `5`: `feather`, `6..9`: `color` RGB, `9`: `strength`, `10`: `has_ramp` (`0`/`1`), `11`: `ramp.feather`, `12`: `ramp.light_wrap`, `13`: `ramp.threshold_count`, `14`: `ramp.data_offset` |
 | `5` (`LAYER_FACE_SHADOW`) | `FaceShadow` | `1`: 1-based `sdf_tex_slot` (`0` = vertex attribute), `2..5`: `forward` XYZ, `5..8`: `right` XYZ, `8..11`: `shadow_color` RGB, `11`: `feather`, `12`: `offset`, `13`: `strength`, `14`: `flip` (`0`/`1`) |

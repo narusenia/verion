@@ -18,7 +18,7 @@ pub struct Material {
 
 ### Complete `BaseBsdf` Parameter Reference
 
-Each `BaseBsdf` packs into `MATERIAL_WORDS = 32` consecutive `f32` words (`128` bytes) in the GPU `materials` structured buffer (`crates/verion-gpu/src/pack.rs::pack_materials`). Texture indices are stored as `slot + 1.0` (`0.0` = no texture).
+Each `BaseBsdf` packs into `MATERIAL_WORDS = 36` consecutive `f32` words (`144` bytes) in the GPU `materials` structured buffer (`crates/verion-gpu/src/pack.rs::pack_materials`). Texture indices are stored as `slot + 1.0` (`0.0` = no texture).
 
 | Rust Field (`BaseBsdf`) | Type | Valid Range | Default | Physical Meaning | GPU Slot (`materials[mi + ...]`) |
 |---|---|---|---|---|---|
@@ -44,8 +44,10 @@ Each `BaseBsdf` packs into `MATERIAL_WORDS = 32` consecutive `f32` words (`128` 
 | `subsurface_radius` | `[f32; 3]` | `[0, ∞)` (meters) | `[0.05, 0.05, 0.05]` | Per-channel mean free path / scattering radius in scene meters; clamped $\ge 0$ on pack | `25..=27` (`r, g, b`) |
 | `volume_absorption` | `[f32; 3]` | `[0, 1]` (linear RGB) | `[0.0, 0.0, 0.0]` | Interior medium absorption / body tint color for translucent media (e.g., water); clamped `[0, 1]` on pack | `28..=30` (`r, g, b`) |
 | `volume_density` | `f32` | `[0, ∞)` | `0.0` | Interior medium optical density (`0` = disabled); drives Beer-Lambert attenuation and in-scattered body color | `31` |
-
-> **Anisotropy note**: `BaseBsdf` is strictly **isotropic** across its GGX base, clearcoat, and transmission lobes (there is no `anisotropy` or `anisotropy_rotation` field in `BaseBsdf`). Anisotropic highlights exist exclusively in the non-physical stylization layers: `StylizationLayer::HairHighlight` (Kajiya-Kay strand tangent `+V` highlight) and `StylizationLayer::StylizedSpecular` with `HighlightShape::Ellipse`.
+| `anisotropy` | `f32` | `[0, 1]` | `0.0` | Brushed-metal / directional microfacet anisotropy strength (`KHR_materials_anisotropy`); stretches $\alpha_x$ toward `1.0` along the tangent axis | `32` |
+| `anisotropy_rotation` | `f32` | `(-∞, ∞)` (radians) | `0.0` | Counter-clockwise rotation of the anisotropy tangent direction around the shading normal | `33` |
+| `anisotropy_texture` | `Option<ImageId>` | `0..1024` slots | `None` | glTF packed anisotropy map: RG encodes tangent-space direction (`2*rg - 1`), B multiplies `anisotropy` strength | `34` (`slot + 1`, `0` = none) |
+| *(padding)* | `f32` | `0.0` | `0.0` | 16-byte alignment padding | `35` |
 
 ---
 
@@ -80,29 +82,33 @@ $$f_{\text{diffuse}}(\omega_o, \omega_i) \cos\theta_i = (1 - m)(1 - t)(1 - f_{\t
 
 where $m = \text{metallic}$ and $t = \text{transmission}$. Importance sampling draws $\omega_i$ from a cosine-weighted hemisphere (`cosineLocal`), giving sampling weight $w = \text{albedo}$.
 
-### Isotropic GGX Microfacet Specular & VNDF Sampling
+### Anisotropic GGX Microfacet Specular & VNDF Sampling (`KHR_materials_anisotropy`)
 
-Specular reflection uses the isotropic Trowbridge-Reitz (GGX) NDF with Smith height-uncorrelated masking-shadowing $G_1(\omega_o) G_1(\omega_i)$ and $\alpha = \max(\text{roughness}^2, 10^{-3})$:
+Specular reflection and rough refraction use the anisotropic Trowbridge-Reitz (GGX) NDF with Smith height-uncorrelated masking-shadowing $G_1(\omega_o) G_1(\omega_i)$ and base roughness $\alpha = \max(\text{roughness}^2, 10^{-3})$. Following `KHR_materials_anisotropy`, the UV-derived tangent frame $(\mathbf{T}, \mathbf{B})$ is rotated by `anisotropy_rotation` (composed with `anisotropy_texture.xy` when bound) and sets:
 
-$$D(h_z, \alpha) = \frac{\alpha^2}{\pi \left(h_z^2(\alpha^2 - 1) + 1\right)^2}, \qquad G_1(\cos\theta, \alpha) = \frac{2}{1 + \sqrt{1 + \alpha^2 \tan^2\theta}}$$
+$$\alpha_x = \max\!\big(\operatorname{lerp}(\alpha,\, 1.0,\, a^2),\, 10^{-3}\big), \qquad \alpha_y = \alpha$$
+
+where $a = \operatorname{clamp}(\text{anisotropy} \cdot \text{anisotropy\_texture.b},\, 0,\, 1)$ (reducing identically to isotropic GGX when $a = 0$):
+
+$$D_{\text{aniso}}(h, \alpha_x, \alpha_y) = \frac{1}{\pi\,\alpha_x\alpha_y \left(\frac{h_x^2}{\alpha_x^2} + \frac{h_y^2}{\alpha_y^2} + h_z^2\right)^2}, \qquad G_1(v, \alpha_x, \alpha_y) = \frac{2|v_z|}{|v_z| + \sqrt{\alpha_x^2 v_x^2 + \alpha_y^2 v_y^2 + v_z^2}}$$
 
 Evaluating $f \cos\theta_i$ cancels $\cos\theta_i$ against the microfacet denominator $4 \cos\theta_o \cos\theta_i$:
 
-$$\text{core} = \frac{D(h_z, \alpha)\, G_1(\omega_o.z, \alpha)\, G_1(\omega_i.z, \alpha)}{4\, \omega_o.z}$$
+$$\text{core} = \frac{D_{\text{aniso}}(h, \alpha_x, \alpha_y)\, G_1(\omega_o, \alpha_x, \alpha_y)\, G_1(\omega_i, \alpha_x, \alpha_y)}{4\, \omega_o.z}$$
 
-Directions are importance-sampled using **Heitz (2018) Visible Normal Distribution Function (VNDF)** sampling (`sampleVndf`), yielding reflection PDF:
+Directions are importance-sampled using **Heitz (2018) Anisotropic Visible Normal Distribution Function (VNDF)** sampling (`sampleVndfAniso`), yielding reflection PDF:
 
-$$p_{\text{spec}}(\omega_i) = \frac{G_1(\omega_o.z, \alpha)\, D(h_z, \alpha)}{4\, \omega_o.z}$$
+$$p_{\text{spec}}(\omega_i) = \frac{G_1(\omega_o, \alpha_x, \alpha_y)\, D_{\text{aniso}}(h, \alpha_x, \alpha_y)}{4\, \omega_o.z}$$
 
 ### Metallic Workflow & Multiscattering Energy Conservation
 
 - **Conductors (`metallic`)**: Fresnel reflectance uses the Schlick approximation $F_{\text{Schlick}}(\text{albedo}, \omega_o \cdot h) = F_0 + (1 - F_0)(1 - \omega_o \cdot h)^5$ with $F_0 = \text{albedo}$.
 - **Dielectrics (`1 - metallic`)**: Fresnel reflectance uses exact unpolarized dielectric Fresnel `fresnelDielectric(cosi, eta)` (returning `1.0` under total internal reflection).
 - **Kulla-Conty / Fdez-Agüera Multiscattering Compensation (`params[29] != 0`, on by default)**:
-  Single-scattering GGX darkens rough surfaces because inter-microfacet bounces are lost. Verion embeds three precomputed float32 directional-albedo lookup tables (`crates/verion-gpu/tables/*.f32`, totaling `ALBEDO_WORDS = 5888` floats) directly inside the GPU `lights` buffer immediately after the light records (avoiding per-thread local-memory register spills):
+  Single-scattering GGX darkens rough surfaces because inter-microfacet bounces are lost. Verion embeds three precomputed float32 directional-albedo lookup tables (`crates/verion-gpu/tables/*.f32`, totaling `ALBEDO_WORDS = 5888` floats) directly inside the GPU `lights` buffer immediately after the light records (avoiding per-thread local-memory register spills). For anisotropic surfaces, the LUT lookup uses the RMS effective roughness $\alpha_{\text{eff}} = \sqrt{\tfrac{1}{2}(\alpha_x^2 + \alpha_y^2)}$:
   1. **Metal GGX LUT (`ggx_albedo.f32`, $32 \times 32$ over $\cos\theta_o \times \sqrt{\alpha}$)**: Scales the metallic lobe by the Fdez-Agüera (2019) factor:
-     $$M(\omega_o) = 1 + \text{albedo} \cdot \left(\frac{1}{\max(E_{\text{GGX}}(\omega_o.z, \alpha),\, 0.05)} - 1\right)$$
-     (Aerion's `resolve_direct.slang` clamps the denominator floor at `0.1`.)
+     $$M(\omega_o) = 1 + \text{albedo} \cdot \left(\frac{1}{\max(E_{\text{GGX}}(\omega_o.z, \alpha_{\text{eff}}),\, 0.05)} - 1\right)$$
+     (Aerion's `resolve_direct.slang` clamps the denominator floor at `0.1`.) For opaque dielectrics and clearcoat in Verion PT, the diffuse and base attenuation shares also use multiscatter-aware directional albedo (`fSelEval = fSel * E_GGX(wo.z, alphaEff)`, `coatAtten = coatP * E_GGX(wo.z, coatAlpha)`) so rough dielectrics conserve energy in a white furnace.
   2. **Rough Dielectric LUT (`dielectric_albedo.f32`, $16 \times 16 \times 9 \times 2$ over $\cos\theta_o \times \text{roughness} \times \text{IOR} \in [1, 3]$ for outside/inside)**: Scales both rough dielectric reflection and transmission by:
      $$t_{\text{comp}} = \frac{1}{\max(E_{\text{diel}}(\omega_o.z, r, \text{ior}, \text{outside}),\, 0.1)}$$
      restoring white-furnace energy conservation while preserving the reflection-to-transmission ratio.
@@ -130,7 +136,7 @@ Applied on front-facing (`outside`) hits underneath clearcoat and above the base
 ### Dielectric Glass & Spectral Dispersion
 
 When `transmission > 0`, the relative index of refraction is $\eta = \text{ior}$ when entering (`outside`) and $\eta = 1 / \text{ior}$ when exiting.
-- **VNDF Microfacet Refraction**: A half-vector $h$ is drawn from `sampleVndf(woL, alpha)`. With probability $F_{\text{dielectric}}(\omega_o \cdot h, \eta)$ (or upon total internal reflection $k \le 0$), the ray reflects; otherwise it refracts via Snell's law with $r = 1 / \eta$ and radiance scaling factor $r^2$ (non-symmetric adjoint scaling across the interface), throughput weight $\text{albedo} \cdot G_1(-\omega_i.z, \alpha) \cdot r^2 \cdot t_{\text{comp}}$, and lobe class `2` (`transmission`).
+- **VNDF Microfacet Refraction & Rough Transmission NEE**: A half-vector $h$ is drawn from `sampleVndfAniso(woL, alphaX, alphaY)`. With probability $F_{\text{dielectric}}(\omega_o \cdot h, \eta)$ (or upon total internal reflection $k \le 0$), the ray reflects; otherwise it refracts via Snell's law with $r = 1 / \eta$ and radiance scaling factor $r^2$ (non-symmetric adjoint scaling across the interface), throughput weight $\text{albedo} \cdot G_1(\omega_i, \alpha_x, \alpha_y) \cdot r^2 \cdot t_{\text{comp}}$, and lobe class `2` (`transmission`). For backlit delta lights (`Point`, `Directional`, `Spot` with $\mathbf{n}\cdot\omega_i < 0$) on rough transmissive surfaces (`transmission > 0`), Verion PT also evaluates the Walter et al. (2007) rough microfacet BTDF directly via NEE (`evalTransmissive`).
 - **Chromatic Dispersion (`KHR_materials_dispersion`)**: When `dispersion > 0` and `transmission > 0`, the first dispersive hit picks one RGB channel $c \in \{0, 1, 2\}$ uniformly, triples that channel in path throughput (`thr *= 3 * mask[c]`) for an unbiased hero-channel estimator, and offsets IOR per channel:
   $$\text{ior}_c = \max\!\big(\text{ior} + (c - 1)(\text{ior} - 1) \cdot 0.025 \cdot \text{dispersion},\; 1.0\big)$$
   (Paths with `chan >= 0` are excluded from ReSTIR GI neighbor reuse so single-channel samples never tint neighbors.)

@@ -72,6 +72,8 @@ Edge highlight appearing near silhouette grazing angles. Non-physical; color and
 | `feather` | number | 0–1 | 0.05 | Softness width at the band edge |
 | `followLight` | number | 0–1 | 1 | `0` wraps the entire silhouette; `1` restricts rim to the lit side |
 | `strength` | number | finite, >= 0 | 1 | Additive intensity; `0` disables the layer |
+| `depthWidth` | number | 0–16 (pixels) | 0 | Optional screen-space depth-offset anime rim width along the view-projected surface normal (`0` disables) |
+| `depthThreshold` | number | 0–1 | 0.05 | Relative depth difference threshold triggering the depth-offset rim |
 
 - All properties are optional; including an empty `rimLight` object enables the rim with defaults.
 - Independent of `hybridSurface` (`strength` directly controls intensity).
@@ -110,6 +112,7 @@ Draws contour and crease lines around objects. Non-physical; computed in screen 
 | `smoothness` | number | 0–1 | 0.5 | Continuous ramp width for thresholds/radius plus 4×4 coverage sub-pixel interpolation (`0` is binary; suppresses temporal flicker) |
 | `distanceFade` | number | >= 0 | 0 | Reference distance at which line width begins to attenuate (`0` disables; beyond this distance width scales as `distanceFade / depth`, fading opacity below 1 px) |
 | `widthMask` | textureInfo | `index` required (linear) | none | UV-mapped grayscale multiplier for line width (red channel 0–1) |
+| `materialBoundary` | boolean | true / false | false | Draws single-sided ink lines along boundaries between different materials even at equal depth and smooth normals |
 
 - All properties are optional. Line opacity is controlled by `hybridSurface.outline` (`0` = no outline, `1` = full opacity). Defining `outlineStyle` has no effect while `hybridSurface.outline == 0`.
 
@@ -167,6 +170,7 @@ Samples a square sphere-capture image using view-space normals to replace diffus
   - A neighbor is background (Material ID == 0).
   - A neighbor's depth exceeds the current pixel's depth by more than `depthThreshold` (relative ratio), regardless of whether it belongs to the same or another object.
   - A neighbor on the same object differs in normal angle by more than `creaseAngle` (interior crease).
+  - When `materialBoundary` is `true`, a neighbor has a different Material ID on the nearer side (`rel > 0.005`) or at equal depth (`|rel| <= 0.005`) using the deterministic single-sided tie-breaker (`my_matId > neighbor_matId` or the neighbor has no active outline).
 - Outlines are drawn onto the closer object's pixels; background pixels are left untouched. Line color comes from that pixel's material `outlineStyle` (materials without `outlineStyle` produce no line). The beauty color blends toward `outlineStyle.color` by `hybridSurface.outline`.
 - **`stylizedSpecular`** blends physical direct specular toward stylized highlights using `hybridSurface.specular`. Each light slot computes the half-vector `H` from light direction and view direction:
   - Light `k` highlight: `color * strength * band(1 - N·H) * visibility`, where `band` is the inverted smoothstep of `size` and `feather` (`1` inside the edge). If `ramp` is specified, its evaluated color multiplier replaces `band`.
@@ -175,7 +179,8 @@ Samples a square sphere-capture image using view-space normals to replace diffus
   - Physical specular is split into **direct specular** (sum of per-slot `specular * cos * visibility`, clamped by total physical specular) and **reflections** (the remainder: object and environment reflections). `specular` blends only direct specular; reflections remain scaled by `1 - hybridSurface.reflection` (default `0` retains all reflections).
   - Approximation: because the area-light/environment slot aggregates multiple lights, `cos` uses the average direction. BSDF-sampled hits on those two light types remain in the reflection portion, so a bright sun disk can leave a slight residual glint (point, spot, and directional lights have dedicated slots and are exact).
 - **`rimLight`** adds a rim term to the final color using normal `N`, view vector `V`, and per-slot light direction `L`:
-  - Band: `smoothstep` of `x = 1 - max(N·V, 0)` with threshold `1 - width` and softness `feather`. Larger `width` extends further inward.
+  - Fresnel band (when `width > 0`): `smoothstep` of `x = 1 - max(N·V, 0)` with threshold `1 - width` and softness `feather`. Larger `width` extends further inward.
+  - Screen-space depth-offset band (when `depthWidth > 0`): steps `depthWidth` pixels along the view-projected surface normal `(N·right, -N·up)` in the Depth AOV and triggers when the neighbor is background or exceeds `depthThreshold` relative depth difference. Combined band is `max(fresnelBand, depthBand)`.
   - Light alignment: `lerp(1, saturate(N·L), followLight)`.
   - Light share: per-slot luminance contribution (diffuse + specular) divided by total contribution across slots (sums to `1`, so multiple lights do not over-brighten the rim).
   - Additive output: `color * strength * band * sum(share * alignment * visibility)`. Shadowed lights (low visibility) do not contribute rim light.

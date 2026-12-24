@@ -194,7 +194,7 @@ flowchart LR
    - **FXAA 3.11** (`(postFlags & 2) != 0` when DoF and CA are off, or on in-focus pixels inside DoF): Operates in perceptual tone-mapped luma $L_{\text{fxaa}} = \sqrt{L / (1 + L)}$ so HDR highlights do not over-blur while silhouette edges remain smooth. Local contrast threshold `max(0.0312, lMax * 0.125)`, up to 6 edge-search steps (`stepMul = 1` for `i < 3`, `2` for `i >= 3`), sub-pixel blending cap `0.65`.
 2. **Screen-Space Motion Blur** (`mbScale > 0`): 16-tap depth-aware bidirectional blur (Section 3.3).
 3. **Contrast-Adaptive Sharpen** (`sharpen > 0`): Samples the 4-connected cardinal neighbors `(cL, cR, cU, cD)` and center `c0` from `inColor`, computes `avg = 0.25 * (cL + cR + cU + cD)`, boosts `sharp = col + (col - avg) * (sharpen * 1.5)`, and clamps anti-ringing bounds to `[lo * 0.85, hi * 1.15]` (floored at `0.0`).
-4. **Soft-Knee HDR Bloom** (`bloomIntensity > 0`): 2D Gaussian blur over `[-ceil(radius), +ceil(radius)]^2` with `radius = clamp(bloom_radius, 0.5, 16.0)` and $\sigma = \max(0.5\,\text{radius}, 0.5)$ reading from `inColor`. Bright-pass extraction uses a quadratic soft knee (`knee = max(threshold * 0.5, 1e-4)`):
+4. **Soft-Knee HDR Bloom** (`bloomIntensity > 0`): Exact 2-pass separable Gaussian blur over `[-ceil(radius), +ceil(radius)]` with `radius = clamp(bloom_radius, 0.5, 16.0)` and $\sigma = \max(0.5\,\text{radius}, 0.5)$ ($O(R)$ instead of $O(R^2)$, mathematically identical to the 2D Gaussian including border normalization). On GPU, `shaders/bloom_h.slang` extracts the soft-knee bright pass and runs the horizontal 1D Gaussian into a lazily allocated scratch buffer (`bloomH`, binding `13`), and `shaders/postprocess.slang` completes the vertical 1D reduction (mirrored on CPU in `verion_stylization::post_effects`). Bright-pass extraction uses a quadratic soft knee (`knee = max(threshold * 0.5, 1e-4)`):
    $$\text{soft} = \frac{\operatorname{clamp}(L - T + K,\, 0,\, 2K)^2}{4K}, \qquad \mathbf{b}(\mathbf{c}) = \mathbf{c} \cdot \max\!\left(\frac{\max(\text{soft},\; L - T)}{\max(L,\, 10^{-5})},\; 0\right)$$
    Added to `col` scaled by `bloomIntensity / wsum`.
 5. **Screen-Space Outlines** (`(postFlags & 1) != 0`): Composites `OutlineStyle` lines from G-Buffer AOVs (see [stylization.md](stylization.md#48-outlinestyle-req-sty-009)).
@@ -246,6 +246,7 @@ Mirrored identically in `verion_gpu::PostGrade` (`crates/verion-gpu/src/stylize.
 | `10` | `stylizeTexInfo` | `3` `u32`/tex | Outline mask texture descriptors |
 | `11` | `stylizeTexels` | `3` `f32`/texel | Outline mask texture texels |
 | `12` | `motionBuf` | `2` `f32`/px | Screen-space motion vectors `(prev_px - cur_px)` |
+| `13` | `bloomH` | `3` `f32`/px | Horizontal 1D Gaussian bright-pass output from `shaders/bloom_h.slang` (when `bloomIntensity > 0`) |
 
 ---
 

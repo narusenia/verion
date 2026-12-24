@@ -266,14 +266,15 @@ All GPU shaders are authored once in Slang (`slangc` `2026.21`, pinned in `mise.
 | `nrc_validate.slang` | `nrc_validate` | Compute `[64, 1, 1]` | MSL, SPIR-V | 32×32 screen-tile bias validation comparing NRC output against 6-bounce physical paths to populate fallback masks |
 | `stylize_ambient.slang` | `stylize_ambient` | Compute `[64, 1, 1]` | MSL, SPIR-V | Per-material indirect diffuse & albedo reduction (8 atomic banks) for `HybridSurface::gi` (shared with Aerion) |
 | `stylize.slang` | `stylize` | Compute `[8, 8, 1]` | MSL, SPIR-V | GPU Stylization Pass executing all `StylizationLayer` effects directly from `LightingAovs` and G-Buffer (shared with Aerion) |
-| `postprocess.slang` | `postprocess` | Compute `[8, 8, 1]` | MSL, SPIR-V | GPU PostProcess pass: screen-space outlines, color grading, bloom, chromatic aberration, FXAA (shared with Aerion) |
+| `bloom_h.slang` | `bloom_h` | Compute `[8, 8, 1]` | MSL, SPIR-V | Separable 1D horizontal soft-knee bright-extract and Gaussian bloom pass feeding `postprocess.slang` (shared with Aerion) |
+| `postprocess.slang` | `postprocess` | Compute `[8, 8, 1]` | MSL, SPIR-V | GPU PostProcess pass: separable vertical bloom, screen-space outlines, color grading, chromatic aberration, FXAA, Bokeh DoF, Motion Blur (shared with Aerion) |
 
 ### Shared Include Modules (`shaders/include/*.slang`)
 
 | Include File | Role |
 |---|---|
-| `pt_core.slang` | Core path tracer: bindings 0..17 + binding 19 (`restir`/`nrcP`), PCG RNG, alias sampling, BSDF evaluation/sampling (`evalLobes`, `reflectivePdf`), Random-Walk SSS (`randomWalkSss`), Beer-Lambert water attenuation, ReSTIR DI/GI (`restirDI`, `restirGIPrepare`, `giFinish`), and `generatePath` / `traceClosest` / `shadePath` / `finishPath` |
-| `terminator.slang` | Hanika (2021) smooth-shading shadow terminator shading-point offset (`shadingPointOffset`, `terminatorLift`), shared by Verion PT and Aerion |
+| `pt_core.slang` | Core path tracer: bindings 0..17 + binding 19 (`restir`/`nrcP`), PCG + Cranley-Patterson R2 QMC sampler, alias sampling, anisotropic GGX BSDF evaluation/sampling (`evalLobes`, `evalTransmissive`, `reflectivePdf`), Random-Walk SSS (`randomWalkSss`), Beer-Lambert water attenuation, ReSTIR DI/GI (`restirDI`, `restirGIPrepare`, `giFinish`), and `generatePath` / `traceClosest` / `shadePath` / `finishPath` |
+| `terminator.slang` | Scale-invariant ray-origin offset (`offsetRay`, `offsetRayT`) and Hanika (2021) smooth-shading shadow terminator shading-point offset (`shadingPointOffset`, `terminatorLift`), shared by Verion PT and Aerion |
 | `stylize_core.slang` | Shared per-pixel GPU stylization evaluator (`evalStylizePixel`) with per-material `layer_flags` gating, lazy G-Buffer loads, and `active_slot_mask` filtering; included by `stylize.slang` and Aerion's fused `upsample_stylize.slang` |
 | `wf_state.slang` | Wavefront SoA path state serialization (`storePath`, `loadPath`), queue buffers, and indirect arg bindings (20..25) |
 | `tex_heap.slang` | `ParameterBlock<TexHeap>` declaring `Texture2D<float4> textures[1024]` and `SamplerState linearSampler` |
