@@ -497,7 +497,7 @@ impl MetalRenderScene {
 fn compute_slot_mask(lights: &[u32], info: &SceneInfo) -> u32 {
     let mut mask = 0u32;
     for li in 0..info.light_count as usize {
-        if let Some(&slot) = lights.get(li * 16 + 13) {
+        if let Some(&slot) = lights.get(li * pack::LIGHT_WORDS + 13) {
             mask |= 1u32 << slot.min(3);
         }
     }

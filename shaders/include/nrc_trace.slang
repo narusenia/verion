@@ -84,7 +84,7 @@ float3 nrcDirect(NrcVertex v, inout Rng rng)
     float pEnv = hasEnv ? (emitterCount > 0 ? 0.5 : 1.0) : 0.0;
     for (uint li = 0; li < lightCount; li++)
     {
-        uint o = li * 16;
+        uint o = li * 20;
         if (lights[o] == 3 || (lights[o + 14] & recvMask(v.inst)) == 0)
             continue;
         float3 col = float3(asfloat(lights[o + 1]), asfloat(lights[o + 2]), asfloat(lights[o + 3])) * asfloat(lights[o + 4]);

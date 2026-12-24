@@ -66,11 +66,21 @@ def punctual(ob):
     )
 
 
+def light_radius(ob):
+    """Soft-shadow radius: sphere radius in meters for Point/Spot, half-angle radians for Sun."""
+    light = ob.data
+    if light.type == "SUN":
+        return max(float(getattr(light, "angle", 0.0)) * 0.5, 0.0)
+    return max(float(getattr(light, "shadow_soft_size", 0.0)), 0.0)
+
+
 def add(scene, ob, warn):
     """Adds a Point, Spot or Sun light object; returns its IR light index."""
-    if getattr(ob.data, "shadow_soft_size", 0.0) > 0.0 and ob.data.type != "SUN":
-        warn(f"Light '{ob.name}': a non-zero radius is rendered as a point (no soft shadows from punctual lights)")
-    return scene.add_light(**punctual(ob))
+    idx = scene.add_light(**punctual(ob))
+    r = light_radius(ob)
+    if r > 0.0:
+        scene.set_light_extra(idx, radius=r)
+    return idx
 
 
 def ies(ob, warn):
@@ -105,12 +115,13 @@ def update(scene, index, ob):
 # -- area lights ---------------------------------------------------------------------------------
 
 def area_shape(light):
-    """(positions (N, 3), triangle vertex indices) of an area light in the light's local space,
-    facing -Z, and the area."""
+    """(positions (N, 3), triangle vertex indices, uvs (N, 2), area) of an area light in local space,
+    facing -Z."""
     sx = light.size
     sy = light.size_y if light.shape in {"RECTANGLE", "ELLIPSE"} else light.size
     if light.shape in {"SQUARE", "RECTANGLE"}:
         h = np.array([[-sx, -sy], [sx, -sy], [sx, sy], [-sx, sy]], np.float32) / 2
+        uvs = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], np.float32)
         tri = np.array([0, 2, 1, 0, 3, 2], np.uint32)  # counter-clockwise seen from -Z
         area = sx * sy
     else:
@@ -118,10 +129,12 @@ def area_shape(light):
         a = np.linspace(0, 2 * np.pi, n, endpoint=False)
         h = np.stack([np.cos(a) * sx / 2, np.sin(a) * sy / 2], axis=1).astype(np.float32)
         h = np.concatenate([np.zeros((1, 2), np.float32), h])
+        uvs = np.stack([0.5 + 0.5 * np.cos(a), 0.5 + 0.5 * np.sin(a)], axis=1).astype(np.float32)
+        uvs = np.concatenate([np.array([[0.5, 0.5]], np.float32), uvs])
         tri = np.array([[0, 1 + (i + 1) % n, 1 + i] for i in range(n)], np.uint32).ravel()
         area = math.pi * sx * sy / 4
     pos = np.concatenate([h, np.zeros((len(h), 1), np.float32)], axis=1)
-    return np.ascontiguousarray(pos), tri, area
+    return np.ascontiguousarray(pos), tri, np.ascontiguousarray(uvs), area
 
 
 def area_emission(light, area):
@@ -134,20 +147,38 @@ def area_signature(light):
     return (light.shape, light.size, light.size_y)
 
 
+def _area_flags(ob):
+    orig = ob.original
+    flags = 0
+    if getattr(orig, "visible_camera", True) and not getattr(ob.data, "is_portal", False):
+        flags |= 1 << 0
+    if getattr(orig, "visible_diffuse", True):
+        flags |= 1 << 1
+    if getattr(orig, "visible_glossy", True):
+        flags |= 1 << 2
+    if getattr(orig, "visible_transmission", True):
+        flags |= 1 << 3
+    if getattr(orig, "visible_shadow", False):
+        flags |= 1 << 4
+    return flags
+
+
 def add_area(scene, ob, warn):
     """Adds an area light as an emissive surface. Returns (mesh, material, instance) indices."""
     light = ob.data
-    pos, tri, area = area_shape(light)
-    mesh = scene.add_mesh(pos, tri)
+    pos, tri, uvs, area = area_shape(light)
+    mesh = scene.add_mesh(pos, tri, uvs=uvs)
     mat = scene.add_material(base_color=[0.0, 0.0, 0.0], emission=area_emission(light, area))
     inst = scene.add_instance(mesh, mat, convert.matrix(ob.matrix_world))
-    if light.spread < math.pi - 1e-3:
-        warn(f"Light '{ob.name}': Spread is not supported; the area light emits over the whole hemisphere")
+    scene.set_instance_flags(inst, _area_flags(ob))
+    scene.set_instance_emitter_spread(inst, float(getattr(light, "spread", math.pi)))
     return mesh, mat, inst
 
 
 def update_area(scene, rec, ob):
     mesh, mat, inst = rec
-    _, _, area = area_shape(ob.data)
+    _, _, _, area = area_shape(ob.data)
     scene.set_material(mat, base_color=[0.0, 0.0, 0.0], emission=area_emission(ob.data, area))
     scene.set_instance(inst, mesh, mat, convert.matrix(ob.matrix_world))
+    scene.set_instance_flags(inst, _area_flags(ob))
+    scene.set_instance_emitter_spread(inst, float(getattr(ob.data, "spread", math.pi)))

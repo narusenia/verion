@@ -288,11 +288,16 @@ impl Default for StylizationWorld {
     }
 }
 
-/// What a light carries beyond its `Light` variant (light linking and an IES profile).
+/// What a light carries beyond its `Light` variant (light linking, soft radius, light group, IES).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightExtra {
     /// The light shines on an instance when `link_mask & instance mask != 0`. All ones: every instance.
     pub link_mask: u32,
+    /// Soft-shadow emitter size: world-space sphere radius (meters) for Point/Spot lights, or
+    /// half-angle (radians) for Directional/Sun lights. `0.0` = sharp delta light.
+    pub radius: f32,
+    /// Light group index (`0..8`) for per-group AOV separation.
+    pub light_group: u8,
     /// An IES distribution for a point or spot light, with the light's frame in world space: three
     /// rows `x`, `y`, `z`. The profile's vertical angle 0 points along `-z`, horizontal angle 0 along `+x`.
     pub ies: Option<(std::sync::Arc<crate::IesProfile>, [[f32; 3]; 3])>,
@@ -302,6 +307,8 @@ impl Default for LightExtra {
     fn default() -> Self {
         Self {
             link_mask: !0,
+            radius: 0.0,
+            light_group: 0,
             ies: None,
         }
     }
@@ -319,6 +326,8 @@ pub struct Scene {
     instance_masks: Vec<u32>,
     emit_masks: Vec<u32>,
     instance_flags: Vec<u8>,
+    instance_spreads: Vec<f32>,
+    instance_light_groups: Vec<u8>,
     camera: Camera,
     stylization_world: StylizationWorld,
     transparent_background: bool,
@@ -580,6 +589,52 @@ impl Scene {
         self.instance_flags
             .iter()
             .any(|&f| (f & instance_flags::SHADOW_CATCHER) != 0)
+    }
+
+    /// Area-light emission cone spread angle in radians (`PI` = full hemisphere, default).
+    pub fn instance_emitter_spread(&self, index: usize) -> f32 {
+        self.instance_spreads
+            .get(index)
+            .copied()
+            .unwrap_or(std::f32::consts::PI)
+    }
+
+    pub fn set_instance_emitter_spread(&mut self, id: InstanceId, spread: f32) {
+        let clamped = if spread.is_finite() {
+            spread.clamp(0.01, std::f32::consts::PI)
+        } else {
+            std::f32::consts::PI
+        };
+        if (self.instance_emitter_spread(id.index()) - clamped).abs() <= 1e-6 {
+            return;
+        }
+        if self.instance_spreads.len() <= id.index() {
+            self.instance_spreads
+                .resize(id.index() + 1, std::f32::consts::PI);
+        }
+        self.revisions.lighting += 1;
+        self.changes.lights = true;
+        mark(&mut self.changes.instances, id);
+        self.instance_spreads[id.index()] = clamped;
+    }
+
+    /// Light group index (`0..8`) for emissive instances (default `0`).
+    pub fn instance_light_group(&self, index: usize) -> u8 {
+        self.instance_light_groups.get(index).copied().unwrap_or(0)
+    }
+
+    pub fn set_instance_light_group(&mut self, id: InstanceId, group: u8) {
+        let g = group.min(7);
+        if self.instance_light_group(id.index()) == g {
+            return;
+        }
+        if self.instance_light_groups.len() <= id.index() {
+            self.instance_light_groups.resize(id.index() + 1, 0);
+        }
+        self.revisions.lighting += 1;
+        self.changes.lights = true;
+        mark(&mut self.changes.instances, id);
+        self.instance_light_groups[id.index()] = g;
     }
 
     /// Which light-link groups an instance receives (all ones by default); see `LightExtra::link_mask`.

@@ -78,8 +78,8 @@ float hash01(uint seed)
     return float(pcgHash(seed) >> 8u) * (1.0 / 16777216.0);
 }
 
-float albedoAt(uint i) { return asfloat(lights[params[5u] * 16u + i]); }
-uint recvMask(uint inst) { return lights[params[5u] * 16u + ALBEDO_WORDS + 2u * inst]; }
+float albedoAt(uint i) { return asfloat(lights[params[5u] * 20u + i]); }
+uint recvMask(uint inst) { return lights[params[5u] * 20u + ALBEDO_WORDS + 2u * inst]; }
 
 float ggxAlbedo(float cosO, float alpha)
 {
@@ -584,7 +584,7 @@ float3 shadeOpaqueHitIndirect(
     uint lightCount = params[5u];
     for (uint li = 0u; li < lightCount; li++)
     {
-        uint o = li * 16u;
+        uint o = li * 20u;
         uint kind = lights[o];
         if (kind == 3u)
             continue;
@@ -1340,7 +1340,7 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
             uint lightCount = params[5u];
             for (uint li = 0u; li < lightCount; li++)
             {
-                uint o = li * 16u;
+                uint o = li * 20u;
                 uint kind = lights[o];
                 if (kind == 3u || (lights[o + 14u] & mask) == 0u)
                     continue;

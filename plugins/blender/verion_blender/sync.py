@@ -316,7 +316,10 @@ class Sync:
                 continue
             ob = self.light_obs[key]
             extra = lights.ies(ob, self.warn)
-            kw = dict(link_mask=masks[key][0] if key in masks else UNLINKED)
+            kw = dict(
+                link_mask=masks[key][0] if key in masks else UNLINKED,
+                radius=lights.light_radius(ob),
+            )
             if extra is not None:
                 kw["ies"], kw["frame"] = extra
                 kw["ies_scale"] = units.IES_PER_CANDELA

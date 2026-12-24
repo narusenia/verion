@@ -18,7 +18,7 @@ pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
 pub const PARAM_WORDS: usize = 112;
 pub const MATERIAL_WORDS: usize = 36;
-pub const LIGHT_WORDS: usize = 16;
+pub const LIGHT_WORDS: usize = 20;
 
 /// The directional-albedo tables of the BSDF (GGX, sheen, rough dielectric), little-endian float32, in the order
 /// `pt_core.slang` expects. Written by `scripts/gen_*_albedo.py`. They live in the `lights` buffer, not in the shader:
@@ -537,13 +537,19 @@ pub fn pack_emitters(scene: &Scene) -> Emitters {
             let area =
                 0.5 * (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
             powers.push(area * radiance);
+            let spread = scene.instance_emitter_spread(instance);
+            let cos_half = if spread < std::f32::consts::PI - 1e-4 {
+                (0.5 * spread).cos().clamp(0.0, 0.9999)
+            } else {
+                0.0
+            };
             // Degenerate triangles keep their slot (area 0) so primitive index maps to a record.
             words.extend(a.into_iter().chain(b).chain(c).chain(le));
             words.extend([
                 area,
                 0.0,
                 f32::from_bits(scene.instance_emit_mask(instance)),
-                0.0,
+                cos_half,
             ]);
         }
     }
@@ -867,6 +873,8 @@ pub fn pack_lights(scene: &Scene) -> LightTable {
             8..=11 => cone[i - 8].to_bits(),
             12 => offset.to_bits(),
             14 => extra.link_mask,
+            16 => extra.radius.max(0.0).to_bits(),
+            17 => u32::from(extra.light_group.min(7)),
             _ => 0,
         });
         lights.extend(words);

@@ -378,6 +378,7 @@ fn ies_profile_shapes_aerion_point_light() {
         LightExtra {
             link_mask: 1,
             ies: Some((profile, frame)),
+            ..LightExtra::default()
         },
     );
     scene.set_camera(Camera {

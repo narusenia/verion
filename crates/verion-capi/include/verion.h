@@ -754,6 +754,26 @@ enum VerionStatus verion_scene_set_instance_flags(struct VerionScene *scene,
                                                   uint8_t flags);
 
 /**
+ * Sets area-light emission cone spread angle in radians (`pi` = full hemisphere) on instance `index`.
+ *
+ * # Safety
+ * `scene` must be a valid `VerionScene` pointer.
+ */
+enum VerionStatus verion_scene_set_instance_emitter_spread(struct VerionScene *scene,
+                                                           size_t index,
+                                                           float spread);
+
+/**
+ * Assigns emissive instance `index` to a light group (`0..8`).
+ *
+ * # Safety
+ * `scene` must be a valid `VerionScene` pointer.
+ */
+enum VerionStatus verion_scene_set_instance_light_group(struct VerionScene *scene,
+                                                        size_t index,
+                                                        uint8_t group);
+
+/**
  * Adds a light to `scene`.
  *
  * # Safety
@@ -786,6 +806,18 @@ enum VerionStatus verion_scene_set_light_extra(struct VerionScene *scene,
                                                const char *ies_text,
                                                const float *frame_9,
                                                float ies_scale);
+
+/**
+ * Sets soft-shadow radius (meters for point/spot, half-angle radians for directional) and
+ * light group (`0..8`) on light `index`.
+ *
+ * # Safety
+ * `scene` must be a valid `VerionScene` pointer.
+ */
+enum VerionStatus verion_scene_set_light_radius_and_group(struct VerionScene *scene,
+                                                          size_t index,
+                                                          float radius,
+                                                          uint8_t light_group);
 
 /**
  * Enables or disables transparent background film for camera rays that miss the scene.

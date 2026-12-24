@@ -229,8 +229,19 @@ float2 clampBary(float2 b)
     return float2(b1, b2);
 }
 
-float albedoAt(uint i) { return asfloat(lights[params[5u] * 16u + i]); }
-uint recvMask(uint inst) { return lights[params[5u] * 16u + ALBEDO_WORDS + 2u * inst]; }
+float albedoAt(uint i) { return asfloat(lights[params[5u] * 20u + i]); }
+uint recvMask(uint inst) { return lights[params[5u] * 20u + ALBEDO_WORDS + 2u * inst]; }
+
+float areaSpreadFactor(float cosOut, float cosHalf)
+{
+    if (cosHalf <= 0.0)
+        return 1.0;
+    if (cosOut <= cosHalf)
+        return 0.0;
+    float t = saturate((cosOut - cosHalf) / max(1.0 - cosHalf, 1.0e-4));
+    float norm = 1.0 / max(1.0 - cosHalf * cosHalf, 1.0e-4);
+    return t * norm;
+}
 
 // IES profile at word offset `po` of `lights`: nine frame floats (rows x, y, z of the light's
 // world frame), then 361 horizontal rows of 181 vertical samples at one degree. `d` points from
@@ -1077,7 +1088,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint lightCount = params[5u];
     for (uint li = 0u; li < lightCount; li++)
     {
-        uint o = li * 16u;
+        uint o = li * 20u;
         uint kind = lights[o];
         bool virt = (kind == 3u);
         if (virt && !writeLighting)
@@ -1087,12 +1098,24 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
 
         float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
         float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+        float lRadius = asfloat(lights[o + 16u]);
         float3 wi;
         float dist;
         float3 liRad;
         if (kind == 1u || virt)
         {
             wi = -normalize(vec);
+            if (kind == 1u && lRadius > 1.0e-5)
+            {
+                float2 bnL = stBlueNoise2(tid.xy, params[4u], 64u + li);
+                float cosMax = cos(min(lRadius, 0.5 * PI - 1.0e-3));
+                float cosT = lerp(cosMax, 1.0, bnL.x);
+                float sinT = sqrt(max(1.0 - cosT * cosT, 0.0));
+                float phi = 2.0 * PI * bnL.y;
+                float3 lt, lb;
+                basis(wi, lt, lb);
+                wi = normalize(lt * (cos(phi) * sinT) + lb * (sin(phi) * sinT) + wi * cosT);
+            }
             dist = 1.0e30;
             liRad = col;
         }
@@ -1102,6 +1125,19 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             float d2 = max(dot(toL, toL), 1.0e-8);
             dist = sqrt(d2);
             wi = toL / dist;
+            if (lRadius > 1.0e-5 && dist > lRadius)
+            {
+                float2 bnL = stBlueNoise2(tid.xy, params[4u], 64u + li);
+                float r = lRadius * sqrt(bnL.x);
+                float phi = 2.0 * PI * bnL.y;
+                float3 lt, lb;
+                basis(wi, lt, lb);
+                float3 samplePos = vec + (lt * cos(phi) + lb * sin(phi)) * r;
+                float3 toS = samplePos - p;
+                float ds2 = max(dot(toS, toS), 1.0e-8);
+                dist = sqrt(ds2);
+                wi = toS / dist;
+            }
             liRad = col / d2;
             if (lights[o + 15u] != 0u)
                 liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
@@ -1185,12 +1221,13 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                     float3 wi = toL / dist;
                     float cosi = dot(n, wi);
                     float cosl = abs(dot(en, wi));
-                    if (cosi > 0.0 && cosl > 1.0e-5)
+                    float sp = areaSpreadFactor(cosl, emitters[e + 15u]);
+                    if (cosi > 0.0 && cosl > 1.0e-5 && sp > 0.0)
                     {
                         float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
                         float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
                         Lobes l = evalLobes(surf, woL, wiL);
-                        float g = (area * cosl / d2) * invS;
+                        float g = (area * cosl * sp / d2) * invS;
                         float3 cd = l.diffuse * le * g;
                         float3 cs = l.specular * le * g;
                         if (tr > 0.0)
@@ -1240,12 +1277,13 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 float3 wi = toL / dist;
                 float cosi = dot(n, wi);
                 float cosl = abs(dot(en, wi));
-                if (cosi > 0.0 && cosl > 1.0e-5)
+                float sp = areaSpreadFactor(cosl, emitters[e + 15u]);
+                if (cosi > 0.0 && cosl > 1.0e-5 && sp > 0.0)
                 {
                     float tr = shadowTransmittance(shadowOrg, wi, dist * (1.0 - 1.0e-3));
                     float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
                     Lobes l = evalLobes(surf, woL, wiL);
-                    float g = (area * cosl / (d2 * selPdf)) * invN;
+                    float g = (area * cosl * sp / (d2 * selPdf)) * invN;
                     float3 cd = l.diffuse * le * g;
                     float3 cs = l.specular * le * g;
                     if (tr > 0.0)
@@ -1532,7 +1570,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
 
             for (uint li = 0u; li < lightCount; li++)
             {
-                uint o = li * 16u;
+                uint o = li * 20u;
                 uint kind = lights[o];
                 if (kind == 3u || (lights[o + 14u] & lMask) == 0u)
                     continue;
@@ -1642,7 +1680,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 float3 lSunSc = float3(0.0);
                 for (uint sli = 0u; sli < lightCount; sli++)
                 {
-                    uint so = sli * 16u;
+                    uint so = sli * 20u;
                     if (lights[so] == 1u)
                     {
                         float3 sWi = -normalize(float3(asfloat(lights[so + 5u]), asfloat(lights[so + 6u]), asfloat(lights[so + 7u])));

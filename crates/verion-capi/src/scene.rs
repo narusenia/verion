@@ -6,8 +6,8 @@ use std::{
 };
 
 use verion_scene::{
-    BaseBsdf, Camera, FrameTime, IesProfile, Image, ImageId, Instance, Light, LightExtra, Material,
-    Mesh, Scene as CoreScene, StylizationWorld, Transform,
+    BaseBsdf, Camera, FrameTime, IesProfile, Image, ImageId, Instance, Light, Material, Mesh,
+    Scene as CoreScene, StylizationWorld, Transform,
 };
 
 use crate::types::{
@@ -774,6 +774,50 @@ pub unsafe extern "C" fn verion_scene_set_instance_flags(
     })
 }
 
+/// Sets area-light emission cone spread angle in radians (`pi` = full hemisphere) on instance `index`.
+///
+/// # Safety
+/// `scene` must be a valid `VerionScene` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_set_instance_emitter_spread(
+    scene: *mut VerionScene,
+    index: usize,
+    spread: f32,
+) -> VerionStatus {
+    run_ffi(|| {
+        // SAFETY: `scene` is checked.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        let mut s = s_ref.lock();
+        let id = s
+            .instance_id(index)
+            .ok_or_else(|| ApiError::index(format!("no instance {index}")))?;
+        s.set_instance_emitter_spread(id, spread);
+        Ok(())
+    })
+}
+
+/// Assigns emissive instance `index` to a light group (`0..8`).
+///
+/// # Safety
+/// `scene` must be a valid `VerionScene` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_set_instance_light_group(
+    scene: *mut VerionScene,
+    index: usize,
+    group: u8,
+) -> VerionStatus {
+    run_ffi(|| {
+        // SAFETY: `scene` is checked.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        let mut s = s_ref.lock();
+        let id = s
+            .instance_id(index)
+            .ok_or_else(|| ApiError::index(format!("no instance {index}")))?;
+        s.set_instance_light_group(id, group);
+        Ok(())
+    })
+}
+
 /// Adds a light to `scene`.
 ///
 /// # Safety
@@ -867,7 +911,37 @@ pub unsafe extern "C" fn verion_scene_set_light_extra(
         let id = s
             .light_id(index)
             .ok_or_else(|| ApiError::index(format!("no light {index}")))?;
-        s.set_light_extra(id, LightExtra { link_mask, ies });
+        let mut extra = s.light_extra(id);
+        extra.link_mask = link_mask;
+        extra.ies = ies;
+        s.set_light_extra(id, extra);
+        Ok(())
+    })
+}
+
+/// Sets soft-shadow radius (meters for point/spot, half-angle radians for directional) and
+/// light group (`0..8`) on light `index`.
+///
+/// # Safety
+/// `scene` must be a valid `VerionScene` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_set_light_radius_and_group(
+    scene: *mut VerionScene,
+    index: usize,
+    radius: f32,
+    light_group: u8,
+) -> VerionStatus {
+    run_ffi(|| {
+        // SAFETY: `scene` is checked.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        let mut s = s_ref.lock();
+        let id = s
+            .light_id(index)
+            .ok_or_else(|| ApiError::index(format!("no light {index}")))?;
+        let mut extra = s.light_extra(id);
+        extra.radius = radius.max(0.0);
+        extra.light_group = light_group.min(7);
+        s.set_light_extra(id, extra);
         Ok(())
     })
 }

@@ -504,11 +504,29 @@ impl Scene {
         Ok(())
     }
 
-    /// Light linking and an IES profile for light `index`. `link_mask` is the light's group bits;
-    /// `ies` is the text of an LM-63 file (point and spot lights) with `frame`, the light's world
-    /// frame as three rows x, y, z (vertical angle 0 along -z, horizontal angle 0 along +x). The
-    /// light's intensity is multiplied by the file's candela value times `ies_scale`.
-    #[pyo3(signature = (index, link_mask = u32::MAX, ies = None, frame = None, ies_scale = 1.0))]
+    /// Area-light emission cone spread angle in radians (`pi` = full hemisphere).
+    fn set_instance_emitter_spread(&self, index: usize, spread: f32) -> PyResult<()> {
+        let mut s = self.lock();
+        let id = s
+            .instance_id(index)
+            .ok_or_else(|| PyIndexError::new_err(format!("no instance {index}")))?;
+        s.set_instance_emitter_spread(id, spread);
+        Ok(())
+    }
+
+    /// Assigns an emissive instance to a light group (`0..8`) for per-group AOVs.
+    fn set_instance_light_group(&self, index: usize, group: u8) -> PyResult<()> {
+        let mut s = self.lock();
+        let id = s
+            .instance_id(index)
+            .ok_or_else(|| PyIndexError::new_err(format!("no instance {index}")))?;
+        s.set_instance_light_group(id, group);
+        Ok(())
+    }
+
+    /// Light linking, soft shadow radius, light group, and IES profile for light `index`.
+    #[pyo3(signature = (index, link_mask = u32::MAX, ies = None, frame = None, ies_scale = 1.0, radius = 0.0, light_group = 0))]
+    #[allow(clippy::too_many_arguments)]
     fn set_light_extra(
         &self,
         index: usize,
@@ -516,6 +534,8 @@ impl Scene {
         ies: Option<&str>,
         frame: Option<[[f32; 3]; 3]>,
         ies_scale: f32,
+        radius: f32,
+        light_group: u8,
     ) -> PyResult<()> {
         let mut s = self.lock();
         let id = s
@@ -530,7 +550,15 @@ impl Scene {
             }
             None => None,
         };
-        s.set_light_extra(id, verion_scene::LightExtra { link_mask, ies });
+        s.set_light_extra(
+            id,
+            verion_scene::LightExtra {
+                link_mask,
+                radius: radius.max(0.0),
+                light_group: light_group.min(7),
+                ies,
+            },
+        );
         Ok(())
     }
 

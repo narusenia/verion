@@ -283,7 +283,7 @@ float albedoAt_0(uint i_1, KernelContext_0 thread* kernelContext_2)
 {
 
 #line 81
-    return (as_type<float>((kernelContext_2->lights_0[kernelContext_2->params_0[5U] * 16U + i_1])));
+    return (as_type<float>((kernelContext_2->lights_0[kernelContext_2->params_0[5U] * 20U + i_1])));
 }
 
 float ggxAlbedo_0(float cosO_0, float alpha_0, KernelContext_0 thread* kernelContext_3)
@@ -1516,7 +1516,7 @@ uint recvMask_0(uint inst_1, KernelContext_0 thread* kernelContext_14)
 {
 
 #line 82
-    return kernelContext_14->lights_0[kernelContext_14->params_0[5U] * 16U + 5888U + 2U * inst_1];
+    return kernelContext_14->lights_0[kernelContext_14->params_0[5U] * 20U + 5888U + 2U * inst_1];
 }
 
 
@@ -1634,7 +1634,7 @@ float3 shadeOpaqueHitIndirect_0(uint instIdx_1, float3 hitP_0, float3 nOut_0, fl
 #line 585
             break;
         }
-        uint o_5 = li_0 * 16U;
+        uint o_5 = li_0 * 20U;
         uint kind_0 = kernelContext_16->lights_0[o_5];
         if(kind_0 == 3U)
         {
@@ -5276,7 +5276,7 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
 #line 1341
                     break;
                 }
-                uint o_6 = li_1 * 16U;
+                uint o_6 = li_1 * 20U;
                 uint kind_1 = (&kernelContext_22)->lights_0[o_6];
                 if(kind_1 == 3U)
                 {

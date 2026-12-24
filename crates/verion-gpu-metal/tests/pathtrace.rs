@@ -1874,6 +1874,7 @@ fn ies_profile_and_light_linking_shape_a_point_light() {
             verion_scene::LightExtra {
                 link_mask: 1,
                 ies: ies.then(|| (std::sync::Arc::new(profile.clone()), frame)),
+                ..verion_scene::LightExtra::default()
             },
         );
         let inst = s.instance_id(0).unwrap();
