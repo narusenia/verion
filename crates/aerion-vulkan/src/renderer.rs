@@ -1282,6 +1282,7 @@ impl AerionRenderer {
                         (23, Res::StorageImage(outs.raw_spec.view)),
                         (24, Res::Buffer(outs.raw_beauty.raw)),
                         (25, Res::Buffer(outs.raw_lighting.raw)),
+                        (26, Res::Buffer(cur.gbuf.motion.raw)),
                     ],
                 )?;
                 dispatch_compute(
@@ -1442,6 +1443,7 @@ impl AerionRenderer {
                             (8, Res::StorageImage(dst.indirect.view)),
                             (9, Res::StorageImage(dst.spec.view)),
                             (10, Res::StorageImage(dst.moments.view)),
+                            (11, Res::Buffer(cur.gbuf.albedo_depth.raw)),
                         ],
                     )?;
                     dispatch_compute(

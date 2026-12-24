@@ -10,6 +10,7 @@
 #include "../include/terminator.slang"
 
 static const float PI = 3.14159265358979323846;
+static const uint GGX_ALBEDO_N = 32u;
 static const uint ALBEDO_WORDS = 1024u + 256u + 4608u;
 static const uint LIGHTING_STRIDE = 65u;
 static const uint HASH_CAPACITY = 262144u; // 2^18 cells (~4 MB keys, ~16 MB accum/radiance)
@@ -58,6 +59,7 @@ RWTexture2D<float4> texIndirectOut; // overwrites indirectDiffuse with Hybrid GI
 RWTexture2D<float4> texSpecOut;     // adds glossy reflections to direct specular
 RWStructuredBuffer<float> beautyOut;
 RWStructuredBuffer<float> lightingOut;
+StructuredBuffer<float> curMotion;
 
 float pf(uint i) { return asfloat(params[i]); }
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -76,17 +78,72 @@ float hash01(uint seed)
     return float(pcgHash(seed) >> 8u) * (1.0 / 16777216.0);
 }
 
+float albedoAt(uint i) { return asfloat(lights[params[5u] * 16u + i]); }
 uint recvMask(uint inst) { return lights[params[5u] * 16u + ALBEDO_WORDS + 2u * inst]; }
 
+float ggxAlbedo(float cosO, float alpha)
+{
+    float x = clamp(cosO, 0.0, 1.0) * float(GGX_ALBEDO_N - 1u);
+    float y = clamp(sqrt(alpha), 0.0, 1.0) * float(GGX_ALBEDO_N - 1u);
+    uint ix = min(uint(x), GGX_ALBEDO_N - 2u);
+    uint iy = min(uint(y), GGX_ALBEDO_N - 2u);
+    float fx = x - float(ix);
+    float fy = y - float(iy);
+    uint o = iy * GGX_ALBEDO_N + ix;
+    float a = lerp(albedoAt(o), albedoAt(o + 1u), fx);
+    float b = lerp(albedoAt(o + GGX_ALBEDO_N), albedoAt(o + GGX_ALBEDO_N + 1u), fx);
+    return lerp(a, b, fy);
+}
+
+float G1(float cosT, float alpha)
+{
+    float a2 = alpha * alpha;
+    float c2 = cosT * cosT;
+    return 2.0 * cosT / (cosT + sqrt(a2 + (1.0 - a2) * c2));
+}
+
+float ignNoise(float2 p)
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+float2 stBlueNoise2(uint2 px, uint frame, uint dim)
+{
+    float f = float(frame & 63u);
+    float2 fp = float2(px) + float2(f * 5.588238, f * 1.618034);
+    float b0 = ignNoise(fp + float2(float(dim) * 17.0, float(dim) * 31.0));
+    float b1 = ignNoise(fp + float2(float(dim) * 43.0 + 11.0, float(dim) * 23.0 + 7.0));
+    float n = float((frame + dim * 13u) & 4095u);
+    return float2(frac(b0 + n * 0.7548776662), frac(b1 + n * 0.5698402910));
+}
+
+// IES profile at word offset `po` of `lights`: nine frame floats (rows x, y, z of the light's
+// world frame), then 361 horizontal rows of 181 vertical samples at one degree. `d` points from
+// the light. Matches `shaders/include/pt_core.slang`.
 float iesFactor(uint po, float3 d)
 {
-    uint n = lights[po];
-    if (n == 0u)
-        return 1.0;
-    float x = clamp(acos(clamp(-d.y, -1.0, 1.0)) / PI, 0.0, 1.0) * float(n - 1u);
-    uint i = min(uint(x), n - 2u);
-    float t = x - float(i);
-    return lerp(asfloat(lights[po + 1u + i]), asfloat(lights[po + 2u + i]), t);
+    float3 l = float3(
+        dot(d, float3(asfloat(lights[po]), asfloat(lights[po + 1u]), asfloat(lights[po + 2u]))),
+        dot(d, float3(asfloat(lights[po + 3u]), asfloat(lights[po + 4u]), asfloat(lights[po + 5u]))),
+        dot(d, float3(asfloat(lights[po + 6u]), asfloat(lights[po + 7u]), asfloat(lights[po + 8u]))));
+    float th = degrees(acos(clamp(-l.z, -1.0, 1.0)));
+    float ph = (abs(l.x) + abs(l.y) > 1.0e-7) ? degrees(atan2(l.y, l.x)) : 0.0;
+    if (ph < 0.0)
+        ph += 360.0;
+    uint i = min(uint(th), 179u);
+    uint j = min(uint(ph), 359u);
+    float ft = th - float(i);
+    float fp = ph - float(j);
+    uint t = po + 9u;
+    float a0 = lerp(asfloat(lights[t + j * 181u + i]), asfloat(lights[t + j * 181u + i + 1u]), ft);
+    float a1 = lerp(asfloat(lights[t + (j + 1u) * 181u + i]), asfloat(lights[t + (j + 1u) * 181u + i + 1u]), ft);
+    return lerp(a0, a1, fp);
+}
+
+float3 envTexel(uint i, uint j)
+{
+    uint o = 3u * (j * params[7u] + i);
+    return float3(envPixels[o], envPixels[o + 1u], envPixels[o + 2u]);
 }
 
 float3 envRadiance(float3 d)
@@ -95,10 +152,18 @@ float3 envRadiance(float3 d)
     uint h = params[8u];
     float u = atan2(d.x, -d.z) * (0.5 / PI) + 0.5;
     float v = acos(clamp(d.y, -1.0, 1.0)) / PI;
-    uint i = min(uint(u * float(w)), w - 1u);
-    uint j = min(uint(v * float(h)), h - 1u);
-    uint o = 3u * (j * w + i);
-    return float3(envPixels[o], envPixels[o + 1u], envPixels[o + 2u]);
+    float fx = u * float(w) - 0.5;
+    float fy = clamp(v * float(h) - 0.5, 0.0, float(h - 1u));
+    int i0 = int(floor(fx));
+    uint x0 = uint(((i0 % int(w)) + int(w)) % int(w));
+    uint x1 = (x0 + 1u) % w;
+    uint y0 = min(uint(floor(fy)), h - 1u);
+    uint y1 = min(y0 + 1u, h - 1u);
+    float tx = frac(fx);
+    float ty = fy - float(y0);
+    float3 c0 = lerp(envTexel(x0, y0), envTexel(x1, y0), tx);
+    float3 c1 = lerp(envTexel(x0, y1), envTexel(x1, y1), tx);
+    return lerp(c0, c1, ty);
 }
 
 uint sampleAlias(StructuredBuffer<float> table, uint base, uint n, float u)
@@ -177,21 +242,25 @@ float3 cosineHemisphere(float u1, float u2, float3 n)
     return normalize(t * x + b * y + n * z);
 }
 
-float3 sampleGgxHalf(float3 n, float alpha, float u1, float u2)
+// Heitz (2018) Visible-Normal Distribution (VNDF) sampling in world space for low-variance reflections.
+float3 sampleVndfWorld(float3 wo, float3 n, float alpha, float u1, float u2)
 {
     float3 t, b;
     basis(n, t, b);
-    float a2 = alpha * alpha;
-    float cosTheta = sqrt(max((1.0 - u1) / max(1.0 + (a2 - 1.0) * u1, 1.0e-5), 0.0));
-    float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+    float3 woL = float3(dot(wo, t), dot(wo, b), max(dot(wo, n), 1.0e-4));
+    float3 vh = normalize(float3(alpha * woL.x, alpha * woL.y, woL.z));
+    float lensq = vh.x * vh.x + vh.y * vh.y;
+    float3 t1 = lensq > 0.0 ? float3(-vh.y, vh.x, 0.0) * rsqrt(lensq) : float3(1.0, 0.0, 0.0);
+    float3 t2 = cross(vh, t1);
+    float r = sqrt(max(u1, 0.0));
     float phi = 2.0 * PI * u2;
-    return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + n * cosTheta);
-}
-
-float3 sampleGgxReflection(float3 wo, float3 n, float alpha, float u1, float u2)
-{
-    float3 h = sampleGgxHalf(n, alpha, u1, u2);
-    return normalize(reflect(-wo, h));
+    float a = r * cos(phi);
+    float bs = r * sin(phi);
+    float s = 0.5 * (1.0 + vh.z);
+    bs = (1.0 - s) * sqrt(max(1.0 - a * a, 0.0)) + s * bs;
+    float3 nh = a * t1 + bs * t2 + sqrt(max(0.0, 1.0 - a * a - bs * bs)) * vh;
+    float3 hL = normalize(float3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
+    return normalize(t * hL.x + b * hL.y + n * hL.z);
 }
 
 float fresnelDielectric(float cosi, float eta)
@@ -269,20 +338,33 @@ uint hashCell(float3 pos, float3 n, float3 camOrg, float baseCell, out uint sig)
     return h1 & HASH_MASK;
 }
 
-bool hashQuery(float3 pos, float3 n, float3 camOrg, float baseCell, out float3 outRad)
+float hashCellSize(float3 pos, float3 camOrg, float baseCell)
 {
+    float dist = length(pos - camOrg);
+    float lodF = floor(log2(max(dist / max(baseCell * 16.0, 0.5), 1.0)));
+    uint lod = uint(clamp(lodF, 0.0, 6.0));
+    return max(baseCell * exp2(float(lod)), 1.0e-3);
+}
+
+bool hashQuery(float3 pos, float3 n, float3 camOrg, float baseCell, float2 jitter2, out float3 outRad)
+{
+    // Stochastic tangent-plane jitter removes voxel faceting cleanly through SVGF at zero extra cost.
+    float cell = hashCellSize(pos, camOrg, baseCell);
+    float3 t, b;
+    basis(n, t, b);
+    float3 qPos = pos + (t * (jitter2.x - 0.5) + b * (jitter2.y - 0.5)) * (cell * 0.75);
     uint sig;
-    uint slot = hashCell(pos, n, camOrg, baseCell, sig);
+    uint slot = hashCell(qPos, n, camOrg, baseCell, sig);
     for (uint probe = 0u; probe < 4u; probe++)
     {
         uint idx = (slot + probe) & HASH_MASK;
         uint k = hashKeys[idx];
         if (k == sig)
         {
-            uint b = idx * 4u;
-            if (hashRadiance[b + 3u] > 0.05)
+            uint bOff = idx * 4u;
+            if (hashRadiance[bOff + 3u] > 0.05)
             {
-                outRad = float3(hashRadiance[b], hashRadiance[b + 1u], hashRadiance[b + 2u]);
+                outRad = float3(hashRadiance[bOff], hashRadiance[bOff + 1u], hashRadiance[bOff + 2u]);
                 return true;
             }
             outRad = float3(0.0);
@@ -382,8 +464,8 @@ float shadowTransmittanceGi(float3 o, float3 d, float tmax)
     return 0.0;
 }
 
-// Fast 8-step screen-space depth trace against current internal G-Buffer, reading previous
-// stabilized lighting at the hit pixel.
+// Fast 8-step screen-space depth trace with 2-step binary midpoint refinement and motion-vector
+// reprojection for previous-frame indirect/specular history.
 bool screenSpaceTrace(
     float3 origin,
     float3 dir,
@@ -397,8 +479,11 @@ bool screenSpaceTrace(
     out float3 outRad)
 {
     outRad = float3(0.0);
+    float tPrev = 0.0;
     float t = max(baseCell * 0.35, 0.02) * (0.5 + jitter);
     float stepMul = 1.55;
+    int iw = int(w);
+    int ih = int(h);
     for (uint s = 0u; s < 8u; s++)
     {
         float3 pt = origin + dir * t;
@@ -416,13 +501,49 @@ bool screenSpaceTrace(
             float thick = max(t * 0.35, baseCell * 0.75);
             if (dz > 0.01 && dz < thick && dot(hG.xyz, dir) < 0.15)
             {
-                float3 rad = prevDirect.Load(int3(ip, 0)).rgb + prevIndirect.Load(int3(ip, 0)).rgb;
+                // 2-step binary midpoint refinement for accurate surface hit location.
+                float lo = tPrev;
+                float hi = t;
+                int2 bestIp = ip;
+                for (uint r = 0u; r < 2u; r++)
+                {
+                    float mid = 0.5 * (lo + hi);
+                    float2 msp;
+                    float mZ;
+                    if (projectCurScreen(origin + dir * mid, w, h, aspect, tanHalf, msp, mZ))
+                    {
+                        int2 mip = int2(int(msp.x), int(msp.y));
+                        uint2 mId = curIds.Load(int3(mip, 0));
+                        if (mId.x != 0u)
+                        {
+                            float mBufZ = curGuide.Load(int3(mip, 0)).w;
+                            if (mZ - mBufZ > 0.005)
+                            {
+                                hi = mid;
+                                bestIp = mip;
+                                continue;
+                            }
+                        }
+                    }
+                    lo = mid;
+                }
+                // `prevDirect` and `prevEmissive` are current-frame lighting at `bestIp`;
+                // `prevIndirect` and `prevSpec` are previous-frame history, so reproject by motion.
+                uint hitPx = uint(bestIp.y) * uint(iw) + uint(bestIp.x);
+                float2 mv = (params[3u] != 0u)
+                    ? float2(curMotion[2u * hitPx], curMotion[2u * hitPx + 1u])
+                    : float2(0.0);
+                int2 prevIp = int2(
+                    clamp(int(round(float(bestIp.x) + mv.x)), 0, iw - 1),
+                    clamp(int(round(float(bestIp.y) + mv.y)), 0, ih - 1));
+                float3 rad = prevDirect.Load(int3(bestIp, 0)).rgb + prevIndirect.Load(int3(prevIp, 0)).rgb;
                 if (includeEmissiveAndSpec)
-                    rad += prevSpec.Load(int3(ip, 0)).rgb + prevEmissive.Load(int3(ip, 0)).rgb;
+                    rad += prevSpec.Load(int3(prevIp, 0)).rgb + prevEmissive.Load(int3(bestIp, 0)).rgb;
                 outRad = rad;
                 return true;
             }
         }
+        tPrev = t;
         t *= stepMul;
     }
     return false;
@@ -547,8 +668,27 @@ float3 shadeOpaqueHit(
     uint seed)
 {
     float3 cachedIndirect = float3(0.0);
+    bool cacheHit = false;
     if (useHashCache)
-        hashQuery(hitP, hitN, camOrg, baseCell, cachedIndirect);
+    {
+        float2 hj = float2(hash01(seed + 131u), hash01(seed + 173u));
+        cacheHit = hashQuery(hitP, hitN, camOrg, baseCell, hj, cachedIndirect);
+    }
+    // Cold-cache outdoor sky bounce: when no area emitters exist and the hash cache has not
+    // yet converged for this cell, trace 1 cosine-hemisphere sky visibility ray so frame-1
+    // secondary bounces still receive physical HDRI sky lighting without double-counting later.
+    if (!cacheHit && params[6u] == 0u)
+    {
+        bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
+        float3 skyCol = float3(pf(14u), pf(15u), pf(16u));
+        if (hasEnv || any(skyCol > float3(0.0)))
+        {
+            float3 wiSky = cosineHemisphere(hash01(seed + 197u), hash01(seed + 223u), hitN);
+            float trSky = shadowTransmittanceGi(hitP + nOut * 1.0e-3, wiSky, 1.0e30);
+            if (trSky > 0.0)
+                cachedIndirect = (hasEnv ? envRadiance(wiSky) : skyCol) * trSky;
+        }
+    }
     return shadeOpaqueHitIndirect(
         instIdx, hitP, nOut, hitN, hitAlb, hitEm, hitMetal,
         cachedIndirect, includeEmission, seed);
@@ -644,19 +784,36 @@ float3 traceRtBounce(
     float3 hitN = outside ? ns : -ns;
 
     float3 hitAlb = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
+    float3 hitEm = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]);
+    float hitMetal = materials[mi + 6u];
     uint texBase = uint(materials[mi + 10u]);
-    if (texBase > 0u)
+    uint texMR = uint(materials[mi + 11u]);
+    uint texEm = uint(materials[mi + 12u]);
+    if (texBase > 0u || texMR > 0u || texEm > 0u)
     {
         float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
         float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
         float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
         float2 uv = b0 * uv0 + b1 * uv1 + b2 * uv2;
-        hitAlb *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
-            .SampleLevel(texHeap.linearSampler, uv, 2.0)
-            .rgb;
+        if (texBase > 0u)
+        {
+            hitAlb *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
+                .SampleLevel(texHeap.linearSampler, uv, 2.0)
+                .rgb;
+        }
+        if (texMR > 0u)
+        {
+            hitMetal *= texHeap.textures[NonUniformResourceIndex(texMR - 1u)]
+                .SampleLevel(texHeap.linearSampler, uv, 2.0)
+                .z;
+        }
+        if (texEm > 0u)
+        {
+            hitEm *= texHeap.textures[NonUniformResourceIndex(texEm - 1u)]
+                .SampleLevel(texHeap.linearSampler, uv, 2.0)
+                .rgb;
+        }
     }
-    float3 hitEm = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]);
-    float hitMetal = materials[mi + 6u];
 
     return shadeOpaqueHit(
         instIdx, hitP, nOut, hitN, hitAlb, hitEm, hitMetal,
@@ -746,20 +903,39 @@ float3 traceSpecularChain(
         float3 nFace = outside ? ns : -ns;
 
         float3 hitAlb = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
+        float3 hitEm = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]);
+        float hitMetal = materials[mi + 6u];
+        float hitRough = materials[mi + 7u];
         uint texBase = uint(materials[mi + 10u]);
-        if (texBase > 0u)
+        uint texMR = uint(materials[mi + 11u]);
+        uint texEm = uint(materials[mi + 12u]);
+        if (texBase > 0u || texMR > 0u || texEm > 0u)
         {
             float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
             float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
             float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
             float2 uv = b0 * uv0 + b1 * uv1 + b2 * uv2;
-            hitAlb *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
-                .SampleLevel(texHeap.linearSampler, uv, 2.0)
-                .rgb;
+            if (texBase > 0u)
+            {
+                hitAlb *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
+                    .SampleLevel(texHeap.linearSampler, uv, 2.0)
+                    .rgb;
+            }
+            if (texMR > 0u)
+            {
+                float2 hRM = texHeap.textures[NonUniformResourceIndex(texMR - 1u)]
+                    .SampleLevel(texHeap.linearSampler, uv, 2.0)
+                    .yz;
+                hitRough *= hRM.x;
+                hitMetal *= hRM.y;
+            }
+            if (texEm > 0u)
+            {
+                hitEm *= texHeap.textures[NonUniformResourceIndex(texEm - 1u)]
+                    .SampleLevel(texHeap.linearSampler, uv, 2.0)
+                    .rgb;
+            }
         }
-        float3 hitEm = float3(materials[mi + 3u], materials[mi + 4u], materials[mi + 5u]);
-        float hitMetal = materials[mi + 6u];
-        float hitRough = materials[mi + 7u];
         float hitTrans = materials[mi + 8u];
         float hitIor = max(materials[mi + 9u], 1.001);
         uint bSeed = seed + bounce * 97u;
@@ -769,8 +945,9 @@ float3 traceSpecularChain(
         {
             float eta = outside ? hitIor : (1.0 / hitIor);
             float3 woHit = -curDir;
+            float hitAlpha = max(hitRough * hitRough, 1.0e-3);
             float3 hHit = hitRough > 0.02
-                ? sampleGgxHalf(nFace, max(hitRough * hitRough, 1.0e-3), hash01(bSeed + 31u), hash01(bSeed + 47u))
+                ? sampleVndfWorld(woHit, nFace, hitAlpha, hash01(bSeed + 31u), hash01(bSeed + 47u))
                 : nFace;
             if (dot(woHit, hHit) <= 0.0)
                 hHit = nFace;
@@ -813,13 +990,19 @@ float3 traceSpecularChain(
         if (hitMetal > 0.7 && hitRough < 0.35 && bounce < 7u)
         {
             float3 woHit = -curDir;
+            float hitAlpha = max(hitRough * hitRough, 1.0e-3);
             float3 hHit = hitRough > 0.02
-                ? sampleGgxHalf(nFace, max(hitRough * hitRough, 1.0e-3), hash01(bSeed + 31u), hash01(bSeed + 47u))
+                ? sampleVndfWorld(woHit, nFace, hitAlpha, hash01(bSeed + 31u), hash01(bSeed + 47u))
                 : nFace;
             float3 refl = normalize(reflect(curDir, hHit));
             if (dot(refl, ngFace) <= 0.0)
                 refl = normalize(reflect(curDir, ngFace));
-            thr *= schlick(hitAlb, max(dot(woHit, hHit), 0.0));
+            float wiN = max(dot(refl, nFace), 1.0e-4);
+            float gTerm = hitRough > 0.02 ? G1(wiN, hitAlpha) : 1.0;
+            float3 msF = (params[10u] != 0u && hitRough > 0.02)
+                ? (1.0 + hitAlb * (1.0 / max(ggxAlbedo(max(dot(woHit, nFace), 1.0e-4), hitAlpha), 0.05) - 1.0))
+                : float3(1.0);
+            thr *= schlick(hitAlb, max(dot(woHit, hHit), 0.0)) * gTerm * msF;
             curDir = refl;
             curOrg = hitP + ngFace * 1.0e-3;
             continue;
@@ -832,7 +1015,8 @@ float3 traceSpecularChain(
         // Surfaces occluded by glass/mirrors never get primary-camera hash deposits, so fill
         // cache misses (and refresh 25% of hits) via 1 cheap cosine-hemisphere GI bounce.
         float3 cachedIndirect = float3(0.0);
-        bool cacheHit = useHashCache && hashQuery(hitP, nFace, camOrg, baseCell, cachedIndirect);
+        float2 hj = float2(hash01(bSeed + 61u), hash01(bSeed + 67u));
+        bool cacheHit = useHashCache && hashQuery(hitP, nFace, camOrg, baseCell, hj, cachedIndirect);
         if (!cacheHit || (useHashCache && hash01(bSeed + 71u) < 0.25))
         {
             float3 wiBg = cosineHemisphere(hash01(bSeed + 79u), hash01(bSeed + 83u), nFace);
@@ -899,8 +1083,9 @@ float evalGtao(
         return 1.0;
 
     float invR2 = 1.0 / (aoRadius * aoRadius);
-    float rot = hash01(seed + 503u);
-    float stepJit = 0.65 + 0.35 * hash01(seed + 547u);
+    float2 aoBn = stBlueNoise2(tid, params[4u], 5u);
+    float rot = aoBn.x;
+    float stepJit = 0.65 + 0.35 * aoBn.y;
     float occSum = 0.0;
 
     // Precompute linear per-pixel unnormalized world ray basis:
@@ -1019,11 +1204,20 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     float3 albedo = float3(albedoDepth[4u * pixel], albedoDepth[4u * pixel + 1u], albedoDepth[4u * pixel + 2u]);
     uint matIdx = hid.y - 1u;
     uint mi = matIdx * 36u;
+    float4 prevS = texSpecOut[tid.xy];
     float metallic = materials[mi + 6u];
     float rough = materials[mi + 7u];
+    if (prevS.a >= 0.0)
+    {
+        uint code = uint(round(prevS.a));
+        float sr = float(code & 63u) * (1.0 / 63.0);
+        rough = sr * sr;
+        metallic = float((code >> 6u) & 31u) * (1.0 / 31.0);
+    }
     float transmission = materials[mi + 8u];
     float ior = max(materials[mi + 9u], 1.001);
     float coat = materials[mi + 15u];
+    float coatRough = materials[mi + 16u];
     float volDensity = materials[mi + 31u];
     float4 prevI = texIndirectOut[tid.xy];
     float giW = prevI.w;
@@ -1037,29 +1231,46 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     float maxRad = pf(54u);
     float aoRadius = max(pf(56u), 0.05);
     float aoStrength = clamp(pf(57u), 0.0, 2.0);
+    bool multiscatter = (params[10u] != 0u);
 
-    uint seed = pixel * 747796405u ^ (params[4u] * 2654435761u) ^ 1337u;
+    uint frameIdx = params[4u];
+    uint seed = pixel * 747796405u ^ (frameIdx * 2654435761u) ^ 1337u;
     float3 giOrigin = p + n * max(baseCell * 0.05, 2.0e-3);
 
     float woN = max(dot(wo, n), 1.0e-4);
+    float baseAlpha = max(rough * rough, 1.0e-3);
+    float coatAlpha = max(coatRough * coatRough, 1.0e-3);
     float fSel = fresnelDielectric(woN, ior);
-    float kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSel);
+    float fSelEval = (multiscatter && transmission < 1.0)
+        ? (fSel * ggxAlbedo(woN, baseAlpha))
+        : fSel;
+    float coatP = coat * fresnelDielectric(woN, 1.5);
+    float coatAtten = (multiscatter && coat > 0.0)
+        ? (coatP * ggxAlbedo(woN, coatAlpha))
+        : coatP;
+    bool willTraceSpec = useSpec && (rough < 0.45 || metallic > 0.25 || coat > 0.1 || transmission > 0.01);
+    float kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSelEval) * (1.0 - coatAtten);
+    // Rough matte dielectrics do not trace a separate specular GI ray; fold their diffuse-like
+    // dielectric Fresnel bounce into the single hemisphere sample so rough walls conserve energy.
+    float3 diffBrdfWeight = kD * albedo;
+    if (!willTraceSpec && transmission < 0.01)
+        diffBrdfWeight += float3((1.0 - metallic) * fSelEval * (1.0 - coatAtten));
 
     // 1. Diffuse GI (1 cosine-weighted hemisphere ray -> Hybrid Screen-Space + Hardware RayQuery + Hash Cache).
     // Skip on pure specular/glass/volume-water pixels where diffuse GI is already composited or zero.
     float3 indirectDiffuse = float3(0.0);
-    if (kD > 1.0e-3 && giW > 1.0e-3 && volDensity <= 0.0)
+    if (any(diffBrdfWeight > float3(1.0e-3)) && giW > 1.0e-3 && volDensity <= 0.0)
     {
-        float u1 = hash01(seed + 1u);
-        float u2 = hash01(seed + 7u);
-        float3 wiDiff = cosineHemisphere(u1, u2, n);
+        float2 bnDiff = stBlueNoise2(tid.xy, frameIdx, 0u);
+        float3 wiDiff = cosineHemisphere(bnDiff.x, bnDiff.y, n);
 
         float3 incomingDiff = float3(0.0);
         bool ssHit = false;
         if (useSS)
         {
+            float2 bnSs = stBlueNoise2(tid.xy, frameIdx, 1u);
             ssHit = screenSpaceTrace(
-                giOrigin, wiDiff, float(w), float(h), aspect, tanHalf, baseCell, false, hash01(seed + 3u), incomingDiff);
+                giOrigin, wiDiff, float(w), float(h), aspect, tanHalf, baseCell, false, bnSs.x, incomingDiff);
         }
         if (!ssHit)
         {
@@ -1072,7 +1283,7 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
         if (useCache)
             hashDeposit(p, n, camOrg, baseCell, incomingDiff);
 
-        indirectDiffuse = kD * albedo * incomingDiff;
+        indirectDiffuse = diffBrdfWeight * incomingDiff;
     }
     float sssMat = materials[mi + 24u];
     // Real-time Hardware RayQuery backlit subsurface transmission (flows through SVGF for smooth glow).
@@ -1171,34 +1382,46 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     float3 finalInd = prevI.rgb + giW * indirectDiffuse;
     texIndirectOut[tid.xy] = float4(finalInd, 0.0);
 
-    // 2. Glossy / Metallic / Clearcoat / Glass Specular Reflections.
+    // 2. Glossy / Metallic / Clearcoat / Glass Specular Reflections (Heitz VNDF + exact multiscatter).
     float3 addedSpec = float3(0.0);
-    float coatRough = materials[mi + 16u];
     float effRough = (coat > 0.35) ? min(rough, coatRough) : rough;
     float alpha = max(effRough * effRough, 1.0e-3);
-    if (useSpec && (rough < 0.45 || metallic > 0.25 || coat > 0.1 || transmission > 0.01))
+    float specMaxRad = maxRad > 0.0 ? maxRad * 4.0 : 0.0;
+    if (willTraceSpec)
     {
-        float3 wiSpec = (effRough < 0.025)
-            ? normalize(reflect(-wo, n))
-            : sampleGgxReflection(wo, n, alpha, hash01(seed + 41u), hash01(seed + 73u));
-        if (dot(wiSpec, n) > 0.0)
+        float2 bnSpec = stBlueNoise2(tid.xy, frameIdx, 2u);
+        float3 hSpec = (effRough < 0.025)
+            ? n
+            : sampleVndfWorld(wo, n, alpha, bnSpec.x, bnSpec.y);
+        float3 wiSpec = normalize(reflect(-wo, hSpec));
+        float wiN = dot(wiSpec, n);
+        if (wiN > 0.0)
         {
             float3 specRad = float3(0.0);
             bool ssrHit = false;
             if (useSS && transmission < 0.05)
             {
+                float2 bnSsr = stBlueNoise2(tid.xy, frameIdx, 3u);
                 ssrHit = screenSpaceTrace(
-                    giOrigin, wiSpec, float(w), float(h), aspect, tanHalf, baseCell, true, hash01(seed + 59u), specRad);
+                    giOrigin, wiSpec, float(w), float(h), aspect, tanHalf, baseCell, true, bnSsr.x, specRad);
             }
             if (!ssrHit)
             {
                 specRad = traceSpecularChain(
                     giOrigin, wiSpec, float3(1.0), camOrg, baseCell, useCache, seed + 89u);
             }
-            specRad = clampFirefly(max(specRad, float3(0.0)), maxRad);
-            float coatF = coat * fresnelDielectric(woN, 1.5);
-            float3 baseF = lerp(float3(fSel), schlick(albedo, woN), metallic) * (1.0 - rough * 0.45);
-            float3 F = clamp(baseF + float3(coatF * (1.0 - coatRough * 0.45)), float3(0.0), float3(1.0));
+            specRad = clampFirefly(max(specRad, float3(0.0)), specMaxRad);
+            float woh = max(dot(wo, hSpec), 1.0e-4);
+            float gBase = (rough < 0.025) ? 1.0 : G1(wiN, baseAlpha);
+            float gCoat = (coatRough < 0.025) ? 1.0 : G1(wiN, coatAlpha);
+            float3 msCond = (multiscatter && metallic > 0.0 && rough >= 0.025)
+                ? (1.0 + albedo * (1.0 / max(ggxAlbedo(woN, baseAlpha), 0.05) - 1.0))
+                : float3(1.0);
+            float3 fDiel = float3(fresnelDielectric(woh, ior));
+            float3 fCond = schlick(albedo, woh) * msCond;
+            float3 baseWeight = lerp(fDiel, fCond, metallic) * gBase * (1.0 - coatAtten);
+            float coatWeight = coat * fresnelDielectric(woh, 1.5) * gCoat;
+            float3 F = baseWeight + float3(coatWeight);
             // Lagarde 2014 specular occlusion prevents bright specular leaking inside occluded crevices.
             float specAo = gtao < 0.999
                 ? lerp(1.0, saturate(pow(woN + gtao, exp2(-16.0 * effRough - 1.0)) - 1.0 + gtao), clamp(aoStrength * 0.65, 0.0, 1.0))
@@ -1210,8 +1433,9 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     // 3. Physical Dielectric Glass Refraction / Transmission (multi-bounce Snell + TIR + Hash GI).
     if (transmission > 0.001 && metallic < 0.999)
     {
+        float2 bnTr = stBlueNoise2(tid.xy, frameIdx, 4u);
         float3 hT = (rough > 0.02)
-            ? sampleGgxHalf(n, alpha, hash01(seed + 101u), hash01(seed + 137u))
+            ? sampleVndfWorld(wo, n, baseAlpha, bnTr.x, bnTr.y)
             : n;
         if (dot(wo, hT) <= 0.0)
             hT = n;
@@ -1232,15 +1456,14 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
             float3 transThr = albedo * (1.0 - metallic) * transmission * (1.0 - fEntry) * (r * r);
             float3 transRad = traceSpecularChain(
                 transOrg, wiTrans, transThr, camOrg, baseCell, useCache, seed + 193u);
-            addedSpec += clampFirefly(max(transRad, float3(0.0)), maxRad);
+            addedSpec += clampFirefly(max(transRad, float3(0.0)), specMaxRad);
         }
     }
 
     float3 finalSpecAdd = giW * addedSpec;
-    if (any(finalSpecAdd > float3(0.0)))
+    if (any(finalSpecAdd > float3(0.0)) || prevS.a != 0.0)
     {
-        float4 prevS = texSpecOut[tid.xy];
-        texSpecOut[tid.xy] = float4(prevS.rgb + finalSpecAdd, prevS.a);
+        texSpecOut[tid.xy] = float4(prevS.rgb + finalSpecAdd, 0.0);
     }
 
     // When neither SVGF nor upscaling will compose `beautyOut`/`lightingOut`, update them directly.

@@ -323,3 +323,285 @@ fn renders_cornell_box_1080p_hybrid_gi_at_realtime_frame_rate() {
         ts.total_gpu_ms
     );
 }
+
+#[test]
+fn ies_profile_shapes_aerion_point_light() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ctx) = metal_ctx() else { return };
+    use verion_scene::{
+        BaseBsdf, Camera, IesProfile, Instance, Light, LightExtra, Material, Mesh, Scene,
+    };
+
+    let downlight =
+        "IESNA:LM-63-2002\nTILT=NONE\n1 1000 1 4 1 1 2 0 0 0\n1 1 10\n0 20 40 90\n0\n100 50 0 0\n";
+    let profile = std::sync::Arc::new(IesProfile::parse(downlight).unwrap());
+    let frame = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    let mut scene = Scene::new();
+    let h = 4.0;
+    let mesh = scene.add_mesh(
+        Mesh::new(
+            vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]],
+            Some(vec![[0.0, 0.0, 1.0]; 4]),
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap(),
+    );
+    let mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [1.0; 3],
+            roughness: 1.0,
+            ior: 1.0,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        })
+        .unwrap();
+    let lid = scene.add_light(Light::Point {
+        position: [0.0, 0.0, 1.0],
+        color: [1.0; 3],
+        intensity: 40.0,
+    });
+    scene.set_light_extra(
+        lid,
+        LightExtra {
+            link_mask: 1,
+            ies: Some((profile, frame)),
+        },
+    );
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 3.0],
+        ],
+        ..Camera::default()
+    });
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let opts = RenderOptions::new(65, 65);
+    renderer.render(&rscene, &scene, opts).expect("render");
+    let img = renderer.read_beauty();
+    let center = img[32 * 65 + 32][0];
+    let outer = img[32 * 65 + 60][0];
+    assert!(
+        center.is_finite() && outer.is_finite(),
+        "IES evaluation produced non-finite values: center={center} outer={outer}"
+    );
+    assert!(
+        center > 1.0 && outer < center * 0.05,
+        "IES narrow downlight should illuminate center and cut off outer cone: center={center} outer={outer}"
+    );
+}
+
+#[test]
+fn textured_metallic_roughness_drives_aerion_gi_reflections() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ctx) = metal_ctx() else { return };
+    use verion_scene::{BaseBsdf, Camera, Image, Instance, Light, Material, Mesh, Scene};
+
+    let mut scene = Scene::new();
+    // 2x1 MR texture: left texel = smooth mirror metal (G=rough=0.0, B=metal=1.0),
+    // right texel = rough dielectric (G=rough=1.0, B=metal=0.0).
+    let mr_img = scene.add_image(Image::new(2, 1, vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]).unwrap());
+    let h = 2.0;
+    let mesh = scene.add_mesh(
+        Mesh::new(
+            vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]],
+            Some(vec![[0.0, 0.0, 1.0]; 4]),
+            Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap(),
+    );
+    // Scalar factors are BOTH 1.0; only the MR texture makes the left half a smooth mirror!
+    let mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.9, 0.9, 0.9],
+            metallic: 1.0,
+            roughness: 1.0,
+            metallic_roughness_texture: Some(mr_img),
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        })
+        .unwrap();
+    // Bright emissive card behind the camera so only a mirror reflects it cleanly;
+    // keep sky black so rough half stays darker than the mirror reflection of the card.
+    let card = scene.add_mesh(
+        Mesh::new(
+            vec![
+                [-4.0, -4.0, 6.0],
+                [4.0, -4.0, 6.0],
+                [4.0, 4.0, 6.0],
+                [-4.0, 4.0, 6.0],
+            ],
+            Some(vec![[0.0, 0.0, -1.0]; 4]),
+            None,
+            vec![0, 2, 1, 0, 3, 2],
+        )
+        .unwrap(),
+    );
+    let card_mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.0; 3],
+            emission: [6.0, 6.0, 6.0],
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh: card,
+            material: card_mat,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        })
+        .unwrap();
+    scene.add_light(Light::Environment { color: [0.0; 3] });
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 3.0],
+        ],
+        ..Camera::default()
+    });
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(64, 64);
+    opts.gi.enabled = true;
+    opts.gi.specular_reflections = true;
+    opts.gi.ambient_occlusion = false;
+    opts.temporal.enabled = true;
+    opts.temporal.atrous_iterations = 0;
+    for _ in 0..4 {
+        renderer.render(&rscene, &scene, opts).expect("render");
+    }
+    let img = renderer.read_beauty();
+    let mirror_half = region_mean(&img, 64, 8, 24, 24, 40)[0];
+    let matte_half = region_mean(&img, 64, 40, 24, 56, 40)[0];
+    assert!(
+        mirror_half > 2.0 && mirror_half > matte_half * 1.5,
+        "textured MR smooth metallic half should reflect bright card in gi_trace: mirror={mirror_half:.3} matte={matte_half:.3}"
+    );
+}
+
+#[test]
+fn svgf_albedo_demodulation_preserves_high_frequency_texture_sharpness() {
+    let _guard = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ctx) = metal_ctx() else { return };
+    use verion_scene::{BaseBsdf, Camera, Image, Instance, Light, Material, Mesh, Scene};
+
+    let mut scene = Scene::new();
+    // 16x16 crisp black/white checkerboard texture.
+    let mut pixels = Vec::with_capacity(16 * 16);
+    for y in 0..16 {
+        for x in 0..16 {
+            let v = if (x + y) % 2 == 0 { 0.9 } else { 0.1 };
+            pixels.push([v, v, v]);
+        }
+    }
+    let checker = scene.add_image(Image::new(16, 16, pixels).unwrap());
+    let h = 2.0;
+    let mesh = scene.add_mesh(
+        Mesh::new(
+            vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]],
+            Some(vec![[0.0, 0.0, 1.0]; 4]),
+            Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap(),
+    );
+    let mat = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [1.0; 3],
+            base_color_texture: Some(checker),
+            roughness: 1.0,
+            ior: 1.0,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    scene
+        .add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        })
+        .unwrap();
+    scene.add_light(Light::Directional {
+        direction: [0.0, 0.0, -1.0],
+        color: [1.0; 3],
+        intensity: std::f32::consts::PI,
+    });
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 3.0],
+        ],
+        ..Camera::default()
+    });
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(64, 64);
+    opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 8,
+        atrous_iterations: 3,
+        render_scale: 1.0,
+    };
+    opts.gi.enabled = true;
+    opts.gi.ambient_occlusion = false;
+    for _ in 0..4 {
+        renderer.render(&rscene, &scene, opts).expect("render");
+    }
+    let img = renderer.read_beauty();
+    let mut lo = f32::INFINITY;
+    let mut hi = 0.0f32;
+    for y in 16..48 {
+        for x in 16..48 {
+            let v = img[y * 64 + x][0];
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    // Without albedo demodulation, 3 A-Trous passes blur a 2-4px checkerboard heavily.
+    assert!(
+        hi - lo > 0.55,
+        "SVGF A-Trous blurred high-frequency checkerboard texture: lo={lo:.3} hi={hi:.3}"
+    );
+}

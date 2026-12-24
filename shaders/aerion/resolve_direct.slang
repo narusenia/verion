@@ -227,15 +227,27 @@ float2 clampBary(float2 b)
 float albedoAt(uint i) { return asfloat(lights[params[5u] * 16u + i]); }
 uint recvMask(uint inst) { return lights[params[5u] * 16u + ALBEDO_WORDS + 2u * inst]; }
 
+// IES profile at word offset `po` of `lights`: nine frame floats (rows x, y, z of the light's
+// world frame), then 361 horizontal rows of 181 vertical samples at one degree. `d` points from
+// the light. Matches `shaders/include/pt_core.slang`.
 float iesFactor(uint po, float3 d)
 {
-    uint n = lights[po];
-    if (n == 0u)
-        return 1.0;
-    float x = clamp(acos(clamp(-d.y, -1.0, 1.0)) / PI, 0.0, 1.0) * float(n - 1u);
-    uint i = min(uint(x), n - 2u);
-    float t = x - float(i);
-    return lerp(asfloat(lights[po + 1u + i]), asfloat(lights[po + 2u + i]), t);
+    float3 l = float3(
+        dot(d, float3(asfloat(lights[po]), asfloat(lights[po + 1u]), asfloat(lights[po + 2u]))),
+        dot(d, float3(asfloat(lights[po + 3u]), asfloat(lights[po + 4u]), asfloat(lights[po + 5u]))),
+        dot(d, float3(asfloat(lights[po + 6u]), asfloat(lights[po + 7u]), asfloat(lights[po + 8u]))));
+    float th = degrees(acos(clamp(-l.z, -1.0, 1.0)));
+    float ph = (abs(l.x) + abs(l.y) > 1.0e-7) ? degrees(atan2(l.y, l.x)) : 0.0;
+    if (ph < 0.0)
+        ph += 360.0;
+    uint i = min(uint(th), 179u);
+    uint j = min(uint(ph), 359u);
+    float ft = th - float(i);
+    float fp = ph - float(j);
+    uint t = po + 9u;
+    float a0 = lerp(asfloat(lights[t + j * 181u + i]), asfloat(lights[t + j * 181u + i + 1u]), ft);
+    float a1 = lerp(asfloat(lights[t + (j + 1u) * 181u + i]), asfloat(lights[t + (j + 1u) * 181u + i + 1u]), ft);
+    return lerp(a0, a1, fp);
 }
 
 float3 envTexel(uint i, uint j)
@@ -250,9 +262,44 @@ float3 envRadiance(float3 d)
     uint h = params[8u];
     float u = atan2(d.x, -d.z) * (0.5 / PI) + 0.5;
     float v = acos(clamp(d.y, -1.0, 1.0)) / PI;
-    uint i = min(uint(u * float(w)), w - 1u);
-    uint j = min(uint(v * float(h)), h - 1u);
-    return envTexel(i, j);
+    float fx = u * float(w) - 0.5;
+    float fy = clamp(v * float(h) - 0.5, 0.0, float(h - 1u));
+    int i0 = int(floor(fx));
+    uint x0 = uint(((i0 % int(w)) + int(w)) % int(w));
+    uint x1 = (x0 + 1u) % w;
+    uint y0 = min(uint(floor(fy)), h - 1u);
+    uint y1 = min(y0 + 1u, h - 1u);
+    float tx = frac(fx);
+    float ty = fy - float(y0);
+    float3 c0 = lerp(envTexel(x0, y0), envTexel(x1, y0), tx);
+    float3 c1 = lerp(envTexel(x0, y1), envTexel(x1, y1), tx);
+    return lerp(c0, c1, ty);
+}
+
+float ignNoise(float2 p)
+{
+    return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+float2 stBlueNoise2(uint2 px, uint frame, uint dim)
+{
+    float f = float(frame & 63u);
+    float2 fp = float2(px) + float2(f * 5.588238, f * 1.618034);
+    float b0 = ignNoise(fp + float2(float(dim) * 17.0, float(dim) * 31.0));
+    float b1 = ignNoise(fp + float2(float(dim) * 43.0 + 11.0, float(dim) * 23.0 + 7.0));
+    float n = float((frame + dim * 13u) & 4095u);
+    return float2(frac(b0 + n * 0.7548776662), frac(b1 + n * 0.5698402910));
+}
+
+// Packs perceptual (rough, metallic) into an exact fp16 integer in [0, 2047] for `gi_trace`
+// when textured or promoted from a translucent layer; returns -1.0 when scalar material words suffice.
+float packRoughMetal(float rough, float metallic, bool active)
+{
+    if (!active)
+        return -1.0;
+    uint qr = uint(clamp(sqrt(saturate(rough)) * 63.0 + 0.5, 0.0, 63.0));
+    uint qm = uint(clamp(saturate(metallic) * 31.0 + 0.5, 0.0, 31.0));
+    return float(qm * 64u + qr);
 }
 
 uint sampleAlias(StructuredBuffer<float> table, uint base, uint n, float u)
@@ -1080,8 +1127,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
 
                 for (uint s = 0u; s < perTri; s++)
                 {
-                    float u1 = hash01(frameSeed + lo * 31u + s * 131u);
-                    float u2 = hash01(frameSeed + lo * 67u + s * 257u);
+                    float2 bn = stBlueNoise2(tid.xy, params[4u], lo * 8u + s);
+                    float u1 = bn.x;
+                    float u2 = bn.y;
                     float su = sqrt(u1);
                     float3 xl = a * (1.0 - su) + b * (su * (1.0 - u2)) + cTri * (su * u2);
                     float3 toL = xl - p;
@@ -1121,9 +1169,11 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             float invN = 1.0 / float(nSamples);
             for (uint s = 0u; s < nSamples; s++)
             {
-                float ue = hash01(frameSeed + s * 97u);
-                float u1 = hash01(frameSeed + s * 193u + 17u);
-                float u2 = hash01(frameSeed + s * 389u + 53u);
+                float2 bn0 = stBlueNoise2(tid.xy, params[4u], s * 2u);
+                float2 bn1 = stBlueNoise2(tid.xy, params[4u], s * 2u + 1u);
+                float ue = bn0.x;
+                float u1 = bn1.x;
+                float u2 = bn1.y;
                 uint lo = sampleAlias(emitCdf, 0u, emitterCount, ue);
                 uint e = lo * 16u;
                 if ((asuint(emitters[e + 14u]) & mask) == 0u)
@@ -1187,6 +1237,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     // 4. Noise-free multi-layer alpha compositing + Beer-Lambert water depth absorption via hardware
     // RayQuery for translucent primary hits. Zero cost on opaque pixels (`primOp >= 0.995`).
     float giWeight = 1.0;
+    bool hasTexturedRM = (texMR > 0u);
+    float packedRough = rough;
+    float packedMetal = metallic;
     if (primOp < 0.995)
     {
         bool isVolWater = (volDensity > 0.0 && outside);
@@ -1522,6 +1575,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 }
                 // For a volume water layer behind a thin cloud/wake, give reflections weight `remain_before`.
                 giWeight = (lVolDens > 0.0) ? lum(wL / max(opL, 1.0e-3)) : lum(wL);
+                hasTexturedRM = true;
+                packedRough = lRough;
+                packedMetal = lMetal;
                 promotedGuide = true;
             }
             if (lVolDens > 0.0 && lOut && opL < 0.995)
@@ -1558,7 +1614,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float visRatio = visTotal > 1.0e-6 ? clamp(visLit / visTotal, 0.0, 1.0) : 1.0;
     texDirectOut[tid.xy] = float4(directDiffuse, visRatio);
     texIndirectOut[tid.xy] = float4(indirectDiffuse, giWeight);
-    texSpecOut[tid.xy] = float4(specular, 0.0);
+    texSpecOut[tid.xy] = float4(specular, packRoughMetal(packedRough, packedMetal, hasTexturedRM));
     texEmissiveOut[tid.xy] = float4(emission, 0.0);
 
     if (writeLightingCompiled && writeLighting)

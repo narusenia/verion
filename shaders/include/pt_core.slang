@@ -321,7 +321,7 @@ float iesFactor(uint po, float3 d)
                       dot(d, float3(asfloat(lights[po + 3]), asfloat(lights[po + 4]), asfloat(lights[po + 5]))),
                       dot(d, float3(asfloat(lights[po + 6]), asfloat(lights[po + 7]), asfloat(lights[po + 8]))));
     float th = degrees(acos(clamp(-l.z, -1.0, 1.0)));
-    float ph = degrees(atan2(l.y, l.x));
+    float ph = (abs(l.x) + abs(l.y) > 1.0e-7) ? degrees(atan2(l.y, l.x)) : 0.0;
     if (ph < 0.0)
         ph += 360.0;
     uint i = min(uint(th), 179u);

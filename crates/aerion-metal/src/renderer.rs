@@ -1332,6 +1332,7 @@ impl AerionRenderer {
                     enc.setBuffer_offset_atIndex(Some(&cache.radiance), 0, 16);
                     enc.setBuffer_offset_atIndex(Some(&outs.raw_beauty), 0, 17);
                     enc.setBuffer_offset_atIndex(Some(&outs.raw_lighting), 0, 18);
+                    enc.setBuffer_offset_atIndex(Some(&cur.gbuf.motion), 0, 19);
                 }
                 rscene.textures().use_resources(&enc);
                 for blas in rscene.tlas().blases() {
@@ -1455,13 +1456,14 @@ impl AerionRenderer {
                         0.02f32.to_bits(),
                         0,
                     ];
-                    // SAFETY: buffer(0) and texture(0..9) match `svgf_atrous.metal`.
+                    // SAFETY: buffer(0..1) and texture(0..9) match `svgf_atrous.metal`.
                     unsafe {
                         enc.setBytes_length_atIndex(
                             NonNull::from(&aparams).cast(),
                             size_of_val(&aparams),
                             0,
                         );
+                        enc.setBuffer_offset_atIndex(Some(&cur.gbuf.albedo_depth), 0, 1);
                         enc.setTexture_atIndex(Some(&src.direct), 0);
                         enc.setTexture_atIndex(Some(&src.indirect), 1);
                         enc.setTexture_atIndex(Some(&src.spec), 2);

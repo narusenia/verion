@@ -19,6 +19,7 @@ RWTexture2D<float4> outDirect;
 RWTexture2D<float4> outIndirect;
 RWTexture2D<float4> outSpec;
 RWTexture2D<float4> outMoments;
+StructuredBuffer<float> albedoDepth;
 
 float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
@@ -55,8 +56,15 @@ void svgf_atrous(uint3 tid : SV_DispatchThreadID)
     float4 pG = guide.Load(int3(ip, 0));
     float3 pN = pG.xyz;
     float pZ = pG.w;
-    float pDirL = lum(pDir.rgb + pSpc.rgb);
-    float pIndL = hasIndirect ? lum(pInd.rgb) : 0.0;
+    uint pIdx = tid.y * w + tid.x;
+    float3 pAlb = float3(albedoDepth[4u * pIdx], albedoDepth[4u * pIdx + 1u], albedoDepth[4u * pIdx + 2u]);
+    bool useDemod = max(pAlb.x, max(pAlb.y, pAlb.z)) > 0.03;
+    float3 pDemod = useDemod ? max(pAlb, float3(0.05)) : float3(1.0);
+    float3 pInvDemod = float3(1.0) / pDemod;
+    float4 pDirIrr = float4(pDir.rgb * pInvDemod, pDir.a);
+    float4 pIndIrr = hasIndirect ? float4(pInd.rgb * pInvDemod, pInd.a) : float4(0.0);
+    float pDirL = lum(pDirIrr.rgb + pSpc.rgb);
+    float pIndL = hasIndirect ? lum(pIndIrr.rgb) : 0.0;
 
     // 5-tap cross smoothed center variance estimate.
     float varSum = 0.5 * pMom.w;
@@ -73,16 +81,19 @@ void svgf_atrous(uint3 tid : SV_DispatchThreadID)
         varW += 0.125;
     }
     float stdDev = sqrt(max(varSum / max(varW, 1.0e-5), 0.0));
+    // Scale variance into demodulated irradiance space so edge-stopping matches albedo-free energy.
+    float albLum = max(lum(pDemod), 0.15);
+    float stdDevIrr = useDemod ? (stdDev / albLum) : stdDev;
     static const float LOG2_E = 1.44269504;
-    float invDenomDir = LOG2_E / max(phiColor * stdDev, 0.02 * pDirL + 1.0e-3);
-    float invDenomInd = LOG2_E / max(phiColor * stdDev * 1.65, 0.22 * pIndL + 0.06);
+    float invDenomDir = LOG2_E / max(phiColor * stdDevIrr, 0.02 * pDirL + 1.0e-3);
+    float invDenomInd = LOG2_E / max(phiColor * stdDevIrr * 1.65, 0.22 * pIndL + 0.06);
     float invDenomDepth = LOG2_E / max(phiDepth * pZ * float(step), 1.0e-4);
 
     static const float gw[3] = { 0.25, 0.5, 0.25 };
     // Pre-seed center tap (dx=0, dy=0, kBase=0.25) so the 3x3 loop only runs extra work on neighbors.
-    float4 sumDir = 0.25 * pDir;
+    float4 sumDir = 0.25 * pDirIrr;
     float4 sumSpc = 0.25 * pSpc;
-    float4 sumInd = 0.25 * pInd;
+    float4 sumInd = 0.25 * pIndIrr;
     float sumVar = 0.0625 * pMom.w;
     float wDirSum = 0.25;
     float wIndSum = 0.25;
@@ -117,12 +128,21 @@ void svgf_atrous(uint3 tid : SV_DispatchThreadID)
             float nd32 = nd16 * nd16;
             float nd64 = nd32 * nd32;
 
+            float3 qInvDemod = float3(1.0);
+            if (useDemod)
+            {
+                uint qIdx = uint(ny) * w + uint(nx);
+                float3 qAlb = float3(albedoDepth[4u * qIdx], albedoDepth[4u * qIdx + 1u], albedoDepth[4u * qIdx + 2u]);
+                qInvDemod = float3(1.0) / max(qAlb, float3(0.05));
+            }
+
             float4 qDir = inDirect.Load(int3(nx, ny, 0));
+            float4 qDirIrr = float4(qDir.rgb * qInvDemod, qDir.a);
             float4 qSpc = inSpec.Load(int3(nx, ny, 0));
-            float wD = kBase * nd64 * exp2(-abs(pDirL - lum(qDir.rgb + qSpc.rgb)) * invDenomDir);
+            float wD = kBase * nd64 * exp2(-abs(pDirL - lum(qDirIrr.rgb + qSpc.rgb)) * invDenomDir);
             if (wD > 1.0e-6)
             {
-                sumDir += wD * qDir;
+                sumDir += wD * qDirIrr;
                 sumSpc += wD * qSpc;
                 wDirSum += wD;
                 sumVar += wD * wD * inMoments.Load(int3(nx, ny, 0)).w;
@@ -130,10 +150,11 @@ void svgf_atrous(uint3 tid : SV_DispatchThreadID)
             if (hasIndirect)
             {
                 float4 qInd = inIndirect.Load(int3(nx, ny, 0));
-                float wI = kBase * nd8 * exp2(-abs(pIndL - lum(qInd.rgb)) * invDenomInd);
+                float4 qIndIrr = float4(qInd.rgb * qInvDemod, qInd.a);
+                float wI = kBase * nd8 * exp2(-abs(pIndL - lum(qIndIrr.rgb)) * invDenomInd);
                 if (wI > 1.0e-6)
                 {
-                    sumInd += wI * qInd;
+                    sumInd += wI * qIndIrr;
                     wIndSum += wI;
                 }
             }
@@ -142,8 +163,12 @@ void svgf_atrous(uint3 tid : SV_DispatchThreadID)
 
     float invD = 1.0 / max(wDirSum, 1.0e-6);
     float invI = 1.0 / max(wIndSum, 1.0e-6);
-    outDirect[tid.xy] = sumDir * invD;
-    outIndirect[tid.xy] = hasIndirect ? (sumInd * invI) : float4(0.0);
+    float4 outD = sumDir * invD;
+    outD.rgb *= pDemod;
+    float4 outI = hasIndirect ? (sumInd * invI) : float4(0.0);
+    outI.rgb *= pDemod;
+    outDirect[tid.xy] = outD;
+    outIndirect[tid.xy] = outI;
     outSpec[tid.xy] = sumSpc * invD;
     outMoments[tid.xy] = float4(pMom.xyz, sumVar * invD * invD);
 }

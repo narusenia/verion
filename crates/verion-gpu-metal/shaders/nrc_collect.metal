@@ -1158,59 +1158,66 @@ uint recvMask_0(uint inst_3, KernelContext_0 thread* kernelContext_10)
 
 float iesFactor_0(uint po_0, float3 d_0, KernelContext_0 thread* kernelContext_11)
 {
-
-
+    float _S98 = dot(d_0, float3((as_type<float>((kernelContext_11->lights_0[po_0]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 1U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 2U])))));
+    float _S99 = dot(d_0, float3((as_type<float>((kernelContext_11->lights_0[po_0 + 3U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 4U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 5U])))));
 
     float th_0 = degrees_0(acos(clamp(- dot(d_0, float3((as_type<float>((kernelContext_11->lights_0[po_0 + 6U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 7U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 8U]))))), -1.0f, 1.0f)));
-    float ph_0 = degrees_0(atan2(dot(d_0, float3((as_type<float>((kernelContext_11->lights_0[po_0 + 3U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 4U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 5U]))))), dot(d_0, float3((as_type<float>((kernelContext_11->lights_0[po_0]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 1U]))), (as_type<float>((kernelContext_11->lights_0[po_0 + 2U])))))));
 
-#line 324
-    float ph_1;
-    if(ph_0 < 0.0f)
+#line 323
+    float ph_0;
+    if((abs(_S98) + abs(_S99)) > 1.00000001168609742e-07f)
     {
 
-#line 325
-        ph_1 = ph_0 + 360.0f;
+#line 324
+        ph_0 = degrees_0(atan2(_S99, _S98));
 
-#line 325
+#line 324
     }
     else
     {
 
+#line 324
+        ph_0 = 0.0f;
+
+#line 324
+    }
+    if(ph_0 < 0.0f)
+    {
+
 #line 325
-        ph_1 = ph_0;
+        ph_0 = ph_0 + 360.0f;
 
 #line 325
     }
 
-    uint _S98 = min(uint(th_0), 179U);
-    uint _S99 = min(uint(ph_1), 359U);
-    float ft_0 = th_0 - float(_S98);
+    uint _S100 = min(uint(th_0), 179U);
+    uint _S101 = min(uint(ph_0), 359U);
+    float ft_0 = th_0 - float(_S100);
 
     uint t_3 = po_0 + 9U;
-    uint _S100 = t_3 + _S99 * 181U + _S98;
-    uint _S101 = t_3 + (_S99 + 1U) * 181U + _S98;
-    return mix(mix((as_type<float>((kernelContext_11->lights_0[_S100]))), (as_type<float>((kernelContext_11->lights_0[_S100 + 1U]))), ft_0), mix((as_type<float>((kernelContext_11->lights_0[_S101]))), (as_type<float>((kernelContext_11->lights_0[_S101 + 1U]))), ft_0), ph_1 - float(_S99));
+    uint _S102 = t_3 + _S101 * 181U + _S100;
+    uint _S103 = t_3 + (_S101 + 1U) * 181U + _S100;
+    return mix(mix((as_type<float>((kernelContext_11->lights_0[_S102]))), (as_type<float>((kernelContext_11->lights_0[_S102 + 1U]))), ft_0), mix((as_type<float>((kernelContext_11->lights_0[_S103]))), (as_type<float>((kernelContext_11->lights_0[_S103 + 1U]))), ft_0), ph_0 - float(_S101));
 }
 
 
 #line 698
 float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_1, KernelContext_0 thread* kernelContext_12)
 {
-    uint _S102 = instIdx_0 * 16U;
+    uint _S104 = instIdx_0 * 16U;
 
 #line 700
-    uint mi_1 = kernelContext_12->instances_0[_S102 + 2U] * 36U;
+    uint mi_1 = kernelContext_12->instances_0[_S104 + 2U] * 36U;
     float op_0 = kernelContext_12->materials_0[mi_1 + 22U];
     uint tex_1 = uint(kernelContext_12->materials_0[mi_1 + 23U]);
 
 #line 702
-    bool _S103;
+    bool _S105;
     if(tex_1 > 0U)
     {
 
 #line 703
-        _S103 = op_0 > 0.0f;
+        _S105 = op_0 > 0.0f;
 
 #line 703
     }
@@ -1218,7 +1225,7 @@ float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_1, KernelContext_0 th
     {
 
 #line 703
-        _S103 = false;
+        _S105 = false;
 
 #line 703
     }
@@ -1227,19 +1234,19 @@ float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_1, KernelContext_0 th
     float op_1;
 
 #line 703
-    if(_S103)
+    if(_S105)
     {
-        uint tri_1 = kernelContext_12->instances_0[_S102 + 1U] + 3U * prim_1;
-        uint vo_1 = kernelContext_12->instances_0[_S102];
+        uint tri_1 = kernelContext_12->instances_0[_S104 + 1U] + 3U * prim_1;
+        uint vo_1 = kernelContext_12->instances_0[_S104];
         float2 uv0_1 = float2(kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[tri_1] + vo_1)], kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[tri_1] + vo_1) + 1U]);
-        uint _S104 = tri_1 + 1U;
-        uint _S105 = tri_1 + 2U;
+        uint _S106 = tri_1 + 1U;
+        uint _S107 = tri_1 + 2U;
 
 #line 709
-        float3 _S106 = sampleTexture_0(tex_1 - 1U, uv0_1 + float2(bary_1.x)  * (float2(kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S104] + vo_1)], kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S104] + vo_1) + 1U]) - uv0_1) + float2(bary_1.y)  * (float2(kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S105] + vo_1)], kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S105] + vo_1) + 1U]) - uv0_1), 0.0f, kernelContext_12);
+        float3 _S108 = sampleTexture_0(tex_1 - 1U, uv0_1 + float2(bary_1.x)  * (float2(kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S106] + vo_1)], kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S106] + vo_1) + 1U]) - uv0_1) + float2(bary_1.y)  * (float2(kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S107] + vo_1)], kernelContext_12->uvs_0[2U * (kernelContext_12->indices_0[_S107] + vo_1) + 1U]) - uv0_1), 0.0f, kernelContext_12);
 
 #line 709
-        op_1 = op_0 * _S106.x;
+        op_1 = op_0 * _S108.x;
 
 #line 703
     }
@@ -1260,16 +1267,16 @@ float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_1, KernelContext_0 th
 
 bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* kernelContext_13)
 {
-    bool _S107 = kernelContext_13->params_0[int(81)] == 0U;
+    bool _S109 = kernelContext_13->params_0[int(81)] == 0U;
 
 #line 719
     uint layer_0 = 0U;
 
 #line 719
-    float3 _S108 = o_0;
+    float3 _S110 = o_0;
 
 #line 719
-    float _S109 = tmax_0;
+    float _S111 = tmax_0;
     for(;;)
     {
 
@@ -1284,20 +1291,20 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
             break;
         }
         thread RayDesc_0 ray_1;
-        (&ray_1)->Origin_0 = _S108;
+        (&ray_1)->Origin_0 = _S110;
         (&ray_1)->Direction_0 = d_1;
         (&ray_1)->TMin_0 = 0.0f;
-        (&ray_1)->TMax_0 = _S109;
+        (&ray_1)->TMax_0 = _S111;
         thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_1;
         (&q_1)->reset({ (ray_1.Origin_0), (ray_1.Direction_0), (ray_1.TMin_0), (ray_1.TMax_0) }, (kernelContext_13->scene_0), (255U), _slang_ray_flags_to_intersection_params((5U)));
         for(;;)
         {
 
 #line 729
-            bool _S110 = ((&q_1)->next());
+            bool _S112 = ((&q_1)->next());
 
 #line 729
-            if(_S110)
+            if(_S112)
             {
             }
             else
@@ -1309,10 +1316,10 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
 
 #line 729
         }
-        uint _S111 = (_slang_committed_intersection_type_to_uint((&q_1)->get_committed_intersection_type()));
+        uint _S113 = (_slang_committed_intersection_type_to_uint((&q_1)->get_committed_intersection_type()));
 
 #line 730
-        if(_S111 != 1U)
+        if(_S113 != 1U)
         {
 
 #line 731
@@ -1320,7 +1327,7 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
         }
 
 #line 732
-        if(_S107)
+        if(_S109)
         {
 
 #line 733
@@ -1328,29 +1335,29 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
         }
 
 #line 734
-        uint _S112 = ((&q_1)->get_committed_instance_id());
+        uint _S114 = ((&q_1)->get_committed_instance_id());
 
 #line 734
-        uint _S113 = ((&q_1)->get_committed_primitive_id());
+        uint _S115 = ((&q_1)->get_committed_primitive_id());
 
 #line 734
-        float2 _S114 = ((&q_1)->get_committed_triangle_barycentric_coord());
+        float2 _S116 = ((&q_1)->get_committed_triangle_barycentric_coord());
 
 #line 734
-        float _S115 = opacityAt_0(_S112, _S113, _S114, kernelContext_13);
-        if(_S115 >= 1.0f)
+        float _S117 = opacityAt_0(_S114, _S115, _S116, kernelContext_13);
+        if(_S117 >= 1.0f)
         {
 
 #line 736
             return true;
         }
-        uint h_2 = (((((((as_type<uint>((_S108.x))) * 73856093U) ^ ((as_type<uint>((_S108.y))) * 19349663U)) ^ ((as_type<uint>((_S108.z))) * 83492791U)) ^ ((as_type<uint>((d_1.x))) * 2654435761U)) ^ ((as_type<uint>((d_1.y))) * 40503U)) ^ ((as_type<uint>((d_1.z))) * 2246822519U)) ^ (layer_0 * 3266489917U);
+        uint h_2 = (((((((as_type<uint>((_S110.x))) * 73856093U) ^ ((as_type<uint>((_S110.y))) * 19349663U)) ^ ((as_type<uint>((_S110.z))) * 83492791U)) ^ ((as_type<uint>((d_1.x))) * 2654435761U)) ^ ((as_type<uint>((d_1.y))) * 40503U)) ^ ((as_type<uint>((d_1.z))) * 2246822519U)) ^ (layer_0 * 3266489917U);
 
         uint h_3 = (h_2 ^ (h_2 >> 16U)) * 2146121005U;
 
         uint h_4 = (h_3 ^ (h_3 >> 15U)) * 2221713035U;
 
-        if((float((h_4 ^ (h_4 >> 16U)) >> 8U) * 5.9604644775390625e-08f) < _S115)
+        if((float((h_4 ^ (h_4 >> 16U)) >> 8U) * 5.9604644775390625e-08f) < _S117)
         {
 
 #line 745
@@ -1358,13 +1365,13 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
         }
 
 #line 746
-        float _S116 = ((&q_1)->get_committed_distance());
+        float _S118 = ((&q_1)->get_committed_distance());
 
 #line 746
-        float adv_0 = _S116 + 9.9999997473787516e-05f;
-        float3 _S117 = _S108 + d_1 * float3(adv_0) ;
-        float _S118 = _S109 - adv_0;
-        if(_S118 <= 0.0f)
+        float adv_0 = _S118 + 9.9999997473787516e-05f;
+        float3 _S119 = _S110 + d_1 * float3(adv_0) ;
+        float _S120 = _S111 - adv_0;
+        if(_S120 <= 0.0f)
         {
 
 #line 750
@@ -1375,10 +1382,10 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
         layer_0 = layer_0 + 1U;
 
 #line 720
-        _S108 = _S117;
+        _S110 = _S119;
 
 #line 720
-        _S109 = _S118;
+        _S111 = _S120;
 
 #line 720
     }
@@ -1392,19 +1399,19 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
 uint sampleAlias_0(float device* table_0, uint base_3, uint n_6, float u_1)
 {
     float x_1 = u_1 * float(n_6);
-    uint _S119 = min(uint(x_1), n_6 - 1U);
+    uint _S121 = min(uint(x_1), n_6 - 1U);
 
-    uint _S120 = base_3 + 2U * _S119;
-
-#line 423
-    uint _S121;
+    uint _S122 = base_3 + 2U * _S121;
 
 #line 423
-    if((x_1 - float(_S119)) < table_0[_S120])
+    uint _S123;
+
+#line 423
+    if((x_1 - float(_S121)) < table_0[_S122])
     {
 
 #line 423
-        _S121 = _S119;
+        _S123 = _S121;
 
 #line 423
     }
@@ -1412,13 +1419,13 @@ uint sampleAlias_0(float device* table_0, uint base_3, uint n_6, float u_1)
     {
 
 #line 423
-        _S121 = (as_type<uint>((table_0[_S120 + 1U])));
+        _S123 = (as_type<uint>((table_0[_S122 + 1U])));
 
 #line 423
     }
 
 #line 423
-    return _S121;
+    return _S123;
 }
 
 
@@ -1451,15 +1458,15 @@ float3 envSample_0(float u1_1, float u2_1, float u3_0, float u4_0, float thread*
     float st_1 = sin(theta_0);
 
 #line 434
-    float3 _S122 = envTexel_0(i_2, j_1, kernelContext_15);
-    *le_0 = _S122;
-    float _S123 = lum_0(_S122);
+    float3 _S124 = envTexel_0(i_2, j_1, kernelContext_15);
+    *le_0 = _S124;
+    float _S125 = lum_0(_S124);
 
 #line 436
-    float _S124 = pf_0(26U, kernelContext_15);
+    float _S126 = pf_0(26U, kernelContext_15);
 
 #line 436
-    *pdf_0 = _S123 * _S124;
+    *pdf_0 = _S125 * _S126;
     return float3(st_1 * sin(phi_1), cos(theta_0), - st_1 * cos(phi_1));
 }
 
@@ -1472,18 +1479,18 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
     bool chooseEnv_0;
 
 #line 76
-    bool _S125;
+    bool _S127;
 
 #line 76
-    float3 _S126 = v_5->p_2;
+    float3 _S128 = v_5->p_2;
 
 #line 76
-    float3 _S127 = v_5->n_2;
+    float3 _S129 = v_5->n_2;
 
 
 
-    float3 _S128 = float3(0.0f) ;
-    uint _S129 = kernelContext_16->params_0[int(5)];
+    float3 _S130 = float3(0.0f) ;
+    uint _S131 = kernelContext_16->params_0[int(5)];
     uint emitterCount_0 = kernelContext_16->params_0[int(23)];
     bool hasEnv_0 = kernelContext_16->params_0[int(24)] > 0U;
 
@@ -1525,12 +1532,12 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
     uint li_0 = 0U;
 
 #line 84
-    float3 sum_0 = _S128;
+    float3 sum_0 = _S130;
     for(;;)
     {
 
 #line 85
-        if(li_0 < _S129)
+        if(li_0 < _S131)
         {
         }
         else
@@ -1552,13 +1559,13 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         {
 
 #line 88
-            uint _S130 = kernelContext_16->lights_0[o_2 + 14U];
+            uint _S132 = kernelContext_16->lights_0[o_2 + 14U];
 
 #line 88
-            uint _S131 = recvMask_0(v_5->inst_1, kernelContext_16);
+            uint _S133 = recvMask_0(v_5->inst_1, kernelContext_16);
 
 #line 88
-            chooseEnv_0 = (_S130 & _S131) == 0U;
+            chooseEnv_0 = (_S132 & _S133) == 0U;
 
 #line 88
         }
@@ -1608,22 +1615,22 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         {
 
 #line 103
-            float3 toL_0 = vec_0 - _S126;
+            float3 toL_0 = vec_0 - _S128;
             float d2_0 = dot(toL_0, toL_0);
             float dist_1 = sqrt(d2_0);
             float3 wi_1 = toL_0 / float3(dist_1) ;
             float3 li_2 = col_0 / float3(d2_0) ;
-            uint _S132 = o_2 + 15U;
+            uint _S134 = o_2 + 15U;
 
 #line 108
-            if(kernelContext_16->lights_0[_S132] != 0U)
+            if(kernelContext_16->lights_0[_S134] != 0U)
             {
 
 #line 108
-                float _S133 = iesFactor_0(kernelContext_16->lights_0[_S132] - 1U, - wi_1, kernelContext_16);
+                float _S135 = iesFactor_0(kernelContext_16->lights_0[_S134] - 1U, - wi_1, kernelContext_16);
 
 #line 108
-                wi_0 = li_2 * float3(_S133) ;
+                wi_0 = li_2 * float3(_S135) ;
 
 #line 108
             }
@@ -1665,15 +1672,15 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         }
 
 #line 117
-        float c_1 = dot(_S127, wi_0);
+        float c_1 = dot(_S129, wi_0);
         if(c_1 > 0.0f)
         {
 
 #line 118
-            bool _S134 = occluded_0(_S126, wi_0, dist_0 - 0.0010000000474974513f, kernelContext_16);
+            bool _S136 = occluded_0(_S128, wi_0, dist_0 - 0.0010000000474974513f, kernelContext_16);
 
 #line 118
-            _S125 = !_S134;
+            _S127 = !_S136;
 
 #line 118
         }
@@ -1681,7 +1688,7 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         {
 
 #line 118
-            _S125 = false;
+            _S127 = false;
 
 #line 118
         }
@@ -1690,7 +1697,7 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         float3 sum_1;
 
 #line 118
-        if(_S125)
+        if(_S127)
         {
 
 #line 118
@@ -1721,10 +1728,10 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
     {
 
 #line 121
-        float _S135 = Rng_next_0(rng_3);
+        float _S137 = Rng_next_0(rng_3);
 
 #line 121
-        chooseEnv_0 = _S135 < pEnv_0;
+        chooseEnv_0 = _S137 < pEnv_0;
 
 #line 121
     }
@@ -1740,7 +1747,7 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
     {
 
 #line 122
-        _S125 = !chooseEnv_0;
+        _S127 = !chooseEnv_0;
 
 #line 122
     }
@@ -1748,13 +1755,13 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
     {
 
 #line 122
-        _S125 = false;
+        _S127 = false;
 
 #line 122
     }
 
 #line 122
-    if(_S125)
+    if(_S127)
     {
         float ue_0 = Rng_next_0(rng_3);
         float ua_0 = Rng_next_0(rng_3);
@@ -1766,17 +1773,17 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         float3 c_2 = float3(kernelContext_16->emitters_0[e_0 + 6U], kernelContext_16->emitters_0[e_0 + 7U], kernelContext_16->emitters_0[e_0 + 8U]);
         float su_0 = sqrt(ua_0);
 
-        float3 toL_1 = a_1 * float3((1.0f - su_0))  + b_2 * float3((su_0 * (1.0f - ub_0)))  + c_2 * float3((su_0 * ub_0))  - _S126;
+        float3 toL_1 = a_1 * float3((1.0f - su_0))  + b_2 * float3((su_0 * (1.0f - ub_0)))  + c_2 * float3((su_0 * ub_0))  - _S128;
         float d2_1 = dot(toL_1, toL_1);
         float dist_2 = sqrt(d2_1);
         float3 wi_2 = toL_1 / float3(dist_2) ;
         float cosl_0 = abs(dot(normalize(cross(b_2 - a_1, c_2 - a_1)), wi_2));
-        float cosi_1 = dot(_S127, wi_2);
+        float cosi_1 = dot(_S129, wi_2);
         if(cosi_1 > 0.0f)
         {
 
 #line 140
-            _S125 = cosl_0 > 9.9999997473787516e-06f;
+            _S127 = cosl_0 > 9.9999997473787516e-06f;
 
 #line 140
         }
@@ -1784,23 +1791,23 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         {
 
 #line 140
-            _S125 = false;
+            _S127 = false;
 
 #line 140
         }
 
 #line 140
-        if(_S125)
+        if(_S127)
         {
 
 #line 140
-            uint _S136 = (as_type<uint>((kernelContext_16->emitters_0[e_0 + 14U])));
+            uint _S138 = (as_type<uint>((kernelContext_16->emitters_0[e_0 + 14U])));
 
 #line 140
-            uint _S137 = recvMask_0(v_5->inst_1, kernelContext_16);
+            uint _S139 = recvMask_0(v_5->inst_1, kernelContext_16);
 
 #line 140
-            _S125 = (_S136 & _S137) != 0U;
+            _S127 = (_S138 & _S139) != 0U;
 
 #line 140
         }
@@ -1808,20 +1815,20 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         {
 
 #line 140
-            _S125 = false;
+            _S127 = false;
 
 #line 140
         }
 
 #line 140
-        if(_S125)
+        if(_S127)
         {
 
 #line 140
-            bool _S138 = occluded_0(_S126, wi_2, dist_2 * 0.99900001287460327f, kernelContext_16);
+            bool _S140 = occluded_0(_S128, wi_2, dist_2 * 0.99900001287460327f, kernelContext_16);
 
 #line 140
-            _S125 = !_S138;
+            _S127 = !_S140;
 
 #line 140
         }
@@ -1829,13 +1836,13 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         {
 
 #line 140
-            _S125 = false;
+            _S127 = false;
 
 #line 140
         }
 
 #line 140
-        if(_S125)
+        if(_S127)
         {
 
 #line 140
@@ -1858,9 +1865,9 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         thread float3 leE_0;
 
 #line 153
-        float3 _S139 = envSample_0(e1_0, e2_0, e3_1, e4_0, &pdfE_0, &leE_0, kernelContext_16);
+        float3 _S141 = envSample_0(e1_0, e2_0, e3_1, e4_0, &pdfE_0, &leE_0, kernelContext_16);
 
-        float cosi_2 = dot(_S127, _S139);
+        float cosi_2 = dot(_S129, _S141);
         if(pdfE_0 > 0.0f)
         {
 
@@ -1883,10 +1890,10 @@ float3 nrcDirect_0(const NrcVertex_0 thread* v_5, Rng_0 thread* rng_3, KernelCon
         {
 
 #line 156
-            bool _S140 = occluded_0(_S126, _S139, 1.00000001504746622e+30f, kernelContext_16);
+            bool _S142 = occluded_0(_S128, _S141, 1.00000001504746622e+30f, kernelContext_16);
 
 #line 156
-            chooseEnv_0 = !_S140;
+            chooseEnv_0 = !_S142;
 
 #line 156
         }
@@ -1922,19 +1929,19 @@ float4 nrcBounds_0(KernelContext_0 thread* kernelContext_17)
 {
 
 #line 141
-    float _S141 = pf_0(45U, kernelContext_17);
+    float _S143 = pf_0(45U, kernelContext_17);
 
 #line 141
-    float _S142 = pf_0(46U, kernelContext_17);
+    float _S144 = pf_0(46U, kernelContext_17);
 
 #line 141
-    float _S143 = pf_0(47U, kernelContext_17);
+    float _S145 = pf_0(47U, kernelContext_17);
 
 #line 141
-    float _S144 = pf_0(48U, kernelContext_17);
+    float _S146 = pf_0(48U, kernelContext_17);
 
 #line 141
-    return float4(_S141, _S142, _S143, _S144);
+    return float4(_S143, _S144, _S145, _S146);
 }
 
 
@@ -1943,10 +1950,10 @@ float3 nrcUnit_0(float3 p_3, KernelContext_0 thread* kernelContext_18)
 {
 
 #line 53
-    float4 _S145 = nrcBounds_0(kernelContext_18);
+    float4 _S147 = nrcBounds_0(kernelContext_18);
 
 #line 53
-    return saturate((p_3 - _S145.xyz) * float3(_S145.w) );
+    return saturate((p_3 - _S147.xyz) * float3(_S147.w) );
 }
 
 
@@ -1973,64 +1980,22 @@ void nrcCorner_0(float3 u_2, uint level_1, uint k_0, uint thread* slot_0, float 
     float3 s_3 = u_2 * float3(nrcLevelRes_0(level_1)) ;
     float3 f_0 = floor(s_3);
     float3 t_4 = s_3 - f_0;
-    uint _S146 = k_0 & 1U;
+    uint _S148 = k_0 & 1U;
 
 #line 47
-    uint _S147 = (k_0 >> 1U) & 1U;
+    uint _S149 = (k_0 >> 1U) & 1U;
 
 #line 47
-    uint _S148 = (k_0 >> 2U) & 1U;
-    uint3 c_4 = uint3(f_0) + uint3(_S146, _S147, _S148);
+    uint _S150 = (k_0 >> 2U) & 1U;
+    uint3 c_4 = uint3(f_0) + uint3(_S148, _S149, _S150);
 
 #line 48
-    float _S149;
-    if(_S146 != 0U)
-    {
-
-#line 49
-        _S149 = t_4.x;
-
-#line 49
-    }
-    else
-    {
-
-#line 49
-        _S149 = 1.0f - t_4.x;
-
-#line 49
-    }
-
-#line 49
-    float _S150;
-
-#line 49
-    if(_S147 != 0U)
-    {
-
-#line 49
-        _S150 = t_4.y;
-
-#line 49
-    }
-    else
-    {
-
-#line 49
-        _S150 = 1.0f - t_4.y;
-
-#line 49
-    }
-
-#line 49
-    float _S151 = _S149 * _S150;
-
-#line 49
+    float _S151;
     if(_S148 != 0U)
     {
 
 #line 49
-        _S149 = t_4.z;
+        _S151 = t_4.x;
 
 #line 49
     }
@@ -2038,13 +2003,55 @@ void nrcCorner_0(float3 u_2, uint level_1, uint k_0, uint thread* slot_0, float 
     {
 
 #line 49
-        _S149 = 1.0f - t_4.z;
+        _S151 = 1.0f - t_4.x;
 
 #line 49
     }
 
 #line 49
-    *w_3 = _S151 * _S149;
+    float _S152;
+
+#line 49
+    if(_S149 != 0U)
+    {
+
+#line 49
+        _S152 = t_4.y;
+
+#line 49
+    }
+    else
+    {
+
+#line 49
+        _S152 = 1.0f - t_4.y;
+
+#line 49
+    }
+
+#line 49
+    float _S153 = _S151 * _S152;
+
+#line 49
+    if(_S150 != 0U)
+    {
+
+#line 49
+        _S151 = t_4.z;
+
+#line 49
+    }
+    else
+    {
+
+#line 49
+        _S151 = 1.0f - t_4.z;
+
+#line 49
+    }
+
+#line 49
+    *w_3 = _S153 * _S151;
     *slot_0 = (level_1 * 32768U + nrcHash_0(c_4, level_1)) * 2U;
     return;
 }
@@ -2054,14 +2061,14 @@ float nrcSoftplus_0(float x_2)
 {
 
 #line 55
-    float _S152;
+    float _S154;
 
 #line 55
     if(x_2 > 20.0f)
     {
 
 #line 55
-        _S152 = x_2;
+        _S154 = x_2;
 
 #line 55
     }
@@ -2069,13 +2076,13 @@ float nrcSoftplus_0(float x_2)
     {
 
 #line 55
-        _S152 = log(1.0f + exp(x_2));
+        _S154 = log(1.0f + exp(x_2));
 
 #line 55
     }
 
 #line 55
-    return _S152;
+    return _S154;
 }
 
 
@@ -2103,7 +2110,7 @@ NrcAct_0 nrcForward_0(float3 p_4, float3 n_7, KernelContext_0 thread* kernelCont
     thread NrcAct_0 a_2;
 
 #line 59
-    float3 _S153 = nrcUnit_0(p_4, kernelContext_19);
+    float3 _S155 = nrcUnit_0(p_4, kernelContext_19);
 
 #line 59
     uint l_2 = 0U;
@@ -2147,7 +2154,7 @@ NrcAct_0 nrcForward_0(float3 p_4, float3 n_7, KernelContext_0 thread* kernelCont
             }
             thread uint slot_1;
             thread float w_4;
-            nrcCorner_0(_S153, l_2, k_1, &slot_1, &w_4);
+            nrcCorner_0(_S155, l_2, k_1, &slot_1, &w_4);
             float f0_1 = f0_0 + w_4 * *(kernelContext_19->restir_0+slot_1);
             float f1_1 = f1_0 + w_4 * *(kernelContext_19->restir_0+(slot_1 + 1U));
 
@@ -2164,11 +2171,11 @@ NrcAct_0 nrcForward_0(float3 p_4, float3 n_7, KernelContext_0 thread* kernelCont
         }
 
 #line 72
-        uint _S154 = 2U * l_2;
+        uint _S156 = 2U * l_2;
 
 #line 72
-        (&a_2)->x_3[_S154] = f0_0;
-        (&a_2)->x_3[_S154 + 1U] = f1_0;
+        (&a_2)->x_3[_S156] = f0_0;
+        (&a_2)->x_3[_S156 + 1U] = f1_0;
 
 #line 61
         l_2 = l_2 + 1U;
@@ -2219,13 +2226,13 @@ NrcAct_0 nrcForward_0(float3 p_4, float3 n_7, KernelContext_0 thread* kernelCont
 #line 77
             break;
         }
-        float device* _S155 = kernelContext_19->restir_0+(524896U + j_2);
+        float device* _S157 = kernelContext_19->restir_0+(524896U + j_2);
 
 #line 79
         k_1 = 0U;
 
 #line 79
-        f0_0 = *_S155;
+        f0_0 = *_S157;
         for(;;)
         {
 
@@ -2277,13 +2284,13 @@ NrcAct_0 nrcForward_0(float3 p_4, float3 n_7, KernelContext_0 thread* kernelCont
 #line 84
             break;
         }
-        float device* _S156 = kernelContext_19->restir_0+(525952U + j_2);
+        float device* _S158 = kernelContext_19->restir_0+(525952U + j_2);
 
 #line 86
         k_1 = 0U;
 
 #line 86
-        f0_0 = *_S156;
+        f0_0 = *_S158;
         for(;;)
         {
 
@@ -2335,13 +2342,13 @@ NrcAct_0 nrcForward_0(float3 p_4, float3 n_7, KernelContext_0 thread* kernelCont
 #line 91
             break;
         }
-        float device* _S157 = kernelContext_19->restir_0+(526080U + o_3);
+        float device* _S159 = kernelContext_19->restir_0+(526080U + o_3);
 
 #line 93
         k_1 = 0U;
 
 #line 93
-        f0_0 = *_S157;
+        f0_0 = *_S159;
         for(;;)
         {
 
@@ -2385,10 +2392,10 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
 {
 
 #line 102
-    NrcAct_0 _S158 = nrcForward_0(p_5, n_8, kernelContext_20);
+    NrcAct_0 _S160 = nrcForward_0(p_5, n_8, kernelContext_20);
 
 #line 102
-    return _S158.y_0;
+    return _S160.y_0;
 }
 
 
@@ -2463,26 +2470,26 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
 
 #line 24
     uint o_4 = t_5 * 12U;
-    uint _S159 = o_4 + 9U;
+    uint _S161 = o_4 + 9U;
 
 #line 25
-    *((&kernelContext_21)->nrcSamples_0+_S159) = 0.0f;
+    *((&kernelContext_21)->nrcSamples_0+_S161) = 0.0f;
     thread Rng_0 rng_4;
     (&rng_4)->state_0 = pcg_0(t_5 ^ (pcg_0((&kernelContext_21)->params_0[int(6)] * 2654435769U + (&kernelContext_21)->params_0[int(43)] * 1759714724U + 625341585U)));
-    float _S160 = Rng_next_0(&rng_4);
-
-#line 28
-    uint _S161 = min(uint(_S160 * float((&kernelContext_21)->params_0[int(0)])), (&kernelContext_21)->params_0[int(0)] - 1U);
     float _S162 = Rng_next_0(&rng_4);
 
-#line 29
-    PathState_0 _S163 = generatePathFor_0(_S161, min(uint(_S162 * float((&kernelContext_21)->params_0[int(1)])), (&kernelContext_21)->params_0[int(1)] - 1U), (&kernelContext_21)->params_0[int(6)] * (&kernelContext_21)->params_0[int(31)] + t_5, &kernelContext_21);
+#line 28
+    uint _S163 = min(uint(_S162 * float((&kernelContext_21)->params_0[int(0)])), (&kernelContext_21)->params_0[int(0)] - 1U);
+    float _S164 = Rng_next_0(&rng_4);
 
 #line 29
-    Hit_0 _S164 = traceClosest_0(_S163.org_0, _S163.dir_0, &kernelContext_21);
+    PathState_0 _S165 = generatePathFor_0(_S163, min(uint(_S164 * float((&kernelContext_21)->params_0[int(1)])), (&kernelContext_21)->params_0[int(1)] - 1U), (&kernelContext_21)->params_0[int(6)] * (&kernelContext_21)->params_0[int(31)] + t_5, &kernelContext_21);
+
+#line 29
+    Hit_0 _S166 = traceClosest_0(_S165.org_0, _S165.dir_0, &kernelContext_21);
 
 
-    if(!_S164.hit_0)
+    if(!_S166.hit_0)
     {
 
 #line 33
@@ -2490,12 +2497,12 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
     }
 
 #line 33
-    thread Hit_0 _S165 = _S164;
+    thread Hit_0 _S167 = _S166;
 
 #line 33
-    NrcVertex_0 _S166 = nrcVertex_0(&_S165, _S163.org_0, _S163.dir_0, &kernelContext_21);
+    NrcVertex_0 _S168 = nrcVertex_0(&_S167, _S165.org_0, _S165.dir_0, &kernelContext_21);
 
-    if(!_S166.eligible_0)
+    if(!_S168.eligible_0)
     {
 
 #line 36
@@ -2503,12 +2510,12 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
     }
 
 #line 37
-    float3 d1_0 = cosineDir_0(_S166.n_2, &rng_4);
+    float3 d1_0 = cosineDir_0(_S168.n_2, &rng_4);
 
 #line 37
-    Hit_0 _S167 = traceClosest_0(_S166.p_2, d1_0, &kernelContext_21);
+    Hit_0 _S169 = traceClosest_0(_S168.p_2, d1_0, &kernelContext_21);
 
-    if(!_S167.hit_0)
+    if(!_S169.hit_0)
     {
 
 #line 40
@@ -2516,12 +2523,12 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
     }
 
 #line 40
-    thread Hit_0 _S168 = _S167;
+    thread Hit_0 _S170 = _S169;
 
 #line 40
-    NrcVertex_0 _S169 = nrcVertex_0(&_S168, _S166.p_2, d1_0, &kernelContext_21);
+    NrcVertex_0 _S171 = nrcVertex_0(&_S170, _S168.p_2, d1_0, &kernelContext_21);
 
-    if(!_S169.eligible_0)
+    if(!_S171.eligible_0)
     {
 
 #line 43
@@ -2529,23 +2536,23 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
     }
 
 
-    float3 _S170 = float3(0.0f) ;
-    float3 _S171 = float3(1.0f) ;
+    float3 _S172 = float3(0.0f) ;
+    float3 _S173 = float3(1.0f) ;
 
 #line 48
-    float3 an_0 = _S169.n_2;
+    float3 an_0 = _S171.n_2;
 
 #line 48
-    float3 at_0 = _S169.p_2;
+    float3 at_0 = _S171.p_2;
 
 #line 48
     uint j_3 = 0U;
 
 #line 48
-    float3 thr_1 = _S171;
+    float3 thr_1 = _S173;
 
 #line 48
-    float3 target_0 = _S170;
+    float3 target_0 = _S172;
 
 
     for(;;)
@@ -2564,35 +2571,35 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
         float3 d_2 = cosineDir_0(an_0, &rng_4);
 
 #line 53
-        Hit_0 _S172 = traceClosest_0(at_0, d_2, &kernelContext_21);
+        Hit_0 _S174 = traceClosest_0(at_0, d_2, &kernelContext_21);
 
-        if(!_S172.hit_0)
+        if(!_S174.hit_0)
         {
 
 #line 55
-            float _S173 = pf_0(20U, &kernelContext_21);
+            float _S175 = pf_0(20U, &kernelContext_21);
 
 #line 55
-            float _S174 = pf_0(21U, &kernelContext_21);
+            float _S176 = pf_0(21U, &kernelContext_21);
 
 #line 55
-            float _S175 = pf_0(22U, &kernelContext_21);
+            float _S177 = pf_0(22U, &kernelContext_21);
 
 #line 55
-            target_0 = target_0 + thr_1 * float3(_S173, _S174, _S175);
+            target_0 = target_0 + thr_1 * float3(_S175, _S176, _S177);
 
 
             break;
         }
 
 #line 58
-        thread Hit_0 _S176 = _S172;
+        thread Hit_0 _S178 = _S174;
 
 #line 58
-        NrcVertex_0 _S177 = nrcVertex_0(&_S176, at_0, d_2, &kernelContext_21);
+        NrcVertex_0 _S179 = nrcVertex_0(&_S178, at_0, d_2, &kernelContext_21);
 
 
-        if(!_S177.eligible_0)
+        if(!_S179.eligible_0)
         {
 
 #line 62
@@ -2600,30 +2607,30 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
         }
 
 #line 63
-        float3 _S178 = thr_1 * _S177.albedo_0;
+        float3 _S180 = thr_1 * _S179.albedo_0;
 
 #line 63
-        thread NrcVertex_0 _S179 = _S177;
+        thread NrcVertex_0 _S181 = _S179;
 
 #line 63
-        float3 _S180 = nrcDirect_0(&_S179, &rng_4, &kernelContext_21);
+        float3 _S182 = nrcDirect_0(&_S181, &rng_4, &kernelContext_21);
 
 #line 63
-        float3 target_1 = target_0 + _S178 * _S180;
+        float3 target_1 = target_0 + _S180 * _S182;
 
 
 
-        uint _S181 = j_3 + 1U;
+        uint _S183 = j_3 + 1U;
 
 #line 67
-        if(_S181 == 4U)
+        if(_S183 == 4U)
         {
 
 #line 67
-            float3 _S182 = nrcQuery_0(_S177.p_2, _S177.n_2, &kernelContext_21);
+            float3 _S184 = nrcQuery_0(_S179.p_2, _S179.n_2, &kernelContext_21);
 
 #line 67
-            target_0 = target_1 + _S178 * _S182;
+            target_0 = target_1 + _S180 * _S184;
 
 #line 67
         }
@@ -2637,16 +2644,16 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
         }
 
 #line 51
-        an_0 = _S177.n_2;
+        an_0 = _S179.n_2;
 
 #line 51
-        at_0 = _S177.p_2;
+        at_0 = _S179.p_2;
 
 #line 51
-        j_3 = _S181;
+        j_3 = _S183;
 
 #line 51
-        thr_1 = _S178;
+        thr_1 = _S180;
 
 #line 51
     }
@@ -2668,8 +2675,8 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
 #line 70
             break;
         }
-        *((&kernelContext_21)->nrcSamples_0+(o_4 + k_2)) = _S169.p_2[k_2];
-        *((&kernelContext_21)->nrcSamples_0+(o_4 + 3U + k_2)) = _S169.n_2[k_2];
+        *((&kernelContext_21)->nrcSamples_0+(o_4 + k_2)) = _S171.p_2[k_2];
+        *((&kernelContext_21)->nrcSamples_0+(o_4 + 3U + k_2)) = _S171.n_2[k_2];
         *((&kernelContext_21)->nrcSamples_0+(o_4 + 6U + k_2)) = target_0[k_2];
 
 #line 70
@@ -2679,7 +2686,7 @@ float3 nrcQuery_0(float3 p_5, float3 n_8, KernelContext_0 thread* kernelContext_
     }
 
 #line 76
-    *((&kernelContext_21)->nrcSamples_0+_S159) = 1.0f;
+    *((&kernelContext_21)->nrcSamples_0+_S161) = 1.0f;
     return;
 }
 
