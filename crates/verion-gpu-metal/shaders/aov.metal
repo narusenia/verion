@@ -208,7 +208,7 @@ float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 th
     uint _S7 = instIdx_0 * 16U;
 
 #line 35
-    uint mi_0 = kernelContext_2->instances_0[_S7 + 2U] * 36U;
+    uint mi_0 = kernelContext_2->instances_0[_S7 + 2U] * 44U;
     float op_0 = kernelContext_2->materials_0[mi_0 + 22U];
     uint tex_0 = uint(kernelContext_2->materials_0[mi_0 + 23U]);
 
@@ -239,10 +239,10 @@ float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 th
     {
         uint tri_0 = kernelContext_2->instances_0[_S7 + 1U] + 3U * prim_0;
         uint vo_0 = kernelContext_2->instances_0[_S7];
-        float2 uv0_0 = float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[tri_0] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[tri_0] + vo_0) + 1U]);
+        float2 uv0_0 = float2(kernelContext_2->uvs_0[8U * (kernelContext_2->indices_0[tri_0] + vo_0)], kernelContext_2->uvs_0[8U * (kernelContext_2->indices_0[tri_0] + vo_0) + 1U]);
         uint _S9 = tri_0 + 1U;
         uint _S10 = tri_0 + 2U;
-        float2 uv_0 = uv0_0 + float2(bary_0.x)  * (float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S9] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S9] + vo_0) + 1U]) - uv0_0) + float2(bary_0.y)  * (float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S10] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S10] + vo_0) + 1U]) - uv0_0);
+        float2 uv_0 = uv0_0 + float2(bary_0.x)  * (float2(kernelContext_2->uvs_0[8U * (kernelContext_2->indices_0[_S9] + vo_0)], kernelContext_2->uvs_0[8U * (kernelContext_2->indices_0[_S9] + vo_0) + 1U]) - uv0_0) + float2(bary_0.y)  * (float2(kernelContext_2->uvs_0[8U * (kernelContext_2->indices_0[_S10] + vo_0)], kernelContext_2->uvs_0[8U * (kernelContext_2->indices_0[_S10] + vo_0) + 1U]) - uv0_0);
 
 #line 45
         op_1 = op_0 * (((&kernelContext_2->texHeap_0->textures_0)->data_0[tex_0 - 1U]).sample((kernelContext_2->texHeap_0->linearSampler_0), (uv_0), level((0.0f)))).x;
@@ -545,7 +545,7 @@ struct RayDesc_0
 #line 111
         float _S30 = _S29 * _S17;
 
-        uint mi_1 = (&kernelContext_3)->instances_0[_S27] * 36U;
+        uint mi_1 = (&kernelContext_3)->instances_0[_S27] * 44U;
         float3 albedo_1 = float3((&kernelContext_3)->materials_0[mi_1], (&kernelContext_3)->materials_0[mi_1 + 1U], (&kernelContext_3)->materials_0[mi_1 + 2U]);
         uint texBase_0 = uint((&kernelContext_3)->materials_0[mi_1 + 10U]);
         if(texBase_0 > 0U)
@@ -583,10 +583,10 @@ struct RayDesc_0
 #line 128
             float _S40 = dot(e3_0, e2_0);
 
-            float2 uv0_1 = float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[tri_1] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[tri_1] + vo_1) + 1U]);
+            float2 uv0_1 = float2((&kernelContext_3)->uvs_0[8U * ((&kernelContext_3)->indices_0[tri_1] + vo_1)], (&kernelContext_3)->uvs_0[8U * ((&kernelContext_3)->indices_0[tri_1] + vo_1) + 1U]);
 
 
-            float2 uv_1 = uv0_1 + float2(((d22_0 * _S39 - d12_0 * _S40) / _S38))  * (float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S33] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S33] + vo_1) + 1U]) - uv0_1) + float2(((d11_0 * _S40 - d12_0 * _S39) / _S38))  * (float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S35] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S35] + vo_1) + 1U]) - uv0_1);
+            float2 uv_1 = uv0_1 + float2(((d22_0 * _S39 - d12_0 * _S40) / _S38))  * (float2((&kernelContext_3)->uvs_0[8U * ((&kernelContext_3)->indices_0[_S33] + vo_1)], (&kernelContext_3)->uvs_0[8U * ((&kernelContext_3)->indices_0[_S33] + vo_1) + 1U]) - uv0_1) + float2(((d11_0 * _S40 - d12_0 * _S39) / _S38))  * (float2((&kernelContext_3)->uvs_0[8U * ((&kernelContext_3)->indices_0[_S35] + vo_1)], (&kernelContext_3)->uvs_0[8U * ((&kernelContext_3)->indices_0[_S35] + vo_1) + 1U]) - uv0_1);
 
 #line 133
             albedo_0 = albedo_1 * (((&(&kernelContext_3)->texHeap_0->textures_0)->data_0[texBase_0 - 1U]).sample(((&kernelContext_3)->texHeap_0->linearSampler_0), (uv_1), level((0.0f)))).xyz;

@@ -68,6 +68,22 @@ pub struct BaseBsdf {
     /// Optional tangent-space anisotropy map (`KHR_materials_anisotropy`: R/G encode direction in
     /// `[-1, 1]`, B multiplies `anisotropy` strength). Linear data, non-color.
     pub anisotropy_texture: Option<ImageId>,
+    /// Multiplies `clearcoat` by red channel (`KHR_materials_clearcoat`).
+    pub clearcoat_texture: Option<ImageId>,
+    /// Multiplies `clearcoat_roughness` by green channel (`KHR_materials_clearcoat`).
+    pub clearcoat_roughness_texture: Option<ImageId>,
+    /// Multiplies `sheen_color` by RGB (`KHR_materials_sheen`).
+    pub sheen_color_texture: Option<ImageId>,
+    /// Multiplies `sheen_roughness` by alpha (or red for grayscale) (`KHR_materials_sheen`).
+    pub sheen_roughness_texture: Option<ImageId>,
+    /// Multiplies `transmission` by red channel (`KHR_materials_transmission`).
+    pub transmission_texture: Option<ImageId>,
+    /// Multiplies `subsurface` weight by red channel.
+    pub subsurface_texture: Option<ImageId>,
+    /// When `true`, multiplies `base_color` by the mesh's interpolated vertex color (`COLOR_0`).
+    pub use_vertex_color: bool,
+    /// UV channel (`0` = `UV0`, `1` = `UV1`) used to sample `base_color_texture`.
+    pub base_color_uv_set: u8,
 }
 
 impl Default for BaseBsdf {
@@ -98,6 +114,14 @@ impl Default for BaseBsdf {
             anisotropy: 0.0,
             anisotropy_rotation: 0.0,
             anisotropy_texture: None,
+            clearcoat_texture: None,
+            clearcoat_roughness_texture: None,
+            sheen_color_texture: None,
+            sheen_roughness_texture: None,
+            transmission_texture: None,
+            subsurface_texture: None,
+            use_vertex_color: false,
+            base_color_uv_set: 0,
         }
     }
 }

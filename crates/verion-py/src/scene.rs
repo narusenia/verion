@@ -86,20 +86,32 @@ fn mesh_from(
     normals: Option<&PyReadonlyArrayDyn<f32>>,
     uvs: Option<&PyReadonlyArrayDyn<f32>>,
     face_sdf: Option<&PyReadonlyArrayDyn<f32>>,
+    uvs1: Option<&PyReadonlyArrayDyn<f32>>,
+    colors: Option<&PyReadonlyArrayDyn<f32>>,
 ) -> PyResult<Mesh> {
-    let mesh = Mesh::new(
+    let mut mesh = Mesh::new(
         groups::<3>(positions, "positions")?,
         normals.map(|n| groups::<3>(n, "normals")).transpose()?,
         uvs.map(|n| groups::<2>(n, "uvs")).transpose()?,
         indices.as_array().iter().copied().collect(),
     )
     .map_err(value_err)?;
-    match face_sdf {
-        Some(s) => mesh
-            .with_face_sdf(floats(s, 1, "face_sdf")?)
-            .map_err(value_err),
-        None => Ok(mesh),
+    if let Some(u1) = uvs1 {
+        mesh = mesh
+            .with_uvs1(groups::<2>(u1, "uvs1")?)
+            .map_err(value_err)?;
     }
+    if let Some(c) = colors {
+        mesh = mesh
+            .with_colors(groups::<4>(c, "colors")?)
+            .map_err(value_err)?;
+    }
+    if let Some(s) = face_sdf {
+        mesh = mesh
+            .with_face_sdf(floats(s, 1, "face_sdf")?)
+            .map_err(value_err)?;
+    }
+    Ok(mesh)
 }
 
 fn corner_mesh_from(
@@ -108,16 +120,22 @@ fn corner_mesh_from(
     normals: Option<&PyReadonlyArrayDyn<f32>>,
     uvs: Option<&PyReadonlyArrayDyn<f32>>,
     face_sdf: Option<&PyReadonlyArrayDyn<f32>>,
+    uvs1: Option<&PyReadonlyArrayDyn<f32>>,
+    colors: Option<&PyReadonlyArrayDyn<f32>>,
 ) -> PyResult<Mesh> {
     let tri: Vec<u32> = tri_vertices.as_array().iter().copied().collect();
     let n = normals.map(|n| groups::<3>(n, "normals")).transpose()?;
     let t = uvs.map(|n| groups::<2>(n, "uvs")).transpose()?;
+    let t1 = uvs1.map(|n| groups::<2>(n, "uvs1")).transpose()?;
+    let col = colors.map(|n| groups::<4>(n, "colors")).transpose()?;
     let s = face_sdf.map(|a| floats(a, 1, "face_sdf")).transpose()?;
-    Mesh::from_corners_with_face_sdf(
+    Mesh::from_corners_full(
         &groups::<3>(positions, "positions")?,
         &tri,
         n.as_deref(),
         t.as_deref(),
+        t1.as_deref(),
+        col.as_deref(),
         s.as_deref(),
     )
     .map_err(value_err)
@@ -159,6 +177,14 @@ fn material_from(
             "anisotropy" => b.anisotropy = v.extract::<f32>()?.clamp(0.0, 1.0),
             "anisotropy_rotation" => b.anisotropy_rotation = v.extract::<f32>()?,
             "anisotropy_texture" => b.anisotropy_texture = opt_image(s, &v)?,
+            "clearcoat_texture" => b.clearcoat_texture = opt_image(s, &v)?,
+            "clearcoat_roughness_texture" => b.clearcoat_roughness_texture = opt_image(s, &v)?,
+            "sheen_color_texture" => b.sheen_color_texture = opt_image(s, &v)?,
+            "sheen_roughness_texture" => b.sheen_roughness_texture = opt_image(s, &v)?,
+            "transmission_texture" => b.transmission_texture = opt_image(s, &v)?,
+            "subsurface_texture" => b.subsurface_texture = opt_image(s, &v)?,
+            "use_vertex_color" => b.use_vertex_color = v.extract()?,
+            "base_color_uv_set" => b.base_color_uv_set = v.extract::<u8>()?.min(1),
             "base_color_texture" => b.base_color_texture = opt_image(s, &v)?,
             "metallic_roughness_texture" => b.metallic_roughness_texture = opt_image(s, &v)?,
             "emission_texture" => b.emission_texture = opt_image(s, &v)?,
@@ -284,8 +310,9 @@ impl Scene {
     }
 
     /// `positions` (N,3) float32, `indices` three per triangle (uint32), optional `normals` (N,3),
-    /// `uvs` (N,2), and `face_sdf` (N,) per vertex. Returns the mesh index.
-    #[pyo3(signature = (positions, indices, normals = None, uvs = None, face_sdf = None))]
+    /// `uvs` (N,2), `face_sdf` (N,), `uvs1` (N,2), and `colors` (N,4). Returns the mesh index.
+    #[pyo3(signature = (positions, indices, normals = None, uvs = None, face_sdf = None, uvs1 = None, colors = None))]
+    #[allow(clippy::too_many_arguments)]
     fn add_mesh(
         &self,
         positions: PyReadonlyArrayDyn<f32>,
@@ -293,6 +320,8 @@ impl Scene {
         normals: Option<PyReadonlyArrayDyn<f32>>,
         uvs: Option<PyReadonlyArrayDyn<f32>>,
         face_sdf: Option<PyReadonlyArrayDyn<f32>>,
+        uvs1: Option<PyReadonlyArrayDyn<f32>>,
+        colors: Option<PyReadonlyArrayDyn<f32>>,
     ) -> PyResult<usize> {
         let mesh = mesh_from(
             &positions,
@@ -300,6 +329,8 @@ impl Scene {
             normals.as_ref(),
             uvs.as_ref(),
             face_sdf.as_ref(),
+            uvs1.as_ref(),
+            colors.as_ref(),
         )?;
         let mut s = self.lock();
         s.add_mesh(mesh);
@@ -307,7 +338,8 @@ impl Scene {
     }
 
     /// Replaces a mesh. The same triangles with moved vertices update in place (deformation).
-    #[pyo3(signature = (index, positions, indices, normals = None, uvs = None, face_sdf = None))]
+    #[pyo3(signature = (index, positions, indices, normals = None, uvs = None, face_sdf = None, uvs1 = None, colors = None))]
+    #[allow(clippy::too_many_arguments)]
     fn set_mesh(
         &self,
         index: usize,
@@ -316,6 +348,8 @@ impl Scene {
         normals: Option<PyReadonlyArrayDyn<f32>>,
         uvs: Option<PyReadonlyArrayDyn<f32>>,
         face_sdf: Option<PyReadonlyArrayDyn<f32>>,
+        uvs1: Option<PyReadonlyArrayDyn<f32>>,
+        colors: Option<PyReadonlyArrayDyn<f32>>,
     ) -> PyResult<()> {
         let mesh = mesh_from(
             &positions,
@@ -323,6 +357,8 @@ impl Scene {
             normals.as_ref(),
             uvs.as_ref(),
             face_sdf.as_ref(),
+            uvs1.as_ref(),
+            colors.as_ref(),
         )?;
         let mut s = self.lock();
         let id = s
@@ -334,8 +370,9 @@ impl Scene {
 
     /// A mesh from per-corner data, as DCC tools store it: shared vertex `positions` (V,3),
     /// `tri_vertices` (3 per triangle, vertex indices), `normals` (3 per triangle, one per corner),
-    /// `uvs` (one per corner), and optional `face_sdf` (one per corner). Equal corners weld into one vertex.
-    #[pyo3(signature = (positions, tri_vertices, normals = None, uvs = None, face_sdf = None))]
+    /// `uvs` (one per corner), and optional `face_sdf`, `uvs1`, `colors` (one per corner). Equal corners weld into one vertex.
+    #[pyo3(signature = (positions, tri_vertices, normals = None, uvs = None, face_sdf = None, uvs1 = None, colors = None))]
+    #[allow(clippy::too_many_arguments)]
     fn add_mesh_corners(
         &self,
         positions: PyReadonlyArrayDyn<f32>,
@@ -343,6 +380,8 @@ impl Scene {
         normals: Option<PyReadonlyArrayDyn<f32>>,
         uvs: Option<PyReadonlyArrayDyn<f32>>,
         face_sdf: Option<PyReadonlyArrayDyn<f32>>,
+        uvs1: Option<PyReadonlyArrayDyn<f32>>,
+        colors: Option<PyReadonlyArrayDyn<f32>>,
     ) -> PyResult<usize> {
         let mesh = corner_mesh_from(
             &positions,
@@ -350,6 +389,8 @@ impl Scene {
             normals.as_ref(),
             uvs.as_ref(),
             face_sdf.as_ref(),
+            uvs1.as_ref(),
+            colors.as_ref(),
         )?;
         let mut s = self.lock();
         s.add_mesh(mesh);
@@ -357,7 +398,8 @@ impl Scene {
     }
 
     /// `set_mesh` for `add_mesh_corners` data.
-    #[pyo3(signature = (index, positions, tri_vertices, normals = None, uvs = None, face_sdf = None))]
+    #[pyo3(signature = (index, positions, tri_vertices, normals = None, uvs = None, face_sdf = None, uvs1 = None, colors = None))]
+    #[allow(clippy::too_many_arguments)]
     fn set_mesh_corners(
         &self,
         index: usize,
@@ -366,6 +408,8 @@ impl Scene {
         normals: Option<PyReadonlyArrayDyn<f32>>,
         uvs: Option<PyReadonlyArrayDyn<f32>>,
         face_sdf: Option<PyReadonlyArrayDyn<f32>>,
+        uvs1: Option<PyReadonlyArrayDyn<f32>>,
+        colors: Option<PyReadonlyArrayDyn<f32>>,
     ) -> PyResult<()> {
         let mesh = corner_mesh_from(
             &positions,
@@ -373,6 +417,8 @@ impl Scene {
             normals.as_ref(),
             uvs.as_ref(),
             face_sdf.as_ref(),
+            uvs1.as_ref(),
+            colors.as_ref(),
         )?;
         let mut s = self.lock();
         let id = s

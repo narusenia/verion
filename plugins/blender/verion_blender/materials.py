@@ -342,6 +342,30 @@ class Converter:
             clearcoat=v("Coat Weight", "Clearcoat"),
             clearcoat_roughness=v("Coat Roughness", "Clearcoat Roughness"),
         )
+        for sock_names, param_key in (
+            (("Coat Weight", "Clearcoat"), "clearcoat_texture"),
+            (("Coat Roughness", "Clearcoat Roughness"), "clearcoat_roughness_texture"),
+            (("Sheen Tint",), "sheen_color_texture"),
+            (("Sheen Roughness",), "sheen_roughness_texture"),
+            (("Transmission Weight", "Transmission"), "transmission_texture"),
+            (("Subsurface Weight", "Subsurface"), "subsurface_texture"),
+        ):
+            sock = get(*sock_names)
+            if sock is not None:
+                tidx = self.texture_of(sock, material, quiet=True)
+                if tidx is not None:
+                    p[param_key] = tidx
+                    if param_key in {"clearcoat_texture", "transmission_texture", "subsurface_texture"}:
+                        base_k = param_key[:-8]
+                        p[base_k] = max(p.get(base_k, 0.0), 1.0)
+                    elif param_key == "clearcoat_roughness_texture":
+                        p["clearcoat_roughness"] = max(p.get("clearcoat_roughness", 0.0), 1.0)
+        # Detect ShaderNodeVertexColor / ShaderNodeAttribute connected to Base Color
+        bc_sock = i.get("Base Color")
+        if bc_sock is not None and bc_sock.is_linked:
+            src_node = bc_sock.links[0].from_node
+            if src_node.bl_idname in {"ShaderNodeVertexColor", "ShaderNodeAttribute"}:
+                p["use_vertex_color"] = True
         aniso = v("Anisotropic")
         if aniso > 0.0:
             p["anisotropy"] = float(np.clip(aniso, 0.0, 1.0))

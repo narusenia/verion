@@ -6,6 +6,10 @@ pub struct Mesh {
     positions: Vec<[f32; 3]>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
+    /// Secondary UV set (`TEXCOORD_1`), optional.
+    uvs1: Option<Vec<[f32; 2]>>,
+    /// Per-vertex linear RGBA color attribute (`COLOR_0`), optional.
+    colors: Option<Vec<[f32; 4]>>,
     /// Per-vertex Face SDF scalar attribute in `0..=1` (REQ-STY-009), used when `FaceShadow` has
     /// no 2D texture.
     face_sdf: Option<Vec<f32>>,
@@ -79,9 +83,39 @@ impl Mesh {
             positions,
             normals,
             uvs,
+            uvs1: None,
+            colors: None,
             face_sdf: None,
             indices,
         })
+    }
+
+    /// Attaches a secondary per-vertex UV channel (`TEXCOORD_1`).
+    pub fn with_uvs1(mut self, uvs1: Vec<[f32; 2]>) -> Result<Self, MeshError> {
+        let expected = self.positions.len();
+        if uvs1.len() != expected {
+            return Err(MeshError::AttributeLength {
+                attribute: "uvs1",
+                expected,
+                actual: uvs1.len(),
+            });
+        }
+        self.uvs1 = Some(uvs1);
+        Ok(self)
+    }
+
+    /// Attaches a per-vertex linear RGBA color attribute (`COLOR_0`).
+    pub fn with_colors(mut self, colors: Vec<[f32; 4]>) -> Result<Self, MeshError> {
+        let expected = self.positions.len();
+        if colors.len() != expected {
+            return Err(MeshError::AttributeLength {
+                attribute: "colors",
+                expected,
+                actual: colors.len(),
+            });
+        }
+        self.colors = Some(colors);
+        Ok(self)
     }
 
     /// Attaches a per-vertex Face SDF scalar attribute (`0..=1`).
@@ -119,6 +153,19 @@ impl Mesh {
         uvs: Option<&[[f32; 2]]>,
         face_sdf: Option<&[f32]>,
     ) -> Result<Self, MeshError> {
+        Self::from_corners_full(positions, tri_vertices, normals, uvs, None, None, face_sdf)
+    }
+
+    /// Welds DCC per-corner attributes (`normals`, `uvs`, `uvs1`, `colors`, `face_sdf`) into a mesh.
+    pub fn from_corners_full(
+        positions: &[[f32; 3]],
+        tri_vertices: &[u32],
+        normals: Option<&[[f32; 3]]>,
+        uvs: Option<&[[f32; 2]]>,
+        uvs1: Option<&[[f32; 2]]>,
+        colors: Option<&[[f32; 4]]>,
+        face_sdf: Option<&[f32]>,
+    ) -> Result<Self, MeshError> {
         let corners = tri_vertices.len();
         let check = |attribute, actual: Option<usize>| match actual {
             Some(actual) if actual != corners => Err(MeshError::AttributeLength {
@@ -130,9 +177,19 @@ impl Mesh {
         };
         check("normals", normals.map(<[_]>::len))?;
         check("uvs", uvs.map(<[_]>::len))?;
+        check("uvs1", uvs1.map(<[_]>::len))?;
+        check("colors", colors.map(<[_]>::len))?;
         check("face_sdf", face_sdf.map(<[_]>::len))?;
-        let mut seen = std::collections::HashMap::<(u32, [u32; 3], [u32; 2], u32), u32>::new();
-        let (mut p, mut n, mut t, mut s) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        type CornerKey = (u32, [u32; 3], [u32; 2], [u32; 2], [u32; 4], u32);
+        let mut seen = std::collections::HashMap::<CornerKey, u32>::new();
+        let (mut p, mut n, mut t, mut t1, mut col, mut s) = (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
         let mut indices = Vec::with_capacity(corners);
         for (c, &v) in tri_vertices.iter().enumerate() {
             let pos = *positions
@@ -141,15 +198,19 @@ impl Mesh {
                     index: v,
                     vertices: positions.len(),
                 })?;
-            let (nc, uc, sc) = (
+            let (nc, uc, u1c, cc, sc) = (
                 normals.map(|a| a[c]),
                 uvs.map(|a| a[c]),
+                uvs1.map(|a| a[c]),
+                colors.map(|a| a[c]),
                 face_sdf.map(|a| a[c]),
             );
             let key = (
                 v,
                 nc.map_or([0; 3], |a| a.map(f32::to_bits)),
                 uc.map_or([0; 2], |a| a.map(f32::to_bits)),
+                u1c.map_or([0; 2], |a| a.map(f32::to_bits)),
+                cc.map_or([0; 4], |a| a.map(f32::to_bits)),
                 sc.map_or(0, f32::to_bits),
             );
             let next = p.len() as u32;
@@ -157,15 +218,23 @@ impl Mesh {
                 p.push(pos);
                 n.extend(nc);
                 t.extend(uc);
+                t1.extend(u1c);
+                col.extend(cc);
                 s.extend(sc);
                 next
             }));
         }
-        let mesh = Self::new(p, normals.map(|_| n), uvs.map(|_| t), indices)?;
-        match face_sdf {
-            Some(_) => mesh.with_face_sdf(s),
-            None => Ok(mesh),
+        let mut mesh = Self::new(p, normals.map(|_| n), uvs.map(|_| t), indices)?;
+        if uvs1.is_some() {
+            mesh = mesh.with_uvs1(t1)?;
         }
+        if colors.is_some() {
+            mesh = mesh.with_colors(col)?;
+        }
+        if face_sdf.is_some() {
+            mesh = mesh.with_face_sdf(s)?;
+        }
+        Ok(mesh)
     }
 
     pub fn positions(&self) -> &[[f32; 3]] {
@@ -178,6 +247,14 @@ impl Mesh {
 
     pub fn uvs(&self) -> Option<&[[f32; 2]]> {
         self.uvs.as_deref()
+    }
+
+    pub fn uvs1(&self) -> Option<&[[f32; 2]]> {
+        self.uvs1.as_deref()
+    }
+
+    pub fn colors(&self) -> Option<&[[f32; 4]]> {
+        self.colors.as_deref()
     }
 
     pub fn face_sdf(&self) -> Option<&[f32]> {

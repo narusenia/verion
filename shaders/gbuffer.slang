@@ -105,16 +105,16 @@ float3 transformNormal(uint base, float3 n)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 36;
+    uint mi = instances[instIdx * 16 + 2] * 44;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
     {
         uint tri = instances[instIdx * 16 + 1] + 3 * prim;
         uint vo = instances[instIdx * 16];
-        float2 uv0 = float2(uvs[2 * (indices[tri] + vo)], uvs[2 * (indices[tri] + vo) + 1]);
-        float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
-        float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
+        float2 uv0 = float2(uvs[8 * (indices[tri] + vo)], uvs[8 * (indices[tri] + vo) + 1]);
+        float2 uv1 = float2(uvs[8 * (indices[tri + 1] + vo)], uvs[8 * (indices[tri + 1] + vo) + 1]);
+        float2 uv2 = float2(uvs[8 * (indices[tri + 2] + vo)], uvs[8 * (indices[tri + 2] + vo) + 1]);
         float2 uv = uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0);
         op *= texHeap.textures[NonUniformResourceIndex(tex - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).x;
     }
@@ -226,16 +226,32 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
         if (dot(ng, ray.Direction) > 0.0)
             n = -n;
 
-        uint mi = instances[inst + 2] * 36;
+        uint mi = instances[inst + 2] * 44;
+        uint matFlags = asuint(materials[mi + 35]);
         albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
-        float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
-        float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
-        float2 uv2 = float2(uvs[2 * i2], uvs[2 * i2 + 1]);
+        if ((matFlags & 1u) != 0u)
+        {
+            float3 c0 = float3(uvs[8 * i0 + 4], uvs[8 * i0 + 5], uvs[8 * i0 + 6]);
+            float3 c1 = float3(uvs[8 * i1 + 4], uvs[8 * i1 + 5], uvs[8 * i1 + 6]);
+            float3 c2 = float3(uvs[8 * i2 + 4], uvs[8 * i2 + 5], uvs[8 * i2 + 6]);
+            albedo *= (1.0 - b1 - b2) * c0 + b1 * c1 + b2 * c2;
+        }
+        float2 uv0 = float2(uvs[8 * i0], uvs[8 * i0 + 1]);
+        float2 uv1 = float2(uvs[8 * i1], uvs[8 * i1 + 1]);
+        float2 uv2 = float2(uvs[8 * i2], uvs[8 * i2 + 1]);
         uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
         uint texBase = uint(materials[mi + 10]);
         if (texBase > 0)
         {
-            albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).rgb;
+            float2 baseUv = uv;
+            if ((matFlags & 2u) != 0u)
+            {
+                float2 u10 = float2(uvs[8 * i0 + 2], uvs[8 * i0 + 3]);
+                float2 u11 = float2(uvs[8 * i1 + 2], uvs[8 * i1 + 3]);
+                float2 u12 = float2(uvs[8 * i2 + 2], uvs[8 * i2 + 3]);
+                baseUv = u10 + b1 * (u11 - u10) + b2 * (u12 - u10);
+            }
+            albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)].SampleLevel(texHeap.linearSampler, baseUv, 0.0).rgb;
         }
 
         // Apply tangent-space normal map so OIDN denoising and stylization receive true micro-relief normals

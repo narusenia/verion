@@ -224,7 +224,7 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 36u;
+    uint mi = matIdx * 44u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -258,7 +258,15 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     }
     float3 gbufNormal = outside ? ns : -ns;
 
+    uint matFlags = asuint(materials[mi + 35u]);
     float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
+    if ((matFlags & 1u) != 0u)
+    {
+        float3 vc0 = float3(uvs[8u * i0 + 4u], uvs[8u * i0 + 5u], uvs[8u * i0 + 6u]);
+        float3 vc1 = float3(uvs[8u * i1 + 4u], uvs[8u * i1 + 5u], uvs[8u * i1 + 6u]);
+        float3 vc2 = float3(uvs[8u * i2 + 4u], uvs[8u * i2 + 5u], uvs[8u * i2 + 6u]);
+        albedo *= b0 * vc0 + b1 * vc1 + b2 * vc2;
+    }
     uint texBase = uint(materials[mi + 10u]);
     uint texNm = uint(materials[mi + 13u]);
     float2 uv0 = float2(0.0);
@@ -267,9 +275,9 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     float2 uv = float2(0.0);
     if (texBase > 0u || texNm > 0u || needExtra)
     {
-        uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+        float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+        float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
         d1 = uv1 - uv0;
         d2 = uv2 - uv0;
         uv = uv0 + b1 * d1 + b2 * d2;

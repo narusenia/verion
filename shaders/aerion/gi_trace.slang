@@ -415,7 +415,7 @@ void hashDeposit(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad
 float opacityAtGi(uint instIdx, uint prim, float2 bary)
 {
     uint inst = instIdx * 16u;
-    uint mi = instances[inst + 2u] * 36u;
+    uint mi = instances[inst + 2u] * 44u;
     float op = materials[mi + 22u];
     uint tex = uint(materials[mi + 23u]);
     if (tex > 0u && op > 0.0)
@@ -425,9 +425,9 @@ float opacityAtGi(uint instIdx, uint prim, float2 bary)
         uint i0 = indices[tri] + vo;
         uint i1 = indices[tri + 1u] + vo;
         uint i2 = indices[tri + 2u] + vo;
-        float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+        float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+        float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
         float2 uv = uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0);
         op *= texHeap.textures[NonUniformResourceIndex(tex - 1u)]
             .SampleLevel(texHeap.linearSampler, uv, 1.0)
@@ -778,7 +778,7 @@ float3 traceRtBounce(
     uint inst = instIdx * 16u;
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
-    uint mi = instances[inst + 2u] * 36u;
+    uint mi = instances[inst + 2u] * 44u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -822,9 +822,9 @@ float3 traceRtBounce(
     uint texEm = uint(materials[mi + 12u]);
     if (texBase > 0u || texMR > 0u || texEm > 0u)
     {
-        float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+        float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+        float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
         float2 uv = b0 * uv0 + b1 * uv1 + b2 * uv2;
         if (texBase > 0u)
         {
@@ -895,7 +895,7 @@ float3 traceSpecularChain(
         uint inst = instIdx * 16u;
         uint vo = instances[inst];
         uint tri = instances[inst + 1u] + 3u * prim;
-        uint mi = instances[inst + 2u] * 36u;
+        uint mi = instances[inst + 2u] * 44u;
 
         uint i0 = indices[tri] + vo;
         uint i1 = indices[tri + 1u] + vo;
@@ -942,9 +942,9 @@ float3 traceSpecularChain(
         uint texEm = uint(materials[mi + 12u]);
         if (texBase > 0u || texMR > 0u || texEm > 0u)
         {
-            float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-            float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-            float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+            float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+            float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+            float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
             float2 uv = b0 * uv0 + b1 * uv1 + b2 * uv2;
             if (texBase > 0u)
             {
@@ -1242,7 +1242,7 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
 
     float3 albedo = float3(albedoDepth[4u * pixel], albedoDepth[4u * pixel + 1u], albedoDepth[4u * pixel + 2u]);
     uint matIdx = hid.y - 1u;
-    uint mi = matIdx * 36u;
+    uint mi = matIdx * 44u;
     float4 prevS = texSpecOut[tid.xy];
     float metallic = materials[mi + 6u];
     float rough = materials[mi + 7u];

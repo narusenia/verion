@@ -17,8 +17,10 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
 pub const PARAM_WORDS: usize = 112;
-pub const MATERIAL_WORDS: usize = 36;
+pub const MATERIAL_WORDS: usize = 44;
 pub const LIGHT_WORDS: usize = 20;
+/// Interleaved per-vertex UV & color attribute stride (`[u0, v0, u1, v1, r, g, b, a]`).
+pub const VERTEX_UV_ATTR_FLOATS: usize = 8;
 
 /// The directional-albedo tables of the BSDF (GGX, sheen, rough dielectric), little-endian float32, in the order
 /// `pt_core.slang` expects. Written by `scripts/gen_*_albedo.py`. They live in the `lights` buffer, not in the shader:
@@ -453,6 +455,22 @@ pub struct Geometry {
     pub meshes: Vec<MeshRange>,
 }
 
+/// Packs per-vertex interleaved UV0, UV1, and linear vertex color (`8` floats per vertex).
+pub fn pack_mesh_uv_attrs(mesh: &verion_scene::Mesh) -> Vec<f32> {
+    let n = mesh.positions().len();
+    let uv0 = mesh.uvs();
+    let uv1 = mesh.uvs1();
+    let col = mesh.colors();
+    let mut out = Vec::with_capacity(n * VERTEX_UV_ATTR_FLOATS);
+    for i in 0..n {
+        let t0 = uv0.map_or([0.0, 0.0], |a| a[i]);
+        let t1 = uv1.map_or(t0, |a| a[i]);
+        let c = col.map_or([1.0, 1.0, 1.0, 1.0], |a| a[i]);
+        out.extend([t0[0], t0[1], t1[0], t1[1], c[0], c[1], c[2], c[3]]);
+    }
+    out
+}
+
 pub fn pack_geometry(scene: &Scene) -> Geometry {
     let mut g = Geometry {
         positions: Vec::new(),
@@ -470,12 +488,7 @@ pub fn pack_geometry(scene: &Scene) -> Geometry {
             index_count: mesh.indices().len() as u32,
         });
         g.positions.extend(mesh.positions().iter().flatten());
-        match mesh.uvs() {
-            Some(uv) => g.uvs.extend(uv.iter().flatten()),
-            None => g
-                .uvs
-                .extend(std::iter::repeat_n(0.0, mesh.positions().len() * 2)),
-        }
+        g.uvs.extend(pack_mesh_uv_attrs(mesh));
         match mesh.normals() {
             Some(n) => g.vnormals.extend(n.iter().flatten()),
             None => g
@@ -661,6 +674,14 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         let normal_texture = texture(b.normal_texture)?;
         let opacity_texture = texture(b.opacity_texture)?;
         let anisotropy_texture = texture(b.anisotropy_texture)?;
+        let clearcoat_texture = texture(b.clearcoat_texture)?;
+        let clearcoat_roughness_texture = texture(b.clearcoat_roughness_texture)?;
+        let sheen_color_texture = texture(b.sheen_color_texture)?;
+        let sheen_roughness_texture = texture(b.sheen_roughness_texture)?;
+        let transmission_texture = texture(b.transmission_texture)?;
+        let subsurface_texture = texture(b.subsurface_texture)?;
+        let mat_flags =
+            u32::from(b.use_vertex_color) | (u32::from(b.base_color_uv_set == 1) << 1);
         materials.extend([
             c[0],
             c[1],
@@ -697,6 +718,14 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
             b.anisotropy.clamp(0.0, 1.0),
             b.anisotropy_rotation,
             anisotropy_texture,
+            f32::from_bits(mat_flags),
+            clearcoat_texture,
+            clearcoat_roughness_texture,
+            sheen_color_texture,
+            sheen_roughness_texture,
+            transmission_texture,
+            subsurface_texture,
+            0.0,
             0.0,
         ]);
     }

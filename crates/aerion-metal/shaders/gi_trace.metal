@@ -830,7 +830,7 @@ bool screenSpaceTrace_0(float3 origin_0, float3 dir_0, float w_2, float h_2, flo
 float opacityAtGi_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 thread* kernelContext_6)
 {
     uint inst_0 = instIdx_0 * 16U;
-    uint mi_0 = kernelContext_6->instances_0[inst_0 + 2U] * 36U;
+    uint mi_0 = kernelContext_6->instances_0[inst_0 + 2U] * 44U;
     float op_0 = kernelContext_6->materials_0[mi_0 + 22U];
     uint tex_0 = uint(kernelContext_6->materials_0[mi_0 + 23U]);
 
@@ -864,12 +864,12 @@ float opacityAtGi_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 
 
 
 
-        uint _S67 = 2U * (kernelContext_6->indices_0[tri_0] + vo_0);
+        uint _S67 = 8U * (kernelContext_6->indices_0[tri_0] + vo_0);
 
 #line 428
         float2 uv0_0 = float2(kernelContext_6->uvs_0[_S67], kernelContext_6->uvs_0[_S67 + 1U]);
-        uint _S68 = 2U * (kernelContext_6->indices_0[tri_0 + 1U] + vo_0);
-        uint _S69 = 2U * (kernelContext_6->indices_0[tri_0 + 2U] + vo_0);
+        uint _S68 = 8U * (kernelContext_6->indices_0[tri_0 + 1U] + vo_0);
+        uint _S69 = 8U * (kernelContext_6->indices_0[tri_0 + 2U] + vo_0);
         float2 uv_0 = uv0_0 + float2(bary_0.x)  * (float2(kernelContext_6->uvs_0[_S68], kernelContext_6->uvs_0[_S68 + 1U]) - uv0_0) + float2(bary_0.y)  * (float2(kernelContext_6->uvs_0[_S69], kernelContext_6->uvs_0[_S69 + 1U]) - uv0_0);
 
 #line 431
@@ -2355,7 +2355,7 @@ float3 traceRtBounce_0(float3 origin_1, float3 dir_1, float3 camOrg_4, float bas
     uint inst_2 = instIdx_3 * 16U;
     uint vo_1 = kernelContext_18->instances_0[inst_2];
     uint tri_1 = kernelContext_18->instances_0[inst_2 + 1U] + 3U * prim_1;
-    uint mi_1 = kernelContext_18->instances_0[inst_2 + 2U] * 36U;
+    uint mi_1 = kernelContext_18->instances_0[inst_2 + 2U] * 44U;
 
     uint i0_0 = kernelContext_18->indices_0[tri_1] + vo_1;
     uint i1_0 = kernelContext_18->indices_0[tri_1 + 1U] + vo_1;
@@ -2582,9 +2582,9 @@ float3 traceRtBounce_0(float3 origin_1, float3 dir_1, float3 camOrg_4, float bas
 #line 823
     if(hit_0)
     {
-        uint _S182 = 2U * i0_0;
-        uint _S183 = 2U * i1_0;
-        uint _S184 = 2U * i2_0;
+        uint _S182 = 8U * i0_0;
+        uint _S183 = 8U * i1_0;
+        uint _S184 = 8U * i2_0;
         float2 uv_1 = float2(b0_0)  * float2(kernelContext_18->uvs_0[_S182], kernelContext_18->uvs_0[_S182 + 1U]) + float2(b1_1)  * float2(kernelContext_18->uvs_0[_S183], kernelContext_18->uvs_0[_S183 + 1U]) + float2(b2_1)  * float2(kernelContext_18->uvs_0[_S184], kernelContext_18->uvs_0[_S184 + 1U]);
         if(_S181)
         {
@@ -3600,7 +3600,7 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
         uint inst_3 = instIdx_5 * 16U;
         uint vo_2 = kernelContext_21->instances_0[inst_3];
         uint tri_2 = kernelContext_21->instances_0[inst_3 + 1U] + 3U * prim_3;
-        uint mi_2 = kernelContext_21->instances_0[inst_3 + 2U] * 36U;
+        uint mi_2 = kernelContext_21->instances_0[inst_3 + 2U] * 44U;
 
         uint i0_1 = kernelContext_21->indices_0[tri_2] + vo_2;
         uint i1_1 = kernelContext_21->indices_0[tri_2 + 1U] + vo_2;
@@ -3859,9 +3859,9 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
 #line 943
         if(_S273)
         {
-            uint _S274 = 2U * i0_1;
-            uint _S275 = 2U * i1_1;
-            uint _S276 = 2U * i2_1;
+            uint _S274 = 8U * i0_1;
+            uint _S275 = 8U * i1_1;
+            uint _S276 = 8U * i2_1;
             float2 uv_2 = float2(b0_1)  * float2(kernelContext_21->uvs_0[_S274], kernelContext_21->uvs_0[_S274 + 1U]) + float2(b1_2)  * float2(kernelContext_21->uvs_0[_S275], kernelContext_21->uvs_0[_S275 + 1U]) + float2(b2_2)  * float2(kernelContext_21->uvs_0[_S276], kernelContext_21->uvs_0[_S276 + 1U]);
             if(_S272)
             {
@@ -4769,7 +4769,7 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
 
     float3 albedo_1 = float3((&kernelContext_22)->albedoDepth_0[_S309], (&kernelContext_22)->albedoDepth_0[_S309 + 1U], (&kernelContext_22)->albedoDepth_0[_S309 + 2U]);
 
-    uint mi_3 = (hid_0.y - 1U) * 36U;
+    uint mi_3 = (hid_0.y - 1U) * 44U;
     float4 _S324 = (((&kernelContext_22)->texSpecOut_0).read(vec<uint,2>(((_S305)).xy)));
     float _S325 = (&kernelContext_22)->materials_0[mi_3 + 6U];
     float _S326 = (&kernelContext_22)->materials_0[mi_3 + 7U];

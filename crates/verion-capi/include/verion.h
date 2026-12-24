@@ -222,6 +222,38 @@ typedef struct VerionMaterialDesc {
      */
     int32_t anisotropy_texture;
     /**
+     * Image index, or `-1` for none.
+     */
+    int32_t clearcoat_texture;
+    /**
+     * Image index, or `-1` for none.
+     */
+    int32_t clearcoat_roughness_texture;
+    /**
+     * Image index, or `-1` for none.
+     */
+    int32_t sheen_color_texture;
+    /**
+     * Image index, or `-1` for none.
+     */
+    int32_t sheen_roughness_texture;
+    /**
+     * Image index, or `-1` for none.
+     */
+    int32_t transmission_texture;
+    /**
+     * Image index, or `-1` for none.
+     */
+    int32_t subsurface_texture;
+    /**
+     * When `true`, multiplies `base_color` by mesh vertex color (`COLOR_0`).
+     */
+    bool use_vertex_color;
+    /**
+     * UV channel (`0` or `1`) used to sample `base_color_texture`.
+     */
+    uint8_t base_color_uv_set;
+    /**
      * Optional UTF-8 JSON string of `VERION_materials_stylization` (nullable).
      */
     const char *stylization_json;

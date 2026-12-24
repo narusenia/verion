@@ -124,7 +124,7 @@ struct pixelInput_0
 
     if((cam_1->hasTranslucent_0) != 0U)
     {
-        uint mi_0 = (&kernelContext_1)->instances_0[_S1.instanceId_0 * 16U + 2U] * 36U;
+        uint mi_0 = (&kernelContext_1)->instances_0[_S1.instanceId_0 * 16U + 2U] * 44U;
         float op_0 = (&kernelContext_1)->materials_0[mi_0 + 22U];
         uint tex_0 = uint((&kernelContext_1)->materials_0[mi_0 + 23U]);
 
@@ -245,7 +245,7 @@ struct VsOut_0
     thread VsOut_0 o_1;
     (&o_1)->clipPos_2 = (((float4(_S6, 1.0f)) * (matrix<float,int(4),int(4)> ((&kernelContext_2)->cam_0->viewProj_0.data_0[int(0)][int(0)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(1)][int(0)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(2)][int(0)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(3)][int(0)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(0)][int(1)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(1)][int(1)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(2)][int(1)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(3)][int(1)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(0)][int(2)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(1)][int(2)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(2)][int(2)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(3)][int(2)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(0)][int(3)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(1)][int(3)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(2)][int(3)], (&kernelContext_2)->cam_0->viewProj_0.data_0[int(3)][int(3)]))));
     (&o_1)->instanceId_2 = iid_0;
-    uint _S7 = 2U * vid_0;
+    uint _S7 = 8U * vid_0;
 
 #line 59
     (&o_1)->uv_2 = float2((&kernelContext_2)->uvs_0[_S7], (&kernelContext_2)->uvs_0[_S7 + 1U]);

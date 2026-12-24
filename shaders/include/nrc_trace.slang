@@ -41,16 +41,16 @@ NrcVertex nrcVertex(Hit hq, float3 org, float3 dir)
             ns = -ns;
     }
     float3 n = outside ? ns : -ns;
-    uint mi = instances[inst + 2] * 36;
+    uint mi = instances[inst + 2] * 44;
     float3 albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
     uint texBase = uint(materials[mi + 10]);
     uint texMR = uint(materials[mi + 11]);
     float metallic = materials[mi + 6];
     if (texBase + texMR > 0)
     {
-        float2 uv0 = float2(uvs[2 * (indices[tri] + vo)], uvs[2 * (indices[tri] + vo) + 1]);
-        float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
-        float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
+        float2 uv0 = float2(uvs[8 * (indices[tri] + vo)], uvs[8 * (indices[tri] + vo) + 1]);
+        float2 uv1 = float2(uvs[8 * (indices[tri + 1] + vo)], uvs[8 * (indices[tri + 1] + vo) + 1]);
+        float2 uv2 = float2(uvs[8 * (indices[tri + 2] + vo)], uvs[8 * (indices[tri + 2] + vo) + 1]);
         float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
         // shortcut: the finest texture level (the renderer filters by the ray cone), so a cached albedo can differ a little from a rendered one.
         if (texBase > 0)

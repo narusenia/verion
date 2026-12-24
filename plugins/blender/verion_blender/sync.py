@@ -83,10 +83,25 @@ class Sync:
             me.corner_normals.foreach_get("vector", cn)
             normals = cn.reshape(-1, 3)[tl]
             uvs = None
+            uvs1 = None
             if me.uv_layers.active is not None:
                 uv = np.empty(len(me.loops) * 2, np.float32)
                 me.uv_layers.active.data.foreach_get("uv", uv)
                 uvs = uv.reshape(-1, 2)[tl]
+            other_uvs = [l for l in me.uv_layers if l != me.uv_layers.active]
+            if other_uvs:
+                uv2 = np.empty(len(me.loops) * 2, np.float32)
+                other_uvs[0].data.foreach_get("uv", uv2)
+                uvs1 = uv2.reshape(-1, 2)[tl]
+            vcolors = None
+            col_attr = getattr(getattr(me, "color_attributes", None), "active_color", None)
+            if col_attr is not None and col_attr.domain in {"POINT", "CORNER"}:
+                cidx = tv if col_attr.domain == "POINT" else tl
+                n_col = len(me.vertices) if col_attr.domain == "POINT" else len(me.loops)
+                if col_attr.data_type in {"FLOAT_COLOR", "BYTE_COLOR"}:
+                    cvals = np.empty(n_col * 4, np.float32)
+                    col_attr.data.foreach_get("color", cvals)
+                    vcolors = cvals.reshape(-1, 4)[cidx]
             face_sdf = None
             sdf_attr = me.attributes.get("verion_face_sdf")
             if sdf_attr is not None and sdf_attr.domain in {"POINT", "CORNER"}:
@@ -143,6 +158,10 @@ class Sync:
                     gen = (co[tv[sel]] - bb_min[None, :]) / bb_span[None, :]
                     part_uvs = np.ascontiguousarray(gen[:, :2], np.float32)
                 part_sdf = None if face_sdf is None else np.ascontiguousarray(face_sdf[sel])
+                part_uvs1 = None if uvs1 is None else np.ascontiguousarray(uvs1[sel])
+                if part_uvs1 is not None:
+                    part_uvs1 = np.stack([part_uvs1[:, 0], 1.0 - part_uvs1[:, 1]], axis=1)
+                part_colors = None if vcolors is None else np.ascontiguousarray(vcolors[sel])
                 layout = self.materials.udim_layout(bmat)
                 if layout is not None and part_uvs is not None:
                     part_uvs = materials.atlas_uvs(part_uvs, layout[1], layout[2])
@@ -152,11 +171,11 @@ class Sync:
                 dspec = node_eval.displacement_spec(bmat, self.materials._img_px)
                 if dspec is not None and part_uvs is not None and len(part_tv):
                     slot_disps.append((part_tv, part_uvs, *dspec))
-                slot_entries.append((rep_slot, sel, part_tv, part_uvs, part_sdf))
+                slot_entries.append((rep_slot, sel, part_tv, part_uvs, part_sdf, part_uvs1, part_colors))
 
             co_final, n_final = node_eval.displace_mesh_multi(co, tv, normals, slot_disps)
-            for s_idx, sel, part_tv, part_uvs, part_sdf in slot_entries:
-                parts.append((s_idx, co_final, part_tv, np.ascontiguousarray(n_final[sel]), part_uvs, part_sdf))
+            for s_idx, sel, part_tv, part_uvs, part_sdf, part_uvs1, part_colors in slot_entries:
+                parts.append((s_idx, co_final, part_tv, np.ascontiguousarray(n_final[sel]), part_uvs, part_sdf, part_uvs1, part_colors))
             return parts
         finally:
             ob.to_mesh_clear()
@@ -195,8 +214,8 @@ class Sync:
         mk = self.mesh_key(ob)
         if mk not in self.mesh_cache:
             self.mesh_cache[mk] = [
-                (self.scene.add_mesh_corners(co, tv, n, uv, sdf), s)
-                for s, co, tv, n, uv, sdf in self.mesh_parts(depsgraph, ob)
+                (self.scene.add_mesh_corners(co, tv, n, uv, sdf, uvs1=uv1, colors=vc), s)
+                for s, co, tv, n, uv, sdf, uv1, vc in self.mesh_parts(depsgraph, ob)
             ]
         mat = convert.matrix(inst.matrix_world)
         flags = self._instance_flags(ob)

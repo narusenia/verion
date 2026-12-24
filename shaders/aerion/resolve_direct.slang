@@ -490,7 +490,7 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16u + 2u] * 36u;
+    uint mi = instances[instIdx * 16u + 2u] * 44u;
     float op = materials[mi + 22u];
     uint tex = uint(materials[mi + 23u]);
     if (tex > 0u && op > 0.0)
@@ -500,9 +500,9 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
         uint i0 = indices[tri] + vo;
         uint i1 = indices[tri + 1u] + vo;
         uint i2 = indices[tri + 2u] + vo;
-        float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+        float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+        float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
         float2 uv = uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0);
         op *= texHeap.textures[NonUniformResourceIndex(tex - 1u)]
             .SampleLevel(texHeap.linearSampler, uv, 0.0)
@@ -742,7 +742,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 36u;
+    uint mi = matIdx * 44u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -772,7 +772,13 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint texNm = uint(materials[mi + 13u]);
     uint texOpHead = uint(materials[mi + 23u]);
     uint texAnisoHead = uint(materials[mi + 34u]);
-    bool hasAnyTex = (texBase | texMR | texEm | texNm | texOpHead | texAnisoHead) != 0u;
+    uint texCoat = uint(materials[mi + 36u]);
+    uint texCoatRough = uint(materials[mi + 37u]);
+    uint texSheenCol = uint(materials[mi + 38u]);
+    uint texSheenRough = uint(materials[mi + 39u]);
+    uint texTrans = uint(materials[mi + 40u]);
+    uint texSss = uint(materials[mi + 41u]);
+    bool hasAnyTex = (texBase | texMR | texEm | texNm | texOpHead | texAnisoHead | texCoat | texCoatRough | texSheenCol | texSheenRough | texTrans | texSss) != 0u;
     bool needUv = hasAnyTex || needExtra || materials[mi + 32u] > 1.0e-4;
 
     float2 d1 = float2(0.0);
@@ -783,9 +789,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float maxGrad = 0.5;
     if (needUv)
     {
-        float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+        float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+        float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
         d1 = uv1 - uv0;
         d2 = uv2 - uv0;
         uv = uv0 + b1 * d1 + b2 * d2;
@@ -838,13 +844,29 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float3 gbufNormal = n;
 
     // Sample textures with hardware SampleGrad.
+    uint matFlags = asuint(materials[mi + 35u]);
     float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
+    if ((matFlags & 1u) != 0u)
+    {
+        float3 vc0 = float3(uvs[8u * i0 + 4u], uvs[8u * i0 + 5u], uvs[8u * i0 + 6u]);
+        float3 vc1 = float3(uvs[8u * i1 + 4u], uvs[8u * i1 + 5u], uvs[8u * i1 + 6u]);
+        float3 vc2 = float3(uvs[8u * i2 + 4u], uvs[8u * i2 + 5u], uvs[8u * i2 + 6u]);
+        albedo *= b0 * vc0 + b1 * vc1 + b2 * vc2;
+    }
     float2 texRM = float2(1.0);
     float3 texEmission = float3(1.0);
     if (texBase > 0u)
     {
+        float2 baseUv = uv;
+        if ((matFlags & 2u) != 0u)
+        {
+            float2 u10 = float2(uvs[8u * i0 + 2u], uvs[8u * i0 + 3u]);
+            float2 u11 = float2(uvs[8u * i1 + 2u], uvs[8u * i1 + 3u]);
+            float2 u12 = float2(uvs[8u * i2 + 2u], uvs[8u * i2 + 3u]);
+            baseUv = b0 * u10 + b1 * u11 + b2 * u12;
+        }
         albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
-            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .SampleGrad(texHeap.linearSampler, baseUv, dUVdx, dUVdy)
             .rgb;
     }
     if (texMR > 0u)
@@ -881,6 +903,15 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     }
 
     float sss = materials[mi + 24u];
+    if (texSss > 0u && sss > 0.0)
+    {
+        sss = clamp(
+            sss * texHeap.textures[NonUniformResourceIndex(texSss - 1u)]
+                .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                .x,
+            0.0,
+            1.0);
+    }
     float3 sssDiffLen = float3(0.0);
     float sssDiffMax = 0.0;
     float3 nSss = n;
@@ -988,6 +1019,15 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float metallic = materials[mi + 6u] * texRM.y;
     float rough = materials[mi + 7u] * texRM.x;
     float transmission = materials[mi + 8u];
+    if (texTrans > 0u && transmission > 0.0)
+    {
+        transmission = clamp(
+            transmission * texHeap.textures[NonUniformResourceIndex(texTrans - 1u)]
+                .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                .x,
+            0.0,
+            1.0);
+    }
     float ior = materials[mi + 9u];
     float alpha = max(rough * rough, 1.0e-3);
     float eta = outside ? ior : 1.0 / ior;
@@ -1051,12 +1091,46 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     surf.ior = ior;
     surf.eta = eta;
     surf.fSel = fSel;
-    surf.coat = outside ? materials[mi + 15u] : 0.0;
-    surf.coatAlpha = max(materials[mi + 16u] * materials[mi + 16u], 1.0e-3);
+    float coatVal = materials[mi + 15u];
+    if (texCoat > 0u && coatVal > 0.0)
+    {
+        coatVal = clamp(
+            coatVal * texHeap.textures[NonUniformResourceIndex(texCoat - 1u)]
+                .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                .x,
+            0.0,
+            1.0);
+    }
+    float coatRoughVal = materials[mi + 16u];
+    if (texCoatRough > 0u && coatRoughVal > 0.0)
+    {
+        coatRoughVal = clamp(
+            coatRoughVal * texHeap.textures[NonUniformResourceIndex(texCoatRough - 1u)]
+                .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                .y,
+            0.0,
+            1.0);
+    }
+    surf.coat = outside ? coatVal : 0.0;
+    surf.coatAlpha = max(coatRoughVal * coatRoughVal, 1.0e-3);
     surf.coatP = surf.coat * fresnelDielectric(woL.z, 1.5);
-    surf.sheenColor = outside ? float3(materials[mi + 18u], materials[mi + 19u], materials[mi + 20u]) : float3(0.0);
+    float3 sheenColVal = float3(materials[mi + 18u], materials[mi + 19u], materials[mi + 20u]);
+    if (texSheenCol > 0u && any(sheenColVal > 0.0))
+    {
+        sheenColVal *= texHeap.textures[NonUniformResourceIndex(texSheenCol - 1u)]
+            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .rgb;
+    }
+    surf.sheenColor = outside ? sheenColVal : float3(0.0);
     float sheenMax = max(surf.sheenColor.x, max(surf.sheenColor.y, surf.sheenColor.z));
-    float sheenR = max(materials[mi + 17u], 0.07);
+    float sheenRoughVal = materials[mi + 17u];
+    if (texSheenRough > 0u && sheenRoughVal > 0.0)
+    {
+        sheenRoughVal *= texHeap.textures[NonUniformResourceIndex(texSheenRough - 1u)]
+            .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+            .x;
+    }
+    float sheenR = max(sheenRoughVal, 0.07);
     surf.sheenAlpha = sheenR * sheenR;
     surf.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, sheenR) : 0.0;
 
@@ -1417,7 +1491,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             uint lVo = instances[lInst];
             uint lTri = instances[lInst + 1u] + 3u * lPrim;
             uint lMatIdx = instances[lInst + 2u];
-            uint lMi = lMatIdx * 36u;
+            uint lMi = lMatIdx * 44u;
             uint li0 = indices[lTri] + lVo;
             uint li1 = indices[lTri + 1u] + lVo;
             uint li2 = indices[lTri + 2u] + lVo;
@@ -1425,9 +1499,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             float lb2 = lBary.y;
             float lb0 = 1.0 - lb1 - lb2;
 
-            float2 luv0 = float2(uvs[2u * li0], uvs[2u * li0 + 1u]);
-            float2 luv1 = float2(uvs[2u * li1], uvs[2u * li1 + 1u]);
-            float2 luv2 = float2(uvs[2u * li2], uvs[2u * li2 + 1u]);
+            float2 luv0 = float2(uvs[8u * li0], uvs[8u * li0 + 1u]);
+            float2 luv1 = float2(uvs[8u * li1], uvs[8u * li1 + 1u]);
+            float2 luv2 = float2(uvs[8u * li2], uvs[8u * li2 + 1u]);
             float2 ld1 = luv1 - luv0;
             float2 ld2 = luv2 - luv0;
             float2 luv = luv0 + lb1 * ld1 + lb2 * ld2;

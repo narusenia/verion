@@ -712,16 +712,16 @@ float reflectivePdf(Surface s, float3 woL, float3 wiL)
 // material factor times the opacity texture's red channel at the hit's UV (finest level, so a cutout stays sharp).
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 36;
+    uint mi = instances[instIdx * 16 + 2] * 44;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
     {
         uint tri = instances[instIdx * 16 + 1] + 3 * prim;
         uint vo = instances[instIdx * 16];
-        float2 uv0 = float2(uvs[2 * (indices[tri] + vo)], uvs[2 * (indices[tri] + vo) + 1]);
-        float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
-        float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
+        float2 uv0 = float2(uvs[8 * (indices[tri] + vo)], uvs[8 * (indices[tri] + vo) + 1]);
+        float2 uv1 = float2(uvs[8 * (indices[tri + 1] + vo)], uvs[8 * (indices[tri + 1] + vo) + 1]);
+        float2 uv2 = float2(uvs[8 * (indices[tri + 2] + vo)], uvs[8 * (indices[tri + 2] + vo) + 1]);
         op *= sampleTexture(tex - 1, uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0), 0.0).x;
     }
     return op;
@@ -1059,7 +1059,7 @@ float3 sssExitShadingNormal(uint instIdx, uint primIdx, float2 bary, float3 ngOu
         if (dot(ns, ngOut) < 0.0)
             ns = -ns;
     }
-    uint mi = instances[inst + 2] * 36;
+    uint mi = instances[inst + 2] * 44;
     uint texNm = uint(materials[mi + 13]);
     if (texNm > 0 && bumpWeight > 0.01)
     {
@@ -1068,9 +1068,9 @@ float3 sssExitShadingNormal(uint instIdx, uint primIdx, float2 bary, float3 ngOu
         float3 p2 = transformPoint(inst + 4, vertexPos(i2));
         float3 e1 = p1 - p0;
         float3 e2 = p2 - p0;
-        float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
-        float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
-        float2 uv2 = float2(uvs[2 * i2], uvs[2 * i2 + 1]);
+        float2 uv0 = float2(uvs[8 * i0], uvs[8 * i0 + 1]);
+        float2 uv1 = float2(uvs[8 * i1], uvs[8 * i1 + 1]);
+        float2 uv2 = float2(uvs[8 * i2], uvs[8 * i2 + 1]);
         float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
         float2 d1 = uv1 - uv0;
         float2 d2 = uv2 - uv0;
@@ -1692,7 +1692,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
             if (opacity < 1.0 && rng.next() >= opacity)
             {
-                uint miPass = instances[inst + 2] * 36;
+                uint miPass = instances[inst + 2] * 44;
                 float volDens = materials[miPass + 31];
                 if (sssCompiled && volDens > 0.0 && outside)
                 {
@@ -1790,8 +1790,16 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float3 n = outside ? ns : -ns;
         float3 nPreBump = n;
 
-        uint mi = instances[inst + 2] * 36;
+        uint mi = instances[inst + 2] * 44;
+        uint matFlags = asuint(materials[mi + 35]);
         float3 albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
+        if ((matFlags & 1u) != 0u)
+        {
+            float3 c0 = float3(uvs[8 * i0 + 4], uvs[8 * i0 + 5], uvs[8 * i0 + 6]);
+            float3 c1 = float3(uvs[8 * i1 + 4], uvs[8 * i1 + 5], uvs[8 * i1 + 6]);
+            float3 c2 = float3(uvs[8 * i2 + 4], uvs[8 * i2 + 5], uvs[8 * i2 + 6]);
+            albedo *= (1.0 - b1 - b2) * c0 + b1 * c1 + b2 * c2;
+        }
         // Textures multiply the material factors. The filter footprint comes from the ray cone.
         uint texBase = uint(materials[mi + 10]);
         uint texMR = uint(materials[mi + 11]);
@@ -1800,29 +1808,63 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float aniso = clamp(materials[mi + 32], 0.0, 1.0);
         float anisoRot = materials[mi + 33];
         uint texAniso = uint(materials[mi + 34]);
+        uint texCoat = uint(materials[mi + 36]);
+        uint texCoatRough = uint(materials[mi + 37]);
+        uint texSheenCol = uint(materials[mi + 38]);
+        uint texSheenRough = uint(materials[mi + 39]);
+        uint texTrans = uint(materials[mi + 40]);
+        uint texSss = uint(materials[mi + 41]);
         float2 texRM = float2(1.0); // x = roughness (green), y = metallic (blue)
         float3 texEmission = float3(1.0);
         float3 anisoTexVal = float3(1.0, 0.5, 1.0); // RG=(1,0) -> (1.0, 0.5), B=1.0
+        float texCoatMul = 1.0;
+        float texCoatRoughMul = 1.0;
+        float3 texSheenColMul = float3(1.0);
+        float texSheenRoughMul = 1.0;
+        float texTransMul = 1.0;
+        float texSssMul = 1.0;
         float3 uvTg = float3(0.0);
         bool hasUvTg = false;
-        if (texBase + texMR + texEm + texNm + texAniso > 0 || aniso > 1.0e-4)
+        if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texSss > 0 || aniso > 1.0e-4)
         {
-            float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
-            float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
-            float2 uv2 = float2(uvs[2 * i2], uvs[2 * i2 + 1]);
+            float2 uv0 = float2(uvs[8 * i0], uvs[8 * i0 + 1]);
+            float2 uv1 = float2(uvs[8 * i1], uvs[8 * i1 + 1]);
+            float2 uv2 = float2(uvs[8 * i2], uvs[8 * i2 + 1]);
             float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
             float2 d1 = uv1 - uv0;
             float2 d2 = uv2 - uv0;
             float uvPerWorld = sqrt(abs(d1.x * d2.y - d1.y * d2.x) / max(length(cross(e1, e2)), 1.0e-20));
             float footprint = st.pathLen * pf(27) / max(abs(dot(nOut, dir)), 0.1) * uvPerWorld;
             if (texBase > 0)
-                albedo *= sampleTexture(texBase - 1, uv, footprint);
+            {
+                float2 baseUv = uv;
+                if ((matFlags & 2u) != 0u)
+                {
+                    float2 u10 = float2(uvs[8 * i0 + 2], uvs[8 * i0 + 3]);
+                    float2 u11 = float2(uvs[8 * i1 + 2], uvs[8 * i1 + 3]);
+                    float2 u12 = float2(uvs[8 * i2 + 2], uvs[8 * i2 + 3]);
+                    baseUv = u10 + b1 * (u11 - u10) + b2 * (u12 - u10);
+                }
+                albedo *= sampleTexture(texBase - 1, baseUv, footprint);
+            }
             if (texMR > 0)
                 texRM = sampleTexture(texMR - 1, uv, footprint).yz;
             if (texEm > 0)
                 texEmission = sampleTexture(texEm - 1, uv, footprint);
             if (texAniso > 0)
                 anisoTexVal = sampleTexture(texAniso - 1, uv, footprint);
+            if (texCoat > 0)
+                texCoatMul = sampleTexture(texCoat - 1, uv, footprint).x;
+            if (texCoatRough > 0)
+                texCoatRoughMul = sampleTexture(texCoatRough - 1, uv, footprint).y;
+            if (texSheenCol > 0)
+                texSheenColMul = sampleTexture(texSheenCol - 1, uv, footprint);
+            if (texSheenRough > 0)
+                texSheenRoughMul = sampleTexture(texSheenRough - 1, uv, footprint).x;
+            if (texTrans > 0)
+                texTransMul = sampleTexture(texTrans - 1, uv, footprint).x;
+            if (texSss > 0)
+                texSssMul = sampleTexture(texSss - 1, uv, footprint).x;
             if (texNm > 0 || aniso > 1.0e-4)
             {
                 // Tangent frame from the UV derivatives of this triangle; green points up the image (-v).
@@ -1886,7 +1928,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         }
         float metallic = materials[mi + 6] * texRM.y;
         float rough = materials[mi + 7] * texRM.x;
-        float transmission = materials[mi + 8];
+        float transmission = clamp(materials[mi + 8] * texTransMul, 0.0, 1.0);
         float ior = materials[mi + 9];
         float dispersion = materials[mi + 21];
         if (dispersion > 0.0 && transmission > 0.0)
@@ -1907,7 +1949,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float alpha = max(rough * rough, 1.0e-3);
         float eta = outside ? ior : 1.0 / ior; // relative index n_transmitted / n_incident
 
-        float sss = sssCompiled ? materials[mi + 24] : 0.0;
+        float sss = sssCompiled ? clamp(materials[mi + 24] * texSssMul, 0.0, 1.0) : 0.0;
         float3 sssRad = sssCompiled ? float3(materials[mi + 25], materials[mi + 26], materials[mi + 27]) : float3(0.0);
         float sssMaxR = max(sssRad.x, max(sssRad.y, sssRad.z));
         bool useRwSss = sssCompiled && outside && sss > 0.001 && sssMaxR > 1.0e-5 && metallic < 0.999 && transmission < 0.999;
@@ -1981,16 +2023,17 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         if (params[29] != 0 && transmission > 0.0 && rough > 0.0)
             surf.tComp = 1.0 / max(dielectricAlbedo(woL.z, rough, ior, outside), 0.1);
         // The coat sits on the viewer's side of a surface, so it is skipped when seen from inside.
-        surf.coat = outside ? materials[mi + 15] : 0.0;
-        surf.coatAlpha = max(materials[mi + 16] * materials[mi + 16], 1.0e-3);
+        surf.coat = outside ? clamp(materials[mi + 15] * texCoatMul, 0.0, 1.0) : 0.0;
+        float coatR = clamp(materials[mi + 16] * texCoatRoughMul, 0.0, 1.0);
+        surf.coatAlpha = max(coatR * coatR, 1.0e-3);
         float coatF = fresnelDielectric(woL.z, 1.5);
         surf.coatP = surf.coat * coatF;
         surf.coatAtten = (params[29] != 0 && surf.coat > 0.0)
             ? (surf.coatP * ggxAlbedo(woL.z, surf.coatAlpha))
             : surf.coatP;
-        surf.sheenColor = outside ? float3(materials[mi + 18], materials[mi + 19], materials[mi + 20]) : float3(0.0);
+        surf.sheenColor = outside ? (float3(materials[mi + 18], materials[mi + 19], materials[mi + 20]) * texSheenColMul) : float3(0.0);
         float sheenMax = max(surf.sheenColor.x, max(surf.sheenColor.y, surf.sheenColor.z));
-        float sheenR = max(materials[mi + 17], 0.07);
+        float sheenR = max(materials[mi + 17] * texSheenRoughMul, 0.07);
         surf.sheenAlpha = sheenR * sheenR;
         surf.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, sheenR) : 0.0;
 

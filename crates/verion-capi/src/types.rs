@@ -230,6 +230,22 @@ pub struct VerionMaterialDesc {
     pub opacity_texture: i32,
     /// Image index, or `-1` for none.
     pub anisotropy_texture: i32,
+    /// Image index, or `-1` for none.
+    pub clearcoat_texture: i32,
+    /// Image index, or `-1` for none.
+    pub clearcoat_roughness_texture: i32,
+    /// Image index, or `-1` for none.
+    pub sheen_color_texture: i32,
+    /// Image index, or `-1` for none.
+    pub sheen_roughness_texture: i32,
+    /// Image index, or `-1` for none.
+    pub transmission_texture: i32,
+    /// Image index, or `-1` for none.
+    pub subsurface_texture: i32,
+    /// When `true`, multiplies `base_color` by mesh vertex color (`COLOR_0`).
+    pub use_vertex_color: bool,
+    /// UV channel (`0` or `1`) used to sample `base_color_texture`.
+    pub base_color_uv_set: u8,
     /// Optional UTF-8 JSON string of `VERION_materials_stylization` (nullable).
     pub stylization_json: *const c_char,
     /// Optional array of image indices referenced by `stylization_json`.
@@ -700,6 +716,14 @@ pub extern "C" fn verion_material_desc_default() -> VerionMaterialDesc {
         normal_texture: -1,
         opacity_texture: -1,
         anisotropy_texture: -1,
+        clearcoat_texture: -1,
+        clearcoat_roughness_texture: -1,
+        sheen_color_texture: -1,
+        sheen_roughness_texture: -1,
+        transmission_texture: -1,
+        subsurface_texture: -1,
+        use_vertex_color: false,
+        base_color_uv_set: 0,
         stylization_json: ptr::null(),
         stylization_images: ptr::null(),
         stylization_image_count: 0,

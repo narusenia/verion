@@ -423,10 +423,12 @@ impl Renderer {
                         3,
                         &mut mesh.positions().iter().flatten().copied(),
                     );
-                    match mesh.uvs() {
-                        Some(uv) => write(&self.uvs, 2, &mut uv.iter().flatten().copied()),
-                        None => write(&self.uvs, 2, &mut std::iter::repeat(0.0)),
-                    }
+                    let uv_attrs = pack::pack_mesh_uv_attrs(mesh);
+                    write(
+                        &self.uvs,
+                        pack::VERTEX_UV_ATTR_FLOATS,
+                        &mut uv_attrs.into_iter(),
+                    );
                     match mesh.normals() {
                         Some(n) => write(&self.vnormals, 3, &mut n.iter().flatten().copied()),
                         None => write(&self.vnormals, 3, &mut std::iter::repeat(0.0)),
@@ -436,7 +438,7 @@ impl Renderer {
                         None => write(&self.vface_sdf, 1, &mut std::iter::repeat(-1.0)),
                     }
                 }
-                report.bytes_uploaded += r.vertex_count as usize * 36;
+                report.bytes_uploaded += r.vertex_count as usize * (3 + 8 + 3 + 1) * 4;
                 self.blases[m] = Blas::build(&self.ctx, mesh.positions(), mesh.indices())?;
                 report.blases_built += 1;
             }

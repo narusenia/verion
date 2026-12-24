@@ -1097,7 +1097,7 @@ NrcVertex_0 nrcVertex_0(const Hit_0 thread* hq_0, float3 org_3, float3 dir_3, Ke
 
 #line 43
     }
-    uint mi_0 = kernelContext_10->instances_0[inst_2 + 2U] * 36U;
+    uint mi_0 = kernelContext_10->instances_0[inst_2 + 2U] * 44U;
     float3 albedo_1 = float3(kernelContext_10->materials_0[mi_0], kernelContext_10->materials_0[mi_0 + 1U], kernelContext_10->materials_0[mi_0 + 2U]);
     uint texBase_0 = uint(kernelContext_10->materials_0[mi_0 + 10U]);
     uint texMR_0 = uint(kernelContext_10->materials_0[mi_0 + 11U]);
@@ -1110,10 +1110,10 @@ NrcVertex_0 nrcVertex_0(const Hit_0 thread* hq_0, float3 org_3, float3 dir_3, Ke
     float metallic_1;
     if((texBase_0 + texMR_0) > 0U)
     {
-        float2 uv0_0 = float2(kernelContext_10->uvs_0[2U * (kernelContext_10->indices_0[tri_0] + vo_0)], kernelContext_10->uvs_0[2U * (kernelContext_10->indices_0[tri_0] + vo_0) + 1U]);
+        float2 uv0_0 = float2(kernelContext_10->uvs_0[8U * (kernelContext_10->indices_0[tri_0] + vo_0)], kernelContext_10->uvs_0[8U * (kernelContext_10->indices_0[tri_0] + vo_0) + 1U]);
 
 
-        float2 uv_1 = uv0_0 + float2(b1_0)  * (float2(kernelContext_10->uvs_0[2U * (kernelContext_10->indices_0[_S81] + vo_0)], kernelContext_10->uvs_0[2U * (kernelContext_10->indices_0[_S81] + vo_0) + 1U]) - uv0_0) + float2(b2_0)  * (float2(kernelContext_10->uvs_0[2U * (kernelContext_10->indices_0[_S84] + vo_0)], kernelContext_10->uvs_0[2U * (kernelContext_10->indices_0[_S84] + vo_0) + 1U]) - uv0_0);
+        float2 uv_1 = uv0_0 + float2(b1_0)  * (float2(kernelContext_10->uvs_0[8U * (kernelContext_10->indices_0[_S81] + vo_0)], kernelContext_10->uvs_0[8U * (kernelContext_10->indices_0[_S81] + vo_0) + 1U]) - uv0_0) + float2(b2_0)  * (float2(kernelContext_10->uvs_0[8U * (kernelContext_10->indices_0[_S84] + vo_0)], kernelContext_10->uvs_0[8U * (kernelContext_10->indices_0[_S84] + vo_0) + 1U]) - uv0_0);
 
         if(texBase_0 > 0U)
         {
@@ -1837,7 +1837,7 @@ float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_1, KernelContext_0 th
     uint _S130 = instIdx_0 * 16U;
 
 #line 715
-    uint mi_1 = kernelContext_17->instances_0[_S130 + 2U] * 36U;
+    uint mi_1 = kernelContext_17->instances_0[_S130 + 2U] * 44U;
     float op_0 = kernelContext_17->materials_0[mi_1 + 22U];
     uint tex_1 = uint(kernelContext_17->materials_0[mi_1 + 23U]);
 
@@ -1868,12 +1868,12 @@ float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_1, KernelContext_0 th
     {
         uint tri_1 = kernelContext_17->instances_0[_S130 + 1U] + 3U * prim_1;
         uint vo_1 = kernelContext_17->instances_0[_S130];
-        float2 uv0_1 = float2(kernelContext_17->uvs_0[2U * (kernelContext_17->indices_0[tri_1] + vo_1)], kernelContext_17->uvs_0[2U * (kernelContext_17->indices_0[tri_1] + vo_1) + 1U]);
+        float2 uv0_1 = float2(kernelContext_17->uvs_0[8U * (kernelContext_17->indices_0[tri_1] + vo_1)], kernelContext_17->uvs_0[8U * (kernelContext_17->indices_0[tri_1] + vo_1) + 1U]);
         uint _S132 = tri_1 + 1U;
         uint _S133 = tri_1 + 2U;
 
 #line 724
-        float3 _S134 = sampleTexture_0(tex_1 - 1U, uv0_1 + float2(bary_1.x)  * (float2(kernelContext_17->uvs_0[2U * (kernelContext_17->indices_0[_S132] + vo_1)], kernelContext_17->uvs_0[2U * (kernelContext_17->indices_0[_S132] + vo_1) + 1U]) - uv0_1) + float2(bary_1.y)  * (float2(kernelContext_17->uvs_0[2U * (kernelContext_17->indices_0[_S133] + vo_1)], kernelContext_17->uvs_0[2U * (kernelContext_17->indices_0[_S133] + vo_1) + 1U]) - uv0_1), 0.0f, kernelContext_17);
+        float3 _S134 = sampleTexture_0(tex_1 - 1U, uv0_1 + float2(bary_1.x)  * (float2(kernelContext_17->uvs_0[8U * (kernelContext_17->indices_0[_S132] + vo_1)], kernelContext_17->uvs_0[8U * (kernelContext_17->indices_0[_S132] + vo_1) + 1U]) - uv0_1) + float2(bary_1.y)  * (float2(kernelContext_17->uvs_0[8U * (kernelContext_17->indices_0[_S133] + vo_1)], kernelContext_17->uvs_0[8U * (kernelContext_17->indices_0[_S133] + vo_1) + 1U]) - uv0_1), 0.0f, kernelContext_17);
 
 #line 724
         op_1 = op_0 * _S134.x;

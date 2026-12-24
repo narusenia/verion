@@ -279,6 +279,16 @@ impl Importer<'_> {
         };
         let normals: Option<Vec<[f32; 3]>> = reader.read_normals().map(Iterator::collect);
         let uvs: Option<Vec<[f32; 2]>> = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
+        let uvs1: Option<Vec<[f32; 2]>> = reader.read_tex_coords(1).map(|t| t.into_f32().collect());
+        let colors: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|c| {
+            c.into_rgba_f32()
+                .map(|rgba| {
+                    let rgb = ColorSpace::LinearRec709
+                        .convert(self.space, [rgba[0], rgba[1], rgba[2]]);
+                    [rgb[0], rgb[1], rgb[2], rgba[3]]
+                })
+                .collect()
+        });
         let face_sdf: Option<Vec<f32>> = prim
             .get(&gltf::Semantic::Extras("_VERION_FACE_SDF".into()))
             .and_then(|acc| {
@@ -316,6 +326,16 @@ impl Importer<'_> {
             indices.clone(),
         )
         .map_err(|source| Error::Mesh { node, source })?;
+        if let Some(u1) = uvs1 {
+            ir = ir
+                .with_uvs1(u1)
+                .map_err(|source| Error::Mesh { node, source })?;
+        }
+        if let Some(c0) = colors {
+            ir = ir
+                .with_colors(c0)
+                .map_err(|source| Error::Mesh { node, source })?;
+        }
         if let Some(sdf) = face_sdf.clone() {
             ir = ir
                 .with_face_sdf(sdf)
@@ -372,16 +392,27 @@ impl Importer<'_> {
             };
             base.clearcoat = get("clearcoatFactor", 0.0).clamp(0.0, 1.0);
             base.clearcoat_roughness = get("clearcoatRoughnessFactor", 0.0).clamp(0.0, 1.0);
-            for key in [
-                "clearcoatTexture",
-                "clearcoatRoughnessTexture",
-                "clearcoatNormalTexture",
-            ] {
-                if cc.get(key).is_some() {
-                    self.warnings.push(format!(
-                        "material {name}: {key} is not supported yet and was ignored"
-                    ));
+            if let Some(ti) = cc.get("clearcoatTexture")
+                && let Some(tex_idx) = ti.get("index").and_then(|v| v.as_u64())
+            {
+                let tc = ti.get("texCoord").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if let Some(&src_idx) = self.texture_sources.get(tex_idx as usize) {
+                    base.clearcoat_texture = self.texture(&name, "clearcoat", tc, src_idx, false);
                 }
+            }
+            if let Some(ti) = cc.get("clearcoatRoughnessTexture")
+                && let Some(tex_idx) = ti.get("index").and_then(|v| v.as_u64())
+            {
+                let tc = ti.get("texCoord").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if let Some(&src_idx) = self.texture_sources.get(tex_idx as usize) {
+                    base.clearcoat_roughness_texture =
+                        self.texture(&name, "clearcoat roughness", tc, src_idx, false);
+                }
+            }
+            if cc.get("clearcoatNormalTexture").is_some() {
+                self.warnings.push(format!(
+                    "material {name}: clearcoatNormalTexture is not supported yet and was ignored"
+                ));
             }
         }
         if let Some(d) = m.extension_value("KHR_materials_dispersion") {
@@ -421,19 +452,34 @@ impl Importer<'_> {
                 .get("sheenRoughnessFactor")
                 .and_then(|v| v.as_f64())
                 .map_or(0.0, |v| v.clamp(0.0, 1.0) as f32);
-            for key in ["sheenColorTexture", "sheenRoughnessTexture"] {
-                if sh.get(key).is_some() {
-                    self.warnings.push(format!(
-                        "material {name}: {key} is not supported yet and was ignored"
-                    ));
+            if let Some(ti) = sh.get("sheenColorTexture")
+                && let Some(tex_idx) = ti.get("index").and_then(|v| v.as_u64())
+            {
+                let tc = ti.get("texCoord").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if let Some(&src_idx) = self.texture_sources.get(tex_idx as usize) {
+                    base.sheen_color_texture =
+                        self.texture(&name, "sheen color", tc, src_idx, true);
+                }
+            }
+            if let Some(ti) = sh.get("sheenRoughnessTexture")
+                && let Some(tex_idx) = ti.get("index").and_then(|v| v.as_u64())
+            {
+                let tc = ti.get("texCoord").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if let Some(&src_idx) = self.texture_sources.get(tex_idx as usize) {
+                    base.sheen_roughness_texture =
+                        self.texture(&name, "sheen roughness", tc, src_idx, false);
                 }
             }
         }
         base.base_color_texture = pbr.base_color_texture().and_then(|t| {
+            let tc = t.tex_coord();
+            if tc == 1 {
+                base.base_color_uv_set = 1;
+            }
             self.texture(
                 &name,
                 "base color",
-                t.tex_coord(),
+                if tc == 1 { 0 } else { tc },
                 t.texture().source().index(),
                 true,
             )
@@ -466,20 +512,21 @@ impl Importer<'_> {
                 false,
             );
         }
-        let ignored = [
-            ("occlusion", m.occlusion_texture().is_some()),
-            (
+        if let Some(tr) = m.transmission()
+            && let Some(t) = tr.transmission_texture()
+        {
+            base.transmission_texture = self.texture(
+                &name,
                 "transmission",
-                m.transmission()
-                    .is_some_and(|t| t.transmission_texture().is_some()),
-            ),
-        ];
-        for (kind, present) in ignored {
-            if present {
-                self.warnings.push(format!(
-                    "material {name}: {kind} textures are not supported yet and were ignored"
-                ));
-            }
+                t.tex_coord(),
+                t.texture().source().index(),
+                false,
+            );
+        }
+        if m.occlusion_texture().is_some() {
+            self.warnings.push(format!(
+                "material {name}: occlusion textures are not supported yet and were ignored"
+            ));
         }
         // Alpha: the base color factor times the base color texture's alpha. BLEND is the opacity, MASK is all or
         // nothing at the cutoff. A texture alpha becomes a gray image in `opacity_texture`.
@@ -897,10 +944,7 @@ mod tests {
         } = load_gltf_slice(&glb(&json, &[])).unwrap();
         let base = &scene.materials()[0].base;
         assert_eq!((base.clearcoat, base.clearcoat_roughness), (1.0, 0.2)); // factor clamped to 1
-        assert_eq!(
-            warnings,
-            ["material 0: clearcoatTexture is not supported yet and was ignored"]
-        );
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
@@ -918,10 +962,7 @@ mod tests {
         let base = &scene.materials()[0].base;
         assert_eq!(base.sheen_color, [1.0, 0.5, 1.0]); // components clamped to 1
         assert_eq!(base.sheen_roughness, 0.3);
-        assert_eq!(
-            warnings,
-            ["material 0: sheenRoughnessTexture is not supported yet and was ignored"]
-        );
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
@@ -1182,9 +1223,19 @@ mod tests {
 
     #[test]
     fn texture_on_another_uv_set_is_ignored_with_a_warning() {
+        // UV set 1 is supported for base color; UV set 2+ warns and is ignored.
+        let Import {
+            scene: s1,
+            warnings: w1,
+            ..
+        } = load_gltf_slice(&glb(&textured_json(1), &PNG)).unwrap();
+        assert!(s1.materials()[0].base.base_color_texture.is_some());
+        assert_eq!(s1.materials()[0].base.base_color_uv_set, 1);
+        assert!(w1.is_empty(), "{w1:?}");
+
         let Import {
             scene, warnings, ..
-        } = load_gltf_slice(&glb(&textured_json(1), &PNG)).unwrap();
+        } = load_gltf_slice(&glb(&textured_json(2), &PNG)).unwrap();
         assert_eq!(scene.materials()[0].base.base_color_texture, None);
         assert!(
             scene.materials()[0]
@@ -1193,7 +1244,7 @@ mod tests {
                 .is_some()
         );
         assert!(
-            warnings.iter().any(|w| w.contains("UV set 1")),
+            warnings.iter().any(|w| w.contains("UV set 2")),
             "{warnings:?}"
         );
     }

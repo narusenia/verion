@@ -251,10 +251,10 @@ impl VulkanRenderScene {
                     .flatten()
                     .copied()
                     .collect();
-                let uv_f: Vec<f32> = match mesh.uvs() {
-                    Some(uv) => uv.iter().take(vc).flatten().copied().collect(),
-                    None => vec![0.0; vc * 2],
-                };
+                let uv_f = pack::pack_mesh_uv_attrs(mesh)
+                    .into_iter()
+                    .take(vc * pack::VERTEX_UV_ATTR_FLOATS)
+                    .collect();
                 let nrm_f: Vec<f32> = match mesh.normals() {
                     Some(n) => n.iter().take(vc).flatten().copied().collect(),
                     None => vec![0.0; vc * 3],
@@ -264,7 +264,7 @@ impl VulkanRenderScene {
                     None => vec![-1.0; vc],
                 };
                 push(pos_f, self.positions.raw, 3)?;
-                push(uv_f, self.uvs.raw, 2)?;
+                push(uv_f, self.uvs.raw, pack::VERTEX_UV_ATTR_FLOATS)?;
                 push(nrm_f, self.vnormals.raw, 3)?;
                 push(sdf_f, self.vface_sdf.raw, 1)?;
             }

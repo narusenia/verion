@@ -32,16 +32,16 @@ float3 transformPoint(StructuredBuffer<uint> buf, uint base, float3 p)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 36;
+    uint mi = instances[instIdx * 16 + 2] * 44;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
     {
         uint tri = instances[instIdx * 16 + 1] + 3 * prim;
         uint vo = instances[instIdx * 16];
-        float2 uv0 = float2(uvs[2 * (indices[tri] + vo)], uvs[2 * (indices[tri] + vo) + 1]);
-        float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
-        float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
+        float2 uv0 = float2(uvs[8 * (indices[tri] + vo)], uvs[8 * (indices[tri] + vo) + 1]);
+        float2 uv1 = float2(uvs[8 * (indices[tri + 1] + vo)], uvs[8 * (indices[tri + 1] + vo) + 1]);
+        float2 uv2 = float2(uvs[8 * (indices[tri + 2] + vo)], uvs[8 * (indices[tri + 2] + vo) + 1]);
         float2 uv = uv0 + bary.x * (uv1 - uv0) + bary.y * (uv2 - uv0);
         op *= texHeap.textures[NonUniformResourceIndex(tex - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).x;
     }
@@ -110,7 +110,7 @@ void aov(uint3 tid : SV_DispatchThreadID)
         matId = instances[inst + 2] + 1;
         depth = q.CommittedRayT() * -d.z; // d is unit length in camera space, so -d.z is the forward component
 
-        uint mi = instances[inst + 2] * 36;
+        uint mi = instances[inst + 2] * 44;
         albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
         uint texBase = uint(materials[mi + 10]);
         if (texBase > 0)
@@ -127,9 +127,9 @@ void aov(uint3 tid : SV_DispatchThreadID)
             float den = max(d11 * d22 - d12 * d12, 1.0e-20);
             float b1 = (d22 * dot(e3, e1) - d12 * dot(e3, e2)) / den;
             float b2 = (d11 * dot(e3, e2) - d12 * dot(e3, e1)) / den;
-            float2 uv0 = float2(uvs[2 * (indices[tri] + vo)], uvs[2 * (indices[tri] + vo) + 1]);
-            float2 uv1 = float2(uvs[2 * (indices[tri + 1] + vo)], uvs[2 * (indices[tri + 1] + vo) + 1]);
-            float2 uv2 = float2(uvs[2 * (indices[tri + 2] + vo)], uvs[2 * (indices[tri + 2] + vo) + 1]);
+            float2 uv0 = float2(uvs[8 * (indices[tri] + vo)], uvs[8 * (indices[tri] + vo) + 1]);
+            float2 uv1 = float2(uvs[8 * (indices[tri + 1] + vo)], uvs[8 * (indices[tri + 1] + vo) + 1]);
+            float2 uv2 = float2(uvs[8 * (indices[tri + 2] + vo)], uvs[8 * (indices[tri + 2] + vo) + 1]);
             float2 uv = uv0 + b1 * (uv1 - uv0) + b2 * (uv2 - uv0);
             albedo *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)].SampleLevel(texHeap.linearSampler, uv, 0.0).rgb;
         }

@@ -56,7 +56,7 @@ VsOut vsMain(
     VsOut o;
     o.clipPos = mul(cam.viewProj, float4(pWorld, 1.0));
     o.instanceId = iid;
-    o.uv = float2(uvs[2u * vid], uvs[2u * vid + 1u]);
+    o.uv = float2(uvs[8u * vid], uvs[8u * vid + 1u]);
     return o;
 }
 
@@ -65,7 +65,7 @@ uint2 fsMain(VsOut inp, uint primId : SV_PrimitiveID) : SV_Target0
 {
     if (cam.hasTranslucent != 0u)
     {
-        uint mi = instances[inp.instanceId * 16u + 2u] * 36u;
+        uint mi = instances[inp.instanceId * 16u + 2u] * 44u;
         float op = materials[mi + 22u];
         uint tex = uint(materials[mi + 23u]);
         if (tex > 0u && op > 0.0)
