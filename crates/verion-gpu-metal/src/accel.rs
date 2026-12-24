@@ -91,6 +91,7 @@ impl Blas {
             _indices: Obj<dyn MTLBuffer>,
             desc: Retained<MTLPrimitiveAccelerationStructureDescriptor>,
             accel: Obj<dyn MTLAccelerationStructure>,
+            orig_size: usize,
             scratch: Obj<dyn MTLBuffer>,
         }
         let mut jobs = Vec::with_capacity(meshes.len());
@@ -132,9 +133,19 @@ impl Blas {
                 _indices: index_buf,
                 desc,
                 accel,
+                orig_size: sizes.accelerationStructureSize,
                 scratch,
             });
         }
+        // Size query buffer: one 32-bit compacted byte size per BLAS.
+        let size_buf = ctx
+            .device
+            .newBufferWithLength_options(
+                (jobs.len() * size_of::<u32>()).max(4),
+                MTLResourceOptions::StorageModeShared,
+            )
+            .ok_or(Error::Resource("compacted size buffer"))?;
+
         let cb = ctx
             .queue
             .commandBuffer()
@@ -142,18 +153,62 @@ impl Blas {
         let enc = cb
             .accelerationStructureCommandEncoder()
             .ok_or(Error::Resource("acceleration structure encoder"))?;
-        for job in &jobs {
+        for (i, job) in jobs.iter().enumerate() {
             enc.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
                 &job.accel,
                 &job.desc,
                 &job.scratch,
                 0,
             );
+            enc.writeCompactedAccelerationStructureSize_toBuffer_offset(
+                &job.accel,
+                &size_buf,
+                i * size_of::<u32>(),
+            );
         }
         enc.endEncoding();
         cb.commit();
         cb.waitUntilCompleted();
-        Ok(jobs.into_iter().map(|j| Self(j.accel)).collect())
+
+        // Compact BLASes whose compacted footprint is strictly smaller than the initial build,
+        // freeing surplus VRAM and improving BVH cache density during ray traversal.
+        // SAFETY: `cb` completed and `size_buf` holds `jobs.len()` `u32` byte counts.
+        let compacted_sizes = unsafe {
+            std::slice::from_raw_parts(size_buf.contents().as_ptr().cast::<u32>(), jobs.len())
+        };
+        let mut results: Vec<Obj<dyn MTLAccelerationStructure>> = Vec::with_capacity(jobs.len());
+        let mut compact_pairs: Vec<(usize, Obj<dyn MTLAccelerationStructure>)> = Vec::new();
+        for (i, job) in jobs.iter().enumerate() {
+            let cs = compacted_sizes[i] as usize;
+            if cs > 0
+                && cs < job.orig_size
+                && let Some(dst) = ctx.device.newAccelerationStructureWithSize(cs)
+            {
+                results.push(dst.clone());
+                compact_pairs.push((i, dst));
+            } else {
+                results.push(job.accel.clone());
+            }
+        }
+        if !compact_pairs.is_empty() {
+            let cb2 = ctx
+                .queue
+                .commandBuffer()
+                .ok_or(Error::Resource("compaction command buffer"))?;
+            let enc2 = cb2
+                .accelerationStructureCommandEncoder()
+                .ok_or(Error::Resource("compaction encoder"))?;
+            for (i, dst) in &compact_pairs {
+                enc2.copyAndCompactAccelerationStructure_toAccelerationStructure(
+                    &jobs[*i].accel,
+                    dst,
+                );
+            }
+            enc2.endEncoding();
+            cb2.commit();
+            cb2.waitUntilCompleted();
+        }
+        Ok(results.into_iter().map(Self).collect())
     }
 
     pub fn raw(&self) -> &ProtocolObject<dyn MTLAccelerationStructure> {
