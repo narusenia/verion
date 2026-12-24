@@ -226,6 +226,9 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         self._seq_frame = frame_cur if not blur_active else None
         try:
             cfg = settings.native_settings(width, height, final=True)
+            if scene.render.use_border:
+                x0, y0, x1, y1 = self._region(scene, width, height)
+                cfg["region"] = [x0, height - y1, x1, height - y0]
             need = [p for p in PASSES if getattr(layer, p[4], False)]
             if need and cfg["mode"] != "stylized":
                 cfg["lighting_aovs"] = any(p[3] in {"direct_diffuse", "indirect_diffuse", "emission"} for p in need)
@@ -301,6 +304,9 @@ class VerionRenderEngine(bpy.types.RenderEngine):
                     else:
                         sync.set_camera(depsgraph, scene.camera, width, height)
                 cfg = settings.native_settings(width, height, final=True)
+                if scene.render.use_border:
+                    x0, y0, x1, y1 = self._region(scene, width, height)
+                    cfg["region"] = [x0, height - y1, x1, height - y0]
                 cfg["spp"] = step_spp
                 if need and cfg["mode"] != "stylized":
                     cfg["lighting_aovs"] = any(p[3] in {"direct_diffuse", "indirect_diffuse", "emission"} for p in need)
@@ -345,17 +351,26 @@ class VerionRenderEngine(bpy.types.RenderEngine):
 
     def _show(self, rgba, layer, scene):
         """Progress image: the Combined pass only."""
+        rd = scene.render
+        scale = rd.resolution_percentage / 100.0
+        full_w = max(1, int(rd.resolution_x * scale))
+        full_h = max(1, int(rd.resolution_y * scale))
+        x0, y0, x1, y1 = self._region(scene, full_w, full_h)
+        rw, rh = x1 - x0, y1 - y0
         height, width = rgba.shape[:2]
-        x0, y0, x1, y1 = self._region(scene, width, height)
-        crop = rgba[height - y1 : height - y0, x0:x1]
-        res = self.begin_result(0, 0, x1 - x0, y1 - y0, layer=layer.name)
+        if (width, height) == (rw, rh):
+            crop = rgba
+        else:
+            crop = rgba[height - y1 : height - y0, x0:x1]
+        res = self.begin_result(0, 0, rw, rh, layer=layer.name)
         res.layers[0].passes["Combined"].rect.foreach_set(np.ascontiguousarray(crop[::-1]).ravel())
         self.end_result(res, highlight=True)
 
     def _write(self, result, layer, scene, width, height, sync=None, transparent=False):
         x0, y0, x1, y1 = self._region(scene, width, height)
+        rw, rh = x1 - x0, y1 - y0
         # Blender places the border region itself: tile coordinates start at its corner.
-        res = self.begin_result(0, 0, x1 - x0, y1 - y0, layer=layer.name)
+        res = self.begin_result(0, 0, rw, rh, layer=layer.name)
         passes = res.layers[0].passes
         # Row 0 of our arrays is the top of the image; Blender's is the bottom.
         top = height - y1
@@ -370,7 +385,10 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         arrays = pass_arrays(result, set(passes.keys()), transparent, sync.catcher_ids() if sync else ())
         arrays.update({k: v[:2] for k, v in crypto.items()})
         for name, (_n, arr) in arrays.items():
-            crop = arr[top : top + (y1 - y0), x0:x1]
+            if arr.shape[0] == rh and arr.shape[1] == rw:
+                crop = arr
+            else:
+                crop = arr[top : top + rh, x0:x1]
             passes[name].rect.foreach_set(np.ascontiguousarray(crop[::-1], dtype=np.float32).ravel())
         self.end_result(res)
         # The stamp fields reach the saved image (EXR header) only when added to the finished result.

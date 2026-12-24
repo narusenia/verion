@@ -198,11 +198,12 @@ impl Renderer {
             .map_err(Clone::clone)?;
         let camera = upload(
             &self.ctx,
-            &self.view.gbuffer_camera_record(
+            &self.view.gbuffer_camera_record_region(
                 width,
                 height,
                 self.info.has_translucent,
                 self.prev_view.as_ref(),
+                self.region,
             ),
         )?;
         let cb = self

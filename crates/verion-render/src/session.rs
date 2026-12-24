@@ -31,6 +31,9 @@ pub struct Settings {
     pub mode: Mode,
     pub width: u32,
     pub height: u32,
+    /// Optional GPU render region `[x0, y0, x1, y1]` in top-left pixel coordinates within
+    /// `0..width × 0..height`. Only pixels inside this rectangle are traced and returned.
+    pub region: Option<[u32; 4]>,
     /// Samples per pixel to reach (the most a pixel takes, under adaptive sampling).
     pub spp: u32,
     pub integrator: Integrator,
@@ -59,6 +62,7 @@ impl Settings {
             mode,
             width,
             height,
+            region: None,
             spp,
             integrator: Integrator::Megakernel,
             multiscatter: true,
@@ -85,9 +89,25 @@ impl Settings {
         }
     }
 
+    /// Effective rendered dimensions `(width, height)`, cropped when `region` is set.
+    pub fn effective_size(&self) -> (u32, u32) {
+        match self.region {
+            Some([x0, y0, x1, y1]) => (x1.saturating_sub(x0), y1.saturating_sub(y0)),
+            None => (self.width, self.height),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.width == 0 || self.height == 0 || self.spp == 0 {
             return Err("width, height and spp must be at least 1".into());
+        }
+        if let Some([x0, y0, x1, y1]) = self.region
+            && (x0 >= x1 || y0 >= y1 || x1 > self.width || y1 > self.height)
+        {
+            return Err(format!(
+                "render region [{x0}, {y0}, {x1}, {y1}] out of bounds for {}x{}",
+                self.width, self.height
+            ));
         }
         if self.path.max_depth == 0 || self.path.max_depth > verion_gpu::pack::MAX_DEPTH_CAP {
             return Err(format!(
@@ -312,10 +332,25 @@ impl<B: RayTracingBackend> Session<B> {
             let loaded = Denoiser::load_on(d.device).map_err(|e| e.to_string())?;
             self.denoiser = Some((d.device, loaded));
         }
+        let (origin, full_size, out_w, out_h) = match settings.region {
+            Some([x0, y0, x1, y1]) => (
+                [x0, y0],
+                [settings.width, settings.height],
+                x1 - x0,
+                y1 - y0,
+            ),
+            None => (
+                [0, 0],
+                [settings.width, settings.height],
+                settings.width,
+                settings.height,
+            ),
+        };
+        self.renderer.set_region(origin, full_size);
         let lighting = settings.lighting_aovs || settings.mode == Mode::Stylized;
         let acc = self
             .renderer
-            .new_accumulation(settings.width, settings.height, lighting)
+            .new_accumulation(out_w, out_h, lighting)
             .map_err(|e| format!("render: {e:?}"))?;
         Ok(Run {
             settings: settings.clone(),
@@ -343,7 +378,7 @@ impl<B: RayTracingBackend> Session<B> {
     /// need them anyway); `post` runs the denoiser and the Stylization Pass.
     pub fn frame(&mut self, run: &mut Run<B>, aovs: bool, post: bool) -> Result<Frame, String> {
         let s = run.settings.clone();
-        let (w, h) = (s.width, s.height);
+        let (w, h) = s.effective_size();
         let stylize = post && s.mode == Mode::Stylized;
         let denoise = post.then_some(s.denoise).flatten();
         let gpu_stylize = stylize && denoise.is_none();

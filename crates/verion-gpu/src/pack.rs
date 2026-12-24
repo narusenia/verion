@@ -1128,6 +1128,30 @@ pub fn apply_path_config(params: &mut [u32; PARAM_WORDS], cfg: crate::PathConfig
     params[83] = cfg.indirect_clamp.max(0.0).to_bits();
 }
 
+/// Applies a GPU render region `[origin_x, origin_y]` within full frame `[full_width, full_height]`.
+pub fn apply_region(
+    params: &mut [u32; PARAM_WORDS],
+    view: &View,
+    origin: [u32; 2],
+    full_size: [u32; 2],
+) {
+    let fw = if full_size[0] > 0 {
+        full_size[0]
+    } else {
+        params[0]
+    };
+    let fh = if full_size[1] > 0 {
+        full_size[1]
+    } else {
+        params[1]
+    };
+    params[106] = origin[0];
+    params[107] = origin[1];
+    params[108] = fw;
+    params[109] = fh;
+    params[27] = (2.0 * view.camera[2] / fh.max(1) as f32).to_bits();
+}
+
 /// Computes the shutter fraction `(shutter_close - shutter_open) / (cur_time - prev_time)` in `[0, 1]`
 /// from `scene.frame_time()` and `scene.prev_frame()`.
 pub fn shutter_fraction(scene: &Scene) -> f32 {

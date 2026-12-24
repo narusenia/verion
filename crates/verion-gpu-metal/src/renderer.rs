@@ -196,6 +196,8 @@ pub struct Renderer {
     shutter_fraction: f32,
     multiscatter: bool,
     path_config: PathConfig,
+    /// `[origin_x, origin_y, full_width, full_height]` for GPU render-region border crops.
+    pub(crate) region: [u32; 4],
     normals: OnceCell<Result<Pipeline, Error>>,
     aov: OnceCell<Result<Pipeline, Error>>,
     gbuffer: OnceCell<Result<Pipeline, Error>>,
@@ -303,6 +305,7 @@ impl Renderer {
             shutter_fraction: pack::shutter_fraction(scene),
             multiscatter: true,
             path_config: PathConfig::default(),
+            region: [0; 4],
             normals: pipelines.0,
             aov: pipelines.1,
             gbuffer: pipelines.2,
@@ -982,6 +985,14 @@ impl RayTracingBackend for Renderer {
         self.path_config = config;
     }
 
+    fn set_region(&mut self, origin: [u32; 2], full_size: [u32; 2]) {
+        let next = [origin[0], origin[1], full_size[0], full_size[1]];
+        if self.region != next {
+            self.region = next;
+            self.camera_rev.set(self.camera_rev.get() + 1);
+        }
+    }
+
     /// Chooses the megakernel (the default) or the wavefront path tracer for later `accumulate`
     /// calls. Both run the same path code and give the same image (REQ-GPU-005).
     fn set_integrator(&mut self, integrator: Integrator) {
@@ -1029,7 +1040,12 @@ impl RayTracingBackend for Renderer {
         if width == 0 || height == 0 {
             return Err(Error::Scene("image size must be non-zero".into()));
         }
-        let camera = upload(&self.ctx, &self.view.camera_record(width, height))?;
+        let camera = upload(
+            &self.ctx,
+            &self
+                .view
+                .camera_record_region(width, height, true, self.region),
+        )?;
 
         let pixels = width as usize * height as usize;
         let out = self
@@ -1100,9 +1116,12 @@ impl RayTracingBackend for Renderer {
         }
         let camera = upload(
             &self.ctx,
-            &self
-                .view
-                .camera_record_with_translucent(width, height, self.info.has_translucent),
+            &self.view.camera_record_region(
+                width,
+                height,
+                self.info.has_translucent,
+                self.region,
+            ),
         )?;
 
         let pixels = width as usize * height as usize;
@@ -1204,11 +1223,12 @@ impl RayTracingBackend for Renderer {
             .map_err(Clone::clone)?;
         let camera = upload(
             &self.ctx,
-            &self.view.gbuffer_camera_record(
+            &self.view.gbuffer_camera_record_region(
                 width,
                 height,
                 self.info.has_translucent,
                 self.prev_view.as_ref(),
+                self.region,
             ),
         )?;
 
@@ -1357,6 +1377,12 @@ impl RayTracingBackend for Renderer {
             self.restir,
         );
         pack::apply_path_config(&mut params, self.path_config);
+        pack::apply_region(
+            &mut params,
+            &self.view,
+            [self.region[0], self.region[1]],
+            [self.region[2], self.region[3]],
+        );
         pack::apply_camera_motion(&mut params, self.prev_view.as_ref(), self.shutter_fraction);
         params[43] = self.seed;
         if let Some(s) = self.nrc {

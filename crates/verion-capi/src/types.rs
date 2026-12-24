@@ -116,6 +116,9 @@ pub struct VerionRenderSettings {
     pub mode: VerionMode,
     pub width: u32,
     pub height: u32,
+    pub region_enabled: bool,
+    /// Optional top-left crop rectangle `[x0, y0, x1, y1]` inside `width x height`.
+    pub region: [u32; 4],
     pub spp: u32,
     pub integrator: VerionIntegrator,
     pub multiscatter: bool,
@@ -429,6 +432,9 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
         ));
     }
     let mut out = Settings::new(s.mode.into(), s.width, s.height, s.spp);
+    if s.region_enabled {
+        out.region = Some(s.region);
+    }
     out.integrator = s.integrator.into();
     out.multiscatter = s.multiscatter;
     out.path = verion_gpu::PathConfig {
@@ -585,6 +591,8 @@ pub extern "C" fn verion_render_settings_default(
         mode,
         width,
         height,
+        region_enabled: false,
+        region: [0, 0, width, height],
         spp,
         integrator: VerionIntegrator::Megakernel,
         multiscatter: true,

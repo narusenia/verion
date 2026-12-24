@@ -82,6 +82,11 @@ typedef struct VerionRenderSettings {
     enum VerionMode mode;
     uint32_t width;
     uint32_t height;
+    bool region_enabled;
+    /**
+     * Optional top-left crop rectangle `[x0, y0, x1, y1]` inside `width x height`.
+     */
+    uint32_t region[4];
     uint32_t spp;
     enum VerionIntegrator integrator;
     bool multiscatter;

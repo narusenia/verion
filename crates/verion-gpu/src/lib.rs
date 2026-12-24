@@ -34,6 +34,9 @@ pub trait RayTracingBackend: Sized {
     fn set_multiscatter(&mut self, on: bool);
     /// Path bounce depth, Russian roulette start depth, and indirect radiance clamp.
     fn set_path_config(&mut self, _config: PathConfig) {}
+    /// Pixel crop region `[origin_x, origin_y]` within full frame `[full_width, full_height]`.
+    /// When `full_size` is `[0, 0]`, the accumulation size itself is the full frame.
+    fn set_region(&mut self, _origin: [u32; 2], _full_size: [u32; 2]) {}
     fn set_integrator(&mut self, integrator: Integrator);
     fn integrator(&self) -> Integrator;
     /// Wavefront only: time the extend and shade stages apart (`Accumulation::stage_seconds`).

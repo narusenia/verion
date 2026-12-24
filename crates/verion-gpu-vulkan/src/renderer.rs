@@ -93,6 +93,7 @@ pub struct Renderer {
     shutter_fraction: f32,
     multiscatter: bool,
     path_config: PathConfig,
+    region: [u32; 4],
     normals: Pipeline,
     aov: Pipeline,
     gbuffer: Pipeline,
@@ -172,6 +173,7 @@ impl Renderer {
             shutter_fraction: pack::shutter_fraction(scene),
             multiscatter: true,
             path_config: PathConfig::default(),
+            region: [0; 4],
             normals: pipe("normals", None)?,
             aov: pipe("aov", None)?,
             gbuffer: pipe("gbuffer", None)?,
@@ -274,11 +276,12 @@ impl Renderer {
     fn gbuffer_camera_buffer(&self, width: u32, height: u32) -> Result<Buffer, Error> {
         let mut up = Upload::new(&self.ctx);
         let camera = up.buffer(
-            &self.view.gbuffer_camera_record(
+            &self.view.gbuffer_camera_record_region(
                 width,
                 height,
                 self.info.has_translucent,
                 self.prev_view.as_ref(),
+                self.region,
             ),
             STORAGE,
             "gbuffer camera",
@@ -290,9 +293,12 @@ impl Renderer {
     fn camera_buffer(&self, width: u32, height: u32) -> Result<Buffer, Error> {
         let mut up = Upload::new(&self.ctx);
         let camera = up.buffer(
-            &self
-                .view
-                .camera_record_with_translucent(width, height, self.info.has_translucent),
+            &self.view.camera_record_region(
+                width,
+                height,
+                self.info.has_translucent,
+                self.region,
+            ),
             STORAGE,
             "camera",
         )?;
@@ -457,6 +463,14 @@ impl RayTracingBackend for Renderer {
 
     fn set_path_config(&mut self, config: PathConfig) {
         self.path_config = config;
+    }
+
+    fn set_region(&mut self, origin: [u32; 2], full_size: [u32; 2]) {
+        let next = [origin[0], origin[1], full_size[0], full_size[1]];
+        if self.region != next {
+            self.region = next;
+            self.camera_rev.set(self.camera_rev.get() + 1);
+        }
     }
 
     fn set_integrator(&mut self, integrator: Integrator) {
@@ -669,6 +683,12 @@ impl RayTracingBackend for Renderer {
             self.restir,
         );
         pack::apply_path_config(&mut base, self.path_config);
+        pack::apply_region(
+            &mut base,
+            &self.view,
+            [self.region[0], self.region[1]],
+            [self.region[2], self.region[3]],
+        );
         pack::apply_camera_motion(&mut base, self.prev_view.as_ref(), self.shutter_fraction);
         base[43] = self.seed;
         if acc.samples == 0 {

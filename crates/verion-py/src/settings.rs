@@ -67,6 +67,7 @@ const KEYS: &[&str] = &[
     "mode",
     "width",
     "height",
+    "region",
     "spp",
     "integrator",
     "multiscatter",
@@ -231,6 +232,7 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
         get(d, "height")?.ok_or_else(|| value_err("height is required"))?,
         get(d, "spp")?.unwrap_or(64),
     );
+    s.region = get::<[u32; 4]>(d, "region")?;
     if let Some(v) = get::<String>(d, "integrator")? {
         s.integrator = choice(
             "integrator",
