@@ -38,18 +38,34 @@ void hiz_downsample(
     {
         if (isFirst)
         {
-            // Conservative footprint covering all source depth texels mapping into (gx, gy).
-            uint x0 = (gx * srcW) / dst0W;
-            uint x1 = min(((gx + 1u) * srcW + dst0W - 1u) / dst0W, srcW);
-            uint y0 = (gy * srcH) / dst0H;
-            uint y1 = min(((gy + 1u) * srcH + dst0H - 1u) / dst0H, srcH);
-            x1 = max(x1, x0 + 1u);
-            y1 = max(y1, y0 + 1u);
-            for (uint sy = y0; sy < y1; sy++)
+            if (srcW == dst0W * 2u && srcH == dst0H * 2u)
             {
-                for (uint sx = x0; sx < x1; sx++)
+                uint sx0 = gx * 2u;
+                uint sy0 = gy * 2u;
+                float d00 = srcDepth.Load(int3(int(sx0), int(sy0), 0));
+                float d10 = srcDepth.Load(int3(int(sx0 + 1u), int(sy0), 0));
+                float d01 = srcDepth.Load(int3(int(sx0), int(sy0 + 1u), 0));
+                float d11 = srcDepth.Load(int3(int(sx0 + 1u), int(sy0 + 1u), 0));
+                m = max(max(d00, d10), max(d01, d11));
+            }
+            else
+            {
+                // Conservative footprint covering all source depth texels mapping into (gx, gy),
+                // using float reciprocal scale to avoid per-thread integer division.
+                float scaleX = float(srcW) / float(dst0W);
+                float scaleY = float(srcH) / float(dst0H);
+                uint x0 = uint(floor(float(gx) * scaleX));
+                uint x1 = min(uint(ceil(float(gx + 1u) * scaleX)), srcW);
+                uint y0 = uint(floor(float(gy) * scaleY));
+                uint y1 = min(uint(ceil(float(gy + 1u) * scaleY)), srcH);
+                x1 = max(x1, x0 + 1u);
+                y1 = max(y1, y0 + 1u);
+                for (uint sy = y0; sy < y1; sy++)
                 {
-                    m = max(m, srcDepth.Load(int3(int(sx), int(sy), 0)));
+                    for (uint sx = x0; sx < x1; sx++)
+                    {
+                        m = max(m, srcDepth.Load(int3(int(sx), int(sy), 0)));
+                    }
                 }
             }
         }

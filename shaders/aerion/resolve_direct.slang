@@ -497,7 +497,19 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
 
 float shadowTransmittance(float3 o, float3 d, float tmax)
 {
-    bool noTranslucent = (params[9u] == 0u);
+    if (params[9u] == 0u)
+    {
+        // Fast loop-free single-shot opaque shadow ray (keeps RT register pressure minimal).
+        RayDesc ray;
+        ray.Origin = o;
+        ray.Direction = d;
+        ray.TMin = 0.0;
+        ray.TMax = tmax;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, 0, 0xFF, ray);
+        while (q.Proceed()) { }
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    }
     float trans = 1.0;
     for (uint layer = 0u; layer < 8u; layer++)
     {
@@ -511,8 +523,6 @@ float shadowTransmittance(float3 o, float3 d, float tmax)
         while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return trans;
-        if (noTranslucent)
-            return 0.0;
         float op = opacityAt(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
         trans *= (1.0 - clamp(op, 0.0, 1.0));
         if (trans < 0.005)
@@ -723,29 +733,48 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float3 p = b0 * p0 + b1 * p1 + b2 * p2;
     float depth = max(hitT, 0.0) * (-camDir.z);
 
-    // Analytic screen-space UV partial derivatives from neighbor pixel rays for hardware SampleGrad.
-    float3 camDirX, camDirY;
-    float3 rayDirX = pixelRayDir(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, camDirX);
-    float3 rayDirY = pixelRayDir(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, camDirY);
-    float tX, tY;
-    float2 baryX, baryY;
-    bool okX = intersectTriPlane(org, rayDirX, p0, e1, e2, tX, baryX);
-    bool okY = intersectTriPlane(org, rayDirY, p0, e1, e2, tY, baryY);
+    uint texBase = uint(materials[mi + 10u]);
+    uint texMR = uint(materials[mi + 11u]);
+    uint texEm = uint(materials[mi + 12u]);
+    uint texNm = uint(materials[mi + 13u]);
+    uint texOpHead = uint(materials[mi + 23u]);
+    uint texAnisoHead = uint(materials[mi + 34u]);
+    bool hasAnyTex = (texBase | texMR | texEm | texNm | texOpHead | texAnisoHead) != 0u;
+    bool needUv = hasAnyTex || needExtra || materials[mi + 32u] > 1.0e-4;
 
-    float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
-    float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
-    float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
-    float2 d1 = uv1 - uv0;
-    float2 d2 = uv2 - uv0;
-    float2 uv = uv0 + b1 * d1 + b2 * d2;
-    float2 dUVdx = okX ? ((uv0 + baryX.x * d1 + baryX.y * d2) - uv) : float2(0.0);
-    float2 dUVdy = okY ? ((uv0 + baryY.x * d1 + baryY.y * d2) - uv) : float2(0.0);
-    // Clamp extreme grazing derivatives so mip selection stays sharp on silhouettes.
+    float2 d1 = float2(0.0);
+    float2 d2 = float2(0.0);
+    float2 uv = float2(0.0);
+    float2 dUVdx = float2(0.0);
+    float2 dUVdy = float2(0.0);
     float maxGrad = 0.5;
-    float lx = length(dUVdx);
-    if (lx > maxGrad) dUVdx *= (maxGrad / lx);
-    float ly = length(dUVdy);
-    if (ly > maxGrad) dUVdy *= (maxGrad / ly);
+    if (needUv)
+    {
+        float2 uv0 = float2(uvs[2u * i0], uvs[2u * i0 + 1u]);
+        float2 uv1 = float2(uvs[2u * i1], uvs[2u * i1 + 1u]);
+        float2 uv2 = float2(uvs[2u * i2], uvs[2u * i2 + 1u]);
+        d1 = uv1 - uv0;
+        d2 = uv2 - uv0;
+        uv = uv0 + b1 * d1 + b2 * d2;
+        if (hasAnyTex)
+        {
+            // Analytic screen-space UV partial derivatives from neighbor pixel rays for hardware SampleGrad.
+            float3 camDirX, camDirY;
+            float3 rayDirX = pixelRayDir(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, camDirX);
+            float3 rayDirY = pixelRayDir(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, camDirY);
+            float tX, tY;
+            float2 baryX, baryY;
+            bool okX = intersectTriPlane(org, rayDirX, p0, e1, e2, tX, baryX);
+            bool okY = intersectTriPlane(org, rayDirY, p0, e1, e2, tY, baryY);
+            dUVdx = okX ? ((uv0 + baryX.x * d1 + baryX.y * d2) - uv) : float2(0.0);
+            dUVdy = okY ? ((uv0 + baryY.x * d1 + baryY.y * d2) - uv) : float2(0.0);
+            // Clamp extreme grazing derivatives so mip selection stays sharp on silhouettes.
+            float lx = length(dUVdx);
+            if (lx > maxGrad) dUVdx *= (maxGrad / lx);
+            float ly = length(dUVdy);
+            if (ly > maxGrad) dUVdy *= (maxGrad / ly);
+        }
+    }
 
     // Geometric and shading normals (view-facing, matching Verion), transforming vertex normals once
     // for both smooth shading and the Hanika shadow terminator offset.
@@ -777,10 +806,6 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
 
     // Sample textures with hardware SampleGrad.
     float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
-    uint texBase = uint(materials[mi + 10u]);
-    uint texMR = uint(materials[mi + 11u]);
-    uint texEm = uint(materials[mi + 12u]);
-    uint texNm = uint(materials[mi + 13u]);
     float2 texRM = float2(1.0);
     float3 texEmission = float3(1.0);
     if (texBase > 0u)
@@ -1286,6 +1311,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             }
         }
         float3 waterBodyColor = volAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + wSunScatter);
+        float3 lCamDirX, lCamDirY;
+        float3 rayDirX = pixelRayDir(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, lCamDirX);
+        float3 rayDirY = pixelRayDir(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, lCamDirY);
 
         for (uint layer = 0u; layer < 4u && max(remain.x, max(remain.y, remain.z)) > 0.02; layer++)
         {
@@ -1371,16 +1399,25 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             float3 le1 = lp1 - lp0;
             float3 le2 = lp2 - lp0;
 
-            float ltX, ltY;
-            float2 lbX, lbY;
-            bool lokX = intersectTriPlane(org, rayDirX, lp0, le1, le2, ltX, lbX);
-            bool lokY = intersectTriPlane(org, rayDirY, lp0, le1, le2, ltY, lbY);
-            float2 ldUVdx = lokX ? ((luv0 + lbX.x * ld1 + lbX.y * ld2) - luv) : float2(0.0);
-            float2 ldUVdy = lokY ? ((luv0 + lbY.x * ld1 + lbY.y * ld2) - luv) : float2(0.0);
-            float llx = length(ldUVdx);
-            if (llx > maxGrad) ldUVdx *= (maxGrad / llx);
-            float lly = length(ldUVdy);
-            if (lly > maxGrad) ldUVdy *= (maxGrad / lly);
+            uint lTexBase = uint(materials[lMi + 10u]);
+            uint lTexMR = uint(materials[lMi + 11u]);
+            uint lTexEm = uint(materials[lMi + 12u]);
+            uint lTexNm = uint(materials[lMi + 13u]);
+            float2 ldUVdx = float2(0.0);
+            float2 ldUVdy = float2(0.0);
+            if ((lTexBase | lTexMR | lTexEm | lTexNm) != 0u)
+            {
+                float ltX, ltY;
+                float2 lbX, lbY;
+                bool lokX = intersectTriPlane(org, rayDirX, lp0, le1, le2, ltX, lbX);
+                bool lokY = intersectTriPlane(org, rayDirY, lp0, le1, le2, ltY, lbY);
+                ldUVdx = lokX ? ((luv0 + lbX.x * ld1 + lbX.y * ld2) - luv) : float2(0.0);
+                ldUVdy = lokY ? ((luv0 + lbY.x * ld1 + lbY.y * ld2) - luv) : float2(0.0);
+                float llx = length(ldUVdx);
+                if (llx > maxGrad) ldUVdx *= (maxGrad / llx);
+                float lly = length(ldUVdy);
+                if (lly > maxGrad) ldUVdy *= (maxGrad / lly);
+            }
 
             float3 lNg = normalize(cross(le1, le2));
             bool lOut = dot(lNg, rayDir) <= 0.0;
@@ -1397,10 +1434,6 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             float3 lNpre = lN;
 
             float3 lAlb = float3(materials[lMi], materials[lMi + 1u], materials[lMi + 2u]);
-            uint lTexBase = uint(materials[lMi + 10u]);
-            uint lTexMR = uint(materials[lMi + 11u]);
-            uint lTexEm = uint(materials[lMi + 12u]);
-            uint lTexNm = uint(materials[lMi + 13u]);
             float2 lTexRM = float2(1.0);
             float3 lTexEmCol = float3(1.0);
             if (lTexBase > 0u)

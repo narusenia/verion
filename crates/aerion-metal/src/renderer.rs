@@ -29,7 +29,9 @@ use verion_gpu::{
 };
 use verion_scene::Scene;
 
-use crate::{Error, MetalContext, MetalGraphExecutor, MetalRenderScene, Obj, upload_shared};
+use crate::{
+    Error, MetalContext, MetalGraphExecutor, MetalRenderScene, Obj, PassContext, upload_shared,
+};
 
 const CULL_INDIRECT_MSL: &str = include_str!("../shaders/cull_indirect.metal");
 const HIZ_DOWNSAMPLE_MSL: &str = include_str!("../shaders/hiz_downsample.metal");
@@ -1036,10 +1038,7 @@ impl AerionRenderer {
                 let pipes = cull_pipes.ok_or(Error::Resource("cull pipelines"))?;
                 let ind_buf = indirect_args.ok_or(Error::Resource("indirect args"))?;
                 let inst_count = rscene.draw_items().len();
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
+                let enc = pass.compute_encoder()?;
                 enc.setComputePipelineState(&pipes.cull);
                 // SAFETY: buffer(0..4) and texture(0) match `cull_indirect.metal`.
                 unsafe {
@@ -1086,10 +1085,7 @@ impl AerionRenderer {
                 da.setStoreAction(MTLStoreAction::Store);
                 da.setClearDepth(1.0);
 
-                let enc = pass
-                    .cmd
-                    .renderCommandEncoderWithDescriptor(&rpd)
-                    .ok_or(Error::Resource("render encoder"))?;
+                let enc = pass.render_encoder(&rpd)?;
                 enc.setRenderPipelineState(vbuf_pipe);
                 enc.setDepthStencilState(Some(depth_state));
                 enc.setCullMode(MTLCullMode::None);
@@ -1156,10 +1152,7 @@ impl AerionRenderer {
             } else if Some(pass.pass_id) == fg.p_hiz {
                 let pipes = cull_pipes.ok_or(Error::Resource("cull pipelines"))?;
                 let depth_tex = pass.resources.texture(fg.depth)?;
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
+                let enc = pass.compute_encoder()?;
                 enc.setComputePipelineState(&pipes.hiz);
                 let total_mips = outs.hiz.mips.len();
                 let mut base = 0usize;
@@ -1228,8 +1221,7 @@ impl AerionRenderer {
                 if motion_blur_on {
                     // Use `resolve_direct` with `skip_lighting = true` so native `ng.motion` is
                     // populated for decoupled Motion Blur while keeping `resolve_gbuffer` lean.
-                    encode_resolve(
-                        pass.cmd,
+                    encode_resolve(pass,
                         resolve_pipe_phys,
                         resolve_tex_arg,
                         pass.resources.texture(fg.vbuf)?,
@@ -1243,8 +1235,7 @@ impl AerionRenderer {
                 } else {
                     let pipes = temp_pipes.ok_or(Error::Resource("temporal pipelines"))?;
                     let tex_arg = gbuf_tex_arg.ok_or(Error::Resource("gbuf tex arg"))?;
-                    encode_gbuffer(
-                        pass.cmd,
+                    encode_gbuffer(pass,
                         &pipes.gbuffer,
                         tex_arg,
                         pass.resources.texture(fg.vbuf)?,
@@ -1257,10 +1248,7 @@ impl AerionRenderer {
                 }
             } else if pass.pass_id == fg.p_resolve {
                 if lighting_changed && opts.write_lighting {
-                    let blit = pass
-                        .cmd
-                        .blitCommandEncoder()
-                        .ok_or(Error::Resource("blit encoder"))?;
+                    let blit = pass.blit_encoder()?;
                     blit.fillBuffer_range_value(
                         &outs.raw_lighting,
                         NSRange {
@@ -1271,8 +1259,7 @@ impl AerionRenderer {
                     );
                     blit.endEncoding();
                 }
-                encode_resolve(
-                    pass.cmd,
+                encode_resolve(pass,
                     resolve_pipe,
                     resolve_tex_arg,
                     pass.resources.texture(fg.vbuf)?,
@@ -1297,10 +1284,7 @@ impl AerionRenderer {
                     _ => (&outs.raw_indirect, &outs.raw_spec),
                 };
 
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
+                let enc = pass.compute_encoder()?;
                 enc.setComputePipelineState(&pipes.trace);
                 // SAFETY: texture(0..7) and buffer(0..18) match `gi_trace.metal`.
                 unsafe {
@@ -1353,10 +1337,7 @@ impl AerionRenderer {
                     0,
                     0,
                 ];
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
+                let enc = pass.compute_encoder()?;
                 enc.setComputePipelineState(&pipes.cache_resolve);
                 // SAFETY: bindings 0..3 match `gi_cache_resolve.metal`.
                 unsafe {
@@ -1398,10 +1379,7 @@ impl AerionRenderer {
                     0,
                     0,
                 ];
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
+                let enc = pass.compute_encoder()?;
                 enc.setComputePipelineState(&pipes.temporal);
                 // SAFETY: buffer(0..1) and texture(0..14) match `svgf_temporal.metal`.
                 unsafe {
@@ -1481,10 +1459,7 @@ impl AerionRenderer {
                     // SVGF 1st-iteration Indirect GI feedback: copy lightly filtered indirect GI
                     // back into `cur_hist.indirect` for next frame's temporal input while leaving
                     // Direct shadows and Specular reflections razor-sharp.
-                    let blit = pass
-                        .cmd
-                        .blitCommandEncoder()
-                        .ok_or(Error::Resource("blit encoder"))?;
+                    let blit = pass.blit_encoder()?;
                     let origin = MTLOrigin { x: 0, y: 0, z: 0 };
                     let size = MTLSize {
                         width: low_w as usize,
@@ -1510,10 +1485,7 @@ impl AerionRenderer {
                 };
 
                 if atrous_iters <= 2 || !gi_on {
-                    let enc = pass
-                        .cmd
-                        .computeCommandEncoder()
-                        .ok_or(Error::Resource("compute encoder"))?;
+                    let enc = pass.compute_encoder()?;
                     enc.setComputePipelineState(&pipes.atrous);
                     for iter in 0..atrous_iters {
                         run_atrous_iter(&enc, iter);
@@ -1523,19 +1495,13 @@ impl AerionRenderer {
                         blit_indirect_feedback()?;
                     }
                 } else {
-                    let enc = pass
-                        .cmd
-                        .computeCommandEncoder()
-                        .ok_or(Error::Resource("compute encoder"))?;
+                    let enc = pass.compute_encoder()?;
                     enc.setComputePipelineState(&pipes.atrous);
                     run_atrous_iter(&enc, 0);
                     enc.endEncoding();
                     blit_indirect_feedback()?;
 
-                    let enc2 = pass
-                        .cmd
-                        .computeCommandEncoder()
-                        .ok_or(Error::Resource("compute encoder"))?;
+                    let enc2 = pass.compute_encoder()?;
                     enc2.setComputePipelineState(&pipes.atrous);
                     for iter in 1..atrous_iters {
                         run_atrous_iter(&enc2, iter);
@@ -1557,10 +1523,7 @@ impl AerionRenderer {
                     u32::from(opts.stylized),
                     u32::from(gi_on) | (u32::from(rscene.info().emitter_count > 0) << 1),
                 ];
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
+                let enc = pass.compute_encoder()?;
                 enc.setComputePipelineState(&pipes.upsample);
                 // SAFETY: buffer(0..5) and texture(0..7) match `upsample_lighting.metal`.
                 unsafe {
@@ -1605,10 +1568,7 @@ impl AerionRenderer {
                     let (lo_dir, lo_ind, lo_spc) = select_irrad(outs, irrad_src);
                     let low_gbuf = &outs.slots[cur_slot].gbuf;
                     if tables.needs_ambient {
-                        let blit = pass
-                            .cmd
-                            .blitCommandEncoder()
-                            .ok_or(Error::Resource("blit encoder"))?;
+                        let blit = pass.blit_encoder()?;
                         blit.fillBuffer_range_value(
                             &tables.ambient_sums,
                             NSRange {
@@ -1627,10 +1587,7 @@ impl AerionRenderer {
                             scene.materials().len() as u32,
                             u32::from(gi_on),
                         ];
-                        let enc = pass
-                            .cmd
-                            .computeCommandEncoder()
-                            .ok_or(Error::Resource("compute encoder"))?;
+                        let enc = pass.compute_encoder()?;
                         enc.setComputePipelineState(&pipes.ambient_tex);
                         // SAFETY: buffer(0..2) and texture(0..1) match `stylize_ambient_tex.metal`.
                         unsafe {
@@ -1669,10 +1626,7 @@ impl AerionRenderer {
                         0,
                         0,
                     ];
-                    let enc = pass
-                        .cmd
-                        .computeCommandEncoder()
-                        .ok_or(Error::Resource("compute encoder"))?;
+                    let enc = pass.compute_encoder()?;
                     enc.setComputePipelineState(&pipes.upsample_stylize);
                     // SAFETY: buffer(0..16) and texture(0..7) match `upsample_stylize.metal`.
                     unsafe {
@@ -1716,10 +1670,7 @@ impl AerionRenderer {
                 } else {
                     let fin_lit = &outs.raw_lighting;
                     if tables.needs_ambient {
-                        let blit = pass
-                            .cmd
-                            .blitCommandEncoder()
-                            .ok_or(Error::Resource("blit encoder"))?;
+                        let blit = pass.blit_encoder()?;
                         blit.fillBuffer_range_value(
                             &tables.ambient_sums,
                             NSRange {
@@ -1730,10 +1681,7 @@ impl AerionRenderer {
                         );
                         blit.endEncoding();
 
-                        let enc = pass
-                            .cmd
-                            .computeCommandEncoder()
-                            .ok_or(Error::Resource("compute encoder"))?;
+                        let enc = pass.compute_encoder()?;
                         enc.setComputePipelineState(&pipes.ambient);
                         // SAFETY: bindings 0..5 match `shaders/stylize_ambient.slang`.
                         unsafe {
@@ -1763,10 +1711,7 @@ impl AerionRenderer {
                         enc.endEncoding();
                     }
 
-                    let enc = pass
-                        .cmd
-                        .computeCommandEncoder()
-                        .ok_or(Error::Resource("compute encoder"))?;
+                    let enc = pass.compute_encoder()?;
                     enc.setComputePipelineState(&pipes.stylize);
                     // SAFETY: bindings 0..16 match `shaders/stylize.slang`.
                     unsafe {
@@ -1807,10 +1752,7 @@ impl AerionRenderer {
                     &outs.raw_beauty
                 };
 
-                let enc = pass
-                    .cmd
-                    .computeCommandEncoder()
-                    .ok_or(Error::Resource("compute encoder"))?;
+                let enc = pass.compute_encoder()?;
                 enc.setComputePipelineState(&pipes.postprocess);
                 // SAFETY: bindings 0..12 match `shaders/postprocess.slang`.
                 unsafe {
@@ -2208,7 +2150,7 @@ impl AerionRenderer {
 
 #[allow(clippy::too_many_arguments)]
 fn encode_gbuffer(
-    cmd: &ProtocolObject<dyn MTLCommandBuffer>,
+    pass: &PassContext<'_>,
     pipe: &ProtocolObject<dyn MTLComputePipelineState>,
     tex_arg: &ProtocolObject<dyn MTLBuffer>,
     vbuf: &ProtocolObject<dyn MTLTexture>,
@@ -2218,9 +2160,7 @@ fn encode_gbuffer(
     w: u32,
     h: u32,
 ) -> Result<(), Error> {
-    let enc = cmd
-        .computeCommandEncoder()
-        .ok_or(Error::Resource("compute encoder"))?;
+    let enc = pass.compute_encoder()?;
     enc.setComputePipelineState(pipe);
     let prev_pos = rscene
         .prev_positions()
@@ -2258,7 +2198,7 @@ fn encode_gbuffer(
 
 #[allow(clippy::too_many_arguments)]
 fn encode_resolve(
-    cmd: &ProtocolObject<dyn MTLCommandBuffer>,
+    pass: &PassContext<'_>,
     pipe: &ProtocolObject<dyn MTLComputePipelineState>,
     tex_arg: &ProtocolObject<dyn MTLBuffer>,
     vbuf: &ProtocolObject<dyn MTLTexture>,
@@ -2269,9 +2209,7 @@ fn encode_resolve(
     w: u32,
     h: u32,
 ) -> Result<(), Error> {
-    let enc = cmd
-        .computeCommandEncoder()
-        .ok_or(Error::Resource("compute encoder"))?;
+    let enc = pass.compute_encoder()?;
     enc.setComputePipelineState(pipe);
 
     let prev_pos = rscene

@@ -364,90 +364,89 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
 #line 162
     uint pixel_0 = _S20 * w_1 + _S18;
     bool needExtra_0 = ((&kernelContext_5)->params_0[47U] & 2U) != 0U;
+    uint2 _S21 = tid_0.xy;
 
-#line 163
-    float _S21 = pf_0(2U, &kernelContext_5);
+#line 164
+    int3 _S22 = int3(int2(_S21), int(0));
 
-    float aspect_1 = float(w_1) / float(h_2);
+#line 164
+    uint2 vis_0 = (((&kernelContext_5)->vbuffer_0).read(vec<uint,2>(((_S22)).xy), uint(((_S22)).z)).xy);
+    uint _S23 = vis_0.x;
 
 #line 165
-    float _S22 = pf_0(50U, &kernelContext_5);
-
-#line 165
-    float _S23 = pf_0(51U, &kernelContext_5);
-
-    float2 pxRay_0 = float2(float(_S18) + 0.5f - _S22, float(_S20) + 0.5f - _S23);
+    if(_S23 == 4294967295U)
+    {
+        uint _S24 = 3U * pixel_0;
 
 #line 167
-    float _S24 = pf_0(24U, &kernelContext_5);
+        *((&kernelContext_5)->normalsOut_0+_S24) = 0.0f;
+        uint _S25 = _S24 + 1U;
 
-#line 167
-    float _S25 = pf_0(28U, &kernelContext_5);
-
-#line 167
-    float _S26 = pf_0(32U, &kernelContext_5);
-    float3 org_1 = float3(_S24, _S25, _S26);
-    thread float3 camDir_1;
+#line 168
+        *((&kernelContext_5)->normalsOut_0+_S25) = 0.0f;
+        uint _S26 = _S24 + 2U;
 
 #line 169
-    float3 _S27 = pixelRayDir_0(pxRay_0, w_1, h_2, _S21, aspect_1, &camDir_1, &kernelContext_5);
+        *((&kernelContext_5)->normalsOut_0+_S26) = 0.0f;
+        uint _S27 = 4U * pixel_0;
 
-
-    uint2 _S28 = tid_0.xy;
-
-#line 172
-    int3 _S29 = int3(int2(_S28), int(0));
-
-#line 172
-    uint2 vis_0 = (((&kernelContext_5)->vbuffer_0).read(vec<uint,2>(((_S29)).xy), uint(((_S29)).z)).xy);
-    uint _S30 = vis_0.x;
-
-#line 173
-    if(_S30 == 4294967295U)
-    {
-        uint _S31 = 3U * pixel_0;
-
-#line 175
-        *((&kernelContext_5)->normalsOut_0+_S31) = 0.0f;
-        uint _S32 = _S31 + 1U;
-
-#line 176
-        *((&kernelContext_5)->normalsOut_0+_S32) = 0.0f;
-        uint _S33 = _S31 + 2U;
-
-#line 177
-        *((&kernelContext_5)->normalsOut_0+_S33) = 0.0f;
-        uint _S34 = 4U * pixel_0;
-
-#line 178
-        *((&kernelContext_5)->albedoDepth_0+_S34) = 0.0f;
-        *((&kernelContext_5)->albedoDepth_0+(_S34 + 1U)) = 0.0f;
-        *((&kernelContext_5)->albedoDepth_0+(_S34 + 2U)) = 0.0f;
-        *((&kernelContext_5)->albedoDepth_0+(_S34 + 3U)) = 0.0f;
+#line 170
+        *((&kernelContext_5)->albedoDepth_0+_S27) = 0.0f;
+        *((&kernelContext_5)->albedoDepth_0+(_S27 + 1U)) = 0.0f;
+        *((&kernelContext_5)->albedoDepth_0+(_S27 + 2U)) = 0.0f;
+        *((&kernelContext_5)->albedoDepth_0+(_S27 + 3U)) = 0.0f;
         *((&kernelContext_5)->objectIds_0+pixel_0) = 0U;
         *((&kernelContext_5)->materialIds_0+pixel_0) = 0U;
         *((&kernelContext_5)->coverage_0+pixel_0) = 0.0f;
         if(needExtra_0)
         {
-            *((&kernelContext_5)->uvSdfOut_0+_S31) = 0.0f;
-            *((&kernelContext_5)->uvSdfOut_0+_S32) = 0.0f;
-            *((&kernelContext_5)->uvSdfOut_0+_S33) = -1.0f;
-            *((&kernelContext_5)->tangentOut_0+_S31) = 0.0f;
-            *((&kernelContext_5)->tangentOut_0+_S32) = 0.0f;
-            *((&kernelContext_5)->tangentOut_0+_S33) = 0.0f;
+            *((&kernelContext_5)->uvSdfOut_0+_S24) = 0.0f;
+            *((&kernelContext_5)->uvSdfOut_0+_S25) = 0.0f;
+            *((&kernelContext_5)->uvSdfOut_0+_S26) = -1.0f;
+            *((&kernelContext_5)->tangentOut_0+_S24) = 0.0f;
+            *((&kernelContext_5)->tangentOut_0+_S25) = 0.0f;
+            *((&kernelContext_5)->tangentOut_0+_S26) = 0.0f;
 
-#line 185
+#line 177
         }
 
-#line 194
-        (&kernelContext_5)->texGuideOut_0.write(float4(0.0f, 0.0f, 0.0f, 0.0f),_S28);
-        (&kernelContext_5)->texIdsOut_0.write(uint4(0U, 0U, int(0), int(0)),_S28);
+#line 186
+        (&kernelContext_5)->texGuideOut_0.write(float4(0.0f, 0.0f, 0.0f, 0.0f),_S21);
+        (&kernelContext_5)->texIdsOut_0.write(uint4(0U, 0U, int(0), int(0)),_S21);
         return;
     }
 
+#line 188
+    float _S28 = pf_0(2U, &kernelContext_5);
 
 
-    uint inst_0 = _S30 * 16U;
+
+    float aspect_1 = float(w_1) / float(h_2);
+
+#line 192
+    float _S29 = pf_0(50U, &kernelContext_5);
+
+#line 192
+    float _S30 = pf_0(51U, &kernelContext_5);
+
+    float2 pxRay_0 = float2(float(_S18) + 0.5f - _S29, float(_S20) + 0.5f - _S30);
+
+#line 194
+    float _S31 = pf_0(24U, &kernelContext_5);
+
+#line 194
+    float _S32 = pf_0(28U, &kernelContext_5);
+
+#line 194
+    float _S33 = pf_0(32U, &kernelContext_5);
+    float3 org_1 = float3(_S31, _S32, _S33);
+    thread float3 camDir_1;
+
+#line 196
+    float3 _S34 = pixelRayDir_0(pxRay_0, w_1, h_2, _S28, aspect_1, &camDir_1, &kernelContext_5);
+
+#line 201
+    uint inst_0 = _S23 * 16U;
     uint vo_0 = (&kernelContext_5)->instances_0[inst_0];
     uint tri_0 = (&kernelContext_5)->instances_0[inst_0 + 1U] + 3U * vis_0.y;
     uint matIdx_0 = (&kernelContext_5)->instances_0[inst_0 + 2U];
@@ -493,7 +492,7 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
 
     thread float hitT_0;
     thread float2 rawBary_0;
-    bool _S45 = intersectTriPlane_0(org_1, _S27, _S38, e1_1, e2_1, &hitT_0, &rawBary_0);
+    bool _S45 = intersectTriPlane_0(org_1, _S34, _S38, e1_1, e2_1, &hitT_0, &rawBary_0);
     float2 bary_1 = clampBary_0(rawBary_0);
     float b1_1 = bary_1.x;
     float b2_2 = bary_1.y;
@@ -501,7 +500,7 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
     float depth_0 = max(hitT_0, 0.0f) * - camDir_1.z;
 
     float3 ng_0 = normalize(cross(e1_1, e2_1));
-    bool outside_0 = (dot(ng_0, _S27)) <= 0.0f;
+    bool outside_0 = (dot(ng_0, _S34)) <= 0.0f;
 
 #line 228
     float3 _S46 = vertexNormal_0(i0_0, &kernelContext_5);
@@ -710,13 +709,13 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
         thread float3 camDirX_0;
 
 #line 257
-        float3 _S59 = pixelRayDir_0(pxRay_0 + float2(1.0f, 0.0f), w_1, h_2, _S21, aspect_1, &camDirX_0, &kernelContext_5);
+        float3 _S59 = pixelRayDir_0(pxRay_0 + float2(1.0f, 0.0f), w_1, h_2, _S28, aspect_1, &camDirX_0, &kernelContext_5);
 
 #line 257
         thread float3 camDirY_0;
 
 #line 257
-        float3 _S60 = pixelRayDir_0(pxRay_0 + float2(0.0f, 1.0f), w_1, h_2, _S21, aspect_1, &camDirY_0, &kernelContext_5);
+        float3 _S60 = pixelRayDir_0(pxRay_0 + float2(0.0f, 1.0f), w_1, h_2, _S28, aspect_1, &camDirY_0, &kernelContext_5);
 
 
         thread float tX_0;
@@ -929,7 +928,7 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
     *((&kernelContext_5)->albedoDepth_0+(_S71 + 1U)) = albedo_1.y;
     *((&kernelContext_5)->albedoDepth_0+(_S71 + 2U)) = albedo_1.z;
     *((&kernelContext_5)->albedoDepth_0+(_S71 + 3U)) = depth_0;
-    uint _S72 = _S30 + 1U;
+    uint _S72 = _S23 + 1U;
 
 #line 304
     *((&kernelContext_5)->objectIds_0+pixel_0) = _S72;
@@ -938,8 +937,8 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
 #line 305
     *((&kernelContext_5)->materialIds_0+pixel_0) = _S73;
     *((&kernelContext_5)->coverage_0+pixel_0) = 1.0f;
-    (&kernelContext_5)->texGuideOut_0.write(float4(gbufNormal_0, depth_0),_S28);
-    (&kernelContext_5)->texIdsOut_0.write(uint4(_S72, _S73, int(0), int(0)),_S28);
+    (&kernelContext_5)->texGuideOut_0.write(float4(gbufNormal_0, depth_0),_S21);
+    (&kernelContext_5)->texIdsOut_0.write(uint4(_S72, _S73, int(0), int(0)),_S21);
 
     if(needExtra_0)
     {

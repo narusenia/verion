@@ -1,9 +1,9 @@
 shaders/aerion/cull_indirect.slang 1751447014 5334
 shaders/aerion/gi_cache_resolve.slang 1408122341 2820
-shaders/aerion/gi_trace.slang 3823118825 58495
-shaders/aerion/hiz_downsample.slang 430581373 4619
-shaders/aerion/resolve_direct.slang 4103917604 64886
-shaders/aerion/resolve_gbuffer.slang 865245869 11802
+shaders/aerion/gi_trace.slang 986321149 59607
+shaders/aerion/hiz_downsample.slang 1463717020 5461
+shaders/aerion/resolve_direct.slang 81984901 66329
+shaders/aerion/resolve_gbuffer.slang 1124085296 11802
 shaders/aerion/stylize_ambient_tex.slang 1010273144 2511
 shaders/aerion/svgf_atrous.slang 1871208434 6641
 shaders/aerion/svgf_temporal.slang 2508152595 9422

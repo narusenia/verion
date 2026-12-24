@@ -6,10 +6,9 @@ use aerion_core::{FrameBudget, PassKind, RenderGraph, ResourceKind, TextureForma
 use aerion_metal::{ExternalResource, MetalContext, MetalGraphExecutor, MetalRenderScene};
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
-    MTLComputeCommandEncoder, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
-    MTLRenderPassDescriptor, MTLSize, MTLStorageMode, MTLStoreAction, MTLTextureDescriptor,
-    MTLTextureUsage,
+    MTLBlitCommandEncoder, MTLClearColor, MTLCommandEncoder, MTLComputeCommandEncoder, MTLDevice,
+    MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTextureDescriptor, MTLTextureUsage,
 };
 
 const CLEAR_LIGHTING_MSL: &str = r#"
@@ -144,13 +143,10 @@ fn executes_1080p_render_graph_with_gpu_timestamps() {
                     da.setLoadAction(MTLLoadAction::Clear);
                     da.setStoreAction(MTLStoreAction::Store);
                     da.setClearDepth(1.0);
-                    let enc = pass
-                        .cmd
-                        .renderCommandEncoderWithDescriptor(&rpd)
-                        .expect("render encoder");
+                    let enc = pass.render_encoder(&rpd).expect("render encoder");
                     enc.endEncoding();
                 } else if pass.pass_id == p_res {
-                    let enc = pass.cmd.computeCommandEncoder().expect("compute encoder");
+                    let enc = pass.compute_encoder().expect("compute encoder");
                     enc.setComputePipelineState(&pipe);
                     unsafe {
                         enc.setTexture_atIndex(Some(pass.resources.texture(vbuf)?), 0);
@@ -169,7 +165,7 @@ fn executes_1080p_render_graph_with_gpu_timestamps() {
                     enc.dispatchThreadgroups_threadsPerThreadgroup(grid, tg);
                     enc.endEncoding();
                 } else if pass.pass_id == p_out {
-                    let blit = pass.cmd.blitCommandEncoder().expect("blit encoder");
+                    let blit = pass.blit_encoder().expect("blit encoder");
                     let origin = MTLOrigin { x: 0, y: 0, z: 0 };
                     let size = MTLSize {
                         width: w as usize,

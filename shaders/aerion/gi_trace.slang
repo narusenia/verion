@@ -435,7 +435,19 @@ float opacityAtGi(uint instIdx, uint prim, float2 bary)
 
 float shadowTransmittanceGi(float3 o, float3 d, float tmax)
 {
-    bool noTranslucent = (params[9u] == 0u);
+    if (params[9u] == 0u)
+    {
+        // Fast loop-free single-shot opaque shadow ray to keep RT register occupancy high.
+        RayDesc ray;
+        ray.Origin = o;
+        ray.Direction = d;
+        ray.TMin = 0.0;
+        ray.TMax = tmax;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, 0, 0xFF, ray);
+        while (q.Proceed()) { }
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    }
     float trans = 1.0;
     for (uint layer = 0u; layer < 6u; layer++)
     {
@@ -449,8 +461,6 @@ float shadowTransmittanceGi(float3 o, float3 d, float tmax)
         while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return trans;
-        if (noTranslucent)
-            return 0.0;
         float op = opacityAtGi(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
         trans *= (1.0 - op);
         if (trans < 0.01)
@@ -706,37 +716,55 @@ float3 traceRtBounce(
     uint seed)
 {
     bool hasTranslucent = (params[9u] != 0u);
-    float3 curO = origin;
     uint instIdx = 0u;
     uint prim = 0u;
     float2 bary = float2(0.0);
     bool hit = false;
-    for (uint skip = 0u; skip < 6u; skip++)
+    if (!hasTranslucent)
     {
         RayDesc ray;
-        ray.Origin = curO;
+        ray.Origin = origin;
         ray.Direction = dir;
         ray.TMin = 0.0;
         ray.TMax = 1.0e30;
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
         q.TraceRayInline(scene, 0, 0xFF, ray);
         while (q.Proceed()) { }
-        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-            break;
-        instIdx = q.CommittedInstanceIndex();
-        prim = q.CommittedPrimitiveIndex();
-        bary = q.CommittedTriangleBarycentrics();
-        if (hasTranslucent)
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
+            instIdx = q.CommittedInstanceIndex();
+            prim = q.CommittedPrimitiveIndex();
+            bary = q.CommittedTriangleBarycentrics();
+            hit = true;
+        }
+    }
+    else
+    {
+        float3 curO = origin;
+        for (uint skip = 0u; skip < 6u; skip++)
+        {
+            RayDesc ray;
+            ray.Origin = curO;
+            ray.Direction = dir;
+            ray.TMin = 0.0;
+            ray.TMax = 1.0e30;
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+            q.TraceRayInline(scene, 0, 0xFF, ray);
+            while (q.Proceed()) { }
+            if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+                break;
+            instIdx = q.CommittedInstanceIndex();
+            prim = q.CommittedPrimitiveIndex();
+            bary = q.CommittedTriangleBarycentrics();
             float op = opacityAtGi(instIdx, prim, bary);
             if (op < 0.05 || (op < 0.99 && hash01(seed + 311u + skip * 37u) > op))
             {
                 curO += dir * (q.CommittedRayT() + 1.0e-3);
                 continue;
             }
+            hit = true;
+            break;
         }
-        hit = true;
-        break;
     }
 
     if (!hit)
@@ -1104,9 +1132,10 @@ float evalGtao(
 
     static const float STEP_FRACS[3] = { 0.22, 0.55, 1.0 };
 
-    for (uint s = 0u; s < 4u; s++)
+    // 2 temporally rotated blue-noise slices (12 taps/px) converge cleanly via SVGF at half bandwidth.
+    for (uint s = 0u; s < 2u; s++)
     {
-        float phi = (float(s) + rot) * (PI * 0.25);
+        float phi = (float(s) + rot) * (PI * 0.5);
         float2 dir2 = float2(cos(phi), sin(phi));
         float maxOccPos = 0.0;
         float maxOccNeg = 0.0;
@@ -1154,7 +1183,7 @@ float evalGtao(
         occSum += maxOccPos + maxOccNeg;
     }
 
-    float vis = saturate(1.0 - occSum * 0.19);
+    float vis = saturate(1.0 - occSum * 0.38);
     return pow(vis, aoStrength);
 }
 
@@ -1372,7 +1401,7 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
         }
     }
     float effAoStrength = aoStrength * (1.0 - 0.55 * clamp(sssMat, 0.0, 1.0));
-    float gtao = (useAo && effAoStrength > 1.0e-3 && giW > 1.0e-3 && volDensity <= 0.0)
+    float gtao = (useAo && effAoStrength > 1.0e-3 && giW > 1.0e-3 && volDensity <= 0.0 && transmission < 0.5)
         ? evalGtao(tid.xy, p, n, depth, w, h, aspect, tanHalf, camOrg, aoRadius, effAoStrength, seed)
         : 1.0;
     if (gtao < 0.999)

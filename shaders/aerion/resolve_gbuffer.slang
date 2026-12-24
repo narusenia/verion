@@ -161,14 +161,6 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
 
     uint pixel = tid.y * w + tid.x;
     bool needExtra = (params[47u] & 2u) != 0u;
-    float tanHalf = pf(2u);
-    float aspect = float(w) / float(h);
-    float2 jitter = float2(pf(50u), pf(51u));
-    float2 pxRay = float2(float(tid.x) + 0.5 - jitter.x, float(tid.y) + 0.5 - jitter.y);
-    float3 org = float3(pf(24u), pf(28u), pf(32u));
-    float3 camDir;
-    float3 rayDir = pixelRayDir(pxRay, w, h, tanHalf, aspect, camDir);
-
     uint2 vis = vbuffer.Load(int3(tid.xy, 0));
     if (vis.x == INVALID_VIS)
     {
@@ -195,6 +187,14 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
         texIdsOut[tid.xy] = uint2(0u, 0u);
         return;
     }
+
+    float tanHalf = pf(2u);
+    float aspect = float(w) / float(h);
+    float2 jitter = float2(pf(50u), pf(51u));
+    float2 pxRay = float2(float(tid.x) + 0.5 - jitter.x, float(tid.y) + 0.5 - jitter.y);
+    float3 org = float3(pf(24u), pf(28u), pf(32u));
+    float3 camDir;
+    float3 rayDir = pixelRayDir(pxRay, w, h, tanHalf, aspect, camDir);
 
     uint instance = vis.x;
     uint prim = vis.y;
