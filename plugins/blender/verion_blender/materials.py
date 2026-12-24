@@ -263,6 +263,18 @@ class Converter:
         if et is not None:
             p["emission_texture"], p["emission"] = et, [strength] * 3
         p.update(self.metallic_roughness(i, p, material))
+        if "Anisotropy" in i:
+            aniso = v("Anisotropy")
+            if aniso > 0.0:
+                p["anisotropy"] = aniso
+            if "Anisotropy Rotation" in i:
+                rot = v("Anisotropy Rotation")
+                if rot != 0.0:
+                    p["anisotropy_rotation"] = rot * (2.0 * math.pi)
+            if "Anisotropy Map" in i:
+                at = self.texture_of(i["Anisotropy Map"], material)
+                if at is not None:
+                    p["anisotropy_texture"] = at
         nt = self.texture_of(i["Normal Map"], material)
         if nt is not None:
             p.update(normal_texture=nt, normal_scale=v("Normal Scale"))

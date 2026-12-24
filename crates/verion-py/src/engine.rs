@@ -281,7 +281,11 @@ fn aerion_render_options(js: &JobSettings) -> aerion_core::RenderOptions {
     opts.multiscatter = s.multiscatter;
     opts.temporal = js.aerion.temporal;
     opts.gi = js.aerion.gi;
-    opts.anti_aliasing = true;
+    opts.anti_aliasing = js.aerion.anti_aliasing;
+    opts.gpu_culling = js.aerion.gpu_culling;
+    opts.hiz_culling = js.aerion.hiz_culling;
+    opts.area_light_samples = js.aerion.area_light_samples;
+    opts.env_diffuse_scale = js.aerion.env_diffuse_scale;
     opts.grade = verion_gpu::PostGrade {
         exposure: s.grade.exposure,
         saturation: s.grade.saturation,

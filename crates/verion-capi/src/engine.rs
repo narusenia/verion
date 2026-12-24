@@ -338,7 +338,11 @@ fn aerion_render_options(ps: &ParsedSettings) -> aerion_core::RenderOptions {
     opts.multiscatter = s.multiscatter;
     opts.temporal = ps.aerion.temporal;
     opts.gi = ps.aerion.gi;
-    opts.anti_aliasing = true;
+    opts.anti_aliasing = ps.aerion.anti_aliasing;
+    opts.gpu_culling = ps.aerion.gpu_culling;
+    opts.hiz_culling = ps.aerion.hiz_culling;
+    opts.area_light_samples = ps.aerion.area_light_samples;
+    opts.env_diffuse_scale = ps.aerion.env_diffuse_scale;
     opts.grade = verion_gpu::PostGrade {
         exposure: s.grade.exposure,
         saturation: s.grade.saturation,

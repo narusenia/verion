@@ -1,5 +1,5 @@
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
 
 MODES = [
     ("REFERENCE", "Reference", "Physical path tracing only; no approximation or stylization"),
@@ -37,10 +37,53 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         description="Screen-Space Trace + Hardware RayQuery + Spatial Hash Grid multi-bounce GI",
         default=True,
     )
+    aerion_screen_space_trace: BoolProperty(
+        name="Screen-Space Trace",
+        description="Trace near-field GI rays against the depth buffer before hardware ray tracing",
+        default=True,
+    )
+    aerion_specular_reflections: BoolProperty(
+        name="Specular Reflections",
+        description="Trace glossy indirect reflections via GGX VNDF in Aerion",
+        default=True,
+    )
+    aerion_hash_cache: BoolProperty(
+        name="Spatial Hash GI Cache",
+        description="World-space spatial hash radiance cache for multi-bounce diffuse GI",
+        default=True,
+    )
+    aerion_cell_size: FloatProperty(
+        name="Hash Cell Size",
+        description="World-space cell size (meters) of Aerion's spatial hash radiance cache",
+        default=0.15,
+        min=0.02,
+        max=4.0,
+    )
+    aerion_max_radiance: FloatProperty(
+        name="GI Radiance Clamp",
+        description="Maximum per-ray GI radiance to prevent fireflies",
+        default=32.0,
+        min=1.0,
+        soft_max=128.0,
+    )
+    aerion_cache_decay: FloatProperty(
+        name="Cache Temporal Decay",
+        description="Temporal decay factor of cached radiance in the spatial hash grid",
+        default=0.95,
+        min=0.5,
+        max=0.999,
+    )
     aerion_ao: BoolProperty(
         name="Micro-Crevice GTAO",
         description="Short-range Ground-Truth Ambient Occlusion + multi-bounce AO on Aerion GI",
         default=True,
+    )
+    aerion_ao_radius: FloatProperty(
+        name="AO Radius",
+        description="World-space search radius (meters) of Aerion GTAO",
+        default=0.45,
+        min=0.05,
+        max=8.0,
     )
     aerion_ao_strength: FloatProperty(
         name="AO Strength",
@@ -54,6 +97,18 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         description="Motion-vector temporal reprojection + edge-avoiding A-Trous on Aerion lighting",
         default=True,
     )
+    aerion_jitter: BoolProperty(
+        name="Sub-Pixel Jitter",
+        description="Halton sub-pixel camera jitter for temporal super-sampling in Aerion",
+        default=False,
+    )
+    aerion_max_history: IntProperty(
+        name="Max History Frames",
+        description="Maximum temporal accumulation window for Aerion SVGF",
+        default=16,
+        min=1,
+        max=64,
+    )
     aerion_render_scale: FloatProperty(
         name="Aerion Lighting Scale",
         description="Internal lighting scale before native-resolution upsampling and stylization",
@@ -66,7 +121,36 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         description="Edge-avoiding A-Trous wavelet iterations in Aerion SVGF",
         default=2,
         min=0,
-        max=3,
+        max=4,
+    )
+    aerion_settle_frames: IntProperty(
+        name="Settle Frames",
+        description="Frames Aerion accumulates before going idle when the camera is still",
+        default=36,
+        min=1,
+        max=128,
+    )
+    aerion_anti_aliasing: BoolProperty(
+        name="FXAA Anti-Aliasing",
+        description="Post-tonemap FXAA 3.11 edge anti-aliasing in Aerion",
+        default=True,
+    )
+    aerion_gpu_culling: BoolProperty(
+        name="GPU Frustum Culling",
+        description="Indirect GPU frustum culling for large scenes in Aerion",
+        default=True,
+    )
+    aerion_hiz_culling: BoolProperty(
+        name="Hi-Z Occlusion Culling",
+        description="Two-phase hierarchical-Z occlusion culling in Aerion",
+        default=True,
+    )
+    aerion_area_light_samples: IntProperty(
+        name="Area Light Samples",
+        description="Shadow rays per pixel for emissive / area lights in Aerion",
+        default=4,
+        min=1,
+        max=32,
     )
     samples: IntProperty(name="Samples", description="Samples per pixel of a final render", default=64, min=1, soft_max=4096)
     viewport_samples: IntProperty(name="Viewport Samples", default=256, min=1, soft_max=4096)
@@ -171,6 +255,15 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
     post_exposure: FloatProperty(name="Grade EV", default=0.0, min=-4.0, max=4.0)
     post_contrast: FloatProperty(name="Contrast", default=1.0, min=0.25, max=2.5)
     post_saturation: FloatProperty(name="Saturation", default=1.0, min=0.0, max=2.0)
+    post_white_balance: FloatVectorProperty(
+        name="White Balance",
+        description="Linear RGB white-balance multiplier",
+        subtype="COLOR",
+        size=3,
+        default=(1.0, 1.0, 1.0),
+        min=0.0,
+        soft_max=2.0,
+    )
     post_bloom: FloatProperty(name="Bloom", default=0.0, min=0.0, soft_max=2.0)
     post_bloom_threshold: FloatProperty(name="Bloom Threshold", default=1.0, min=0.0, soft_max=5.0)
     post_bloom_radius: FloatProperty(name="Bloom Radius", default=4.0, min=0.5, max=16.0)
@@ -203,6 +296,7 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             "exposure": float(self.post_exposure),
             "contrast": float(self.post_contrast),
             "saturation": float(self.post_saturation),
+            "white_balance": [float(c) for c in self.post_white_balance],
             "bloom_intensity": float(self.post_bloom),
             "bloom_threshold": float(self.post_bloom_threshold),
             "bloom_radius": float(self.post_bloom_radius),
@@ -216,6 +310,7 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             self.post_exposure != 0.0
             or self.post_contrast != 1.0
             or self.post_saturation != 1.0
+            or any(abs(c - 1.0) > 1e-6 for c in self.post_white_balance)
             or self.post_bloom > 0.0
             or self.post_chromatic_aberration > 0.0
             or self.post_vignette > 0.0
@@ -225,12 +320,25 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         if use_aerion:
             d["aerion"] = {
                 "gi": self.aerion_gi,
+                "screen_space_trace": self.aerion_screen_space_trace,
+                "specular_reflections": self.aerion_specular_reflections,
+                "hash_cache": self.aerion_hash_cache,
+                "cell_size": float(self.aerion_cell_size),
+                "max_radiance": float(self.aerion_max_radiance),
+                "cache_decay": float(self.aerion_cache_decay),
                 "ambient_occlusion": self.aerion_ao,
+                "ao_radius": float(self.aerion_ao_radius),
                 "ao_strength": float(self.aerion_ao_strength),
                 "temporal": self.aerion_temporal,
+                "jitter": self.aerion_jitter,
+                "max_history": int(self.aerion_max_history),
                 "render_scale": float(self.aerion_render_scale),
                 "atrous_iterations": int(self.aerion_atrous_iterations),
-                "settle_frames": 36,
+                "settle_frames": int(self.aerion_settle_frames),
+                "anti_aliasing": self.aerion_anti_aliasing,
+                "gpu_culling": self.aerion_gpu_culling,
+                "hiz_culling": self.aerion_hiz_culling,
+                "area_light_samples": int(self.aerion_area_light_samples),
             }
             if has_grade:
                 d["grade"] = grade

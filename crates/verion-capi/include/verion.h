@@ -130,6 +130,9 @@ typedef struct VerionRenderSettings {
     bool aerion_screen_space_trace;
     bool aerion_specular_reflections;
     bool aerion_hash_cache;
+    float aerion_cell_size;
+    float aerion_max_radiance;
+    float aerion_cache_decay;
     bool aerion_ao;
     float aerion_ao_radius;
     float aerion_ao_strength;
@@ -139,6 +142,11 @@ typedef struct VerionRenderSettings {
     uint32_t aerion_atrous_iterations;
     float aerion_render_scale;
     uint32_t aerion_settle_frames;
+    bool aerion_anti_aliasing;
+    bool aerion_gpu_culling;
+    bool aerion_hiz_culling;
+    uint32_t aerion_area_light_samples;
+    float aerion_env_diffuse_scale;
 } VerionRenderSettings;
 
 typedef struct VerionLatestView {

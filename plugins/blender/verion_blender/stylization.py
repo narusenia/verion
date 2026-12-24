@@ -84,6 +84,16 @@ class VerionStyle(bpy.types.PropertyGroup):
     rim_feather: _unit("Feather", 0.05)
     rim_follow_light: _unit("Follow Light", 1.0, "0 is all around, 1 only on the lit side")
     rim_strength: FloatProperty(name="Strength", default=1.0, min=0.0, soft_max=4.0)
+    rim_depth_width: FloatProperty(
+        name="Depth Offset Width",
+        description="Screen-space depth-offset rim width in pixels (0 = Fresnel only; >0 = AAA anime hair/silhouette rim)",
+        default=0.0, min=0.0, max=16.0,
+    )
+    rim_depth_threshold: FloatProperty(
+        name="Depth Threshold",
+        description="Relative depth jump required for the depth-offset rim",
+        default=0.05, min=0.0, max=1.0,
+    )
 
     use_specular_shape: BoolProperty(name="Stylized Specular", default=False)
     spec_shape: EnumProperty(name="Shape", items=[("band", "Band", ""), ("ellipse", "Ellipse", ""), ("texture", "Texture", "")], default="band")
@@ -104,6 +114,11 @@ class VerionStyle(bpy.types.PropertyGroup):
     outline_crease: FloatProperty(name="Crease Angle", description="Degrees", default=45.0, min=0.0, max=180.0)
     outline_smoothness: _unit("Smoothness", 0.5, "Temporal anti-aliasing and edge ramp width (0 = hard binary)")
     outline_distance_fade: FloatProperty(name="Distance Fade", description="World distance beyond which outline width attenuates (0 = off)", default=0.0, min=0.0, soft_max=50.0)
+    outline_material_boundary: BoolProperty(
+        name="Material Boundary",
+        description="Draw interior ink strokes along boundaries between different materials on the same object",
+        default=False,
+    )
     outline_width_mask: PointerProperty(name="Width Mask", description="Optional linear grayscale mask multiplying line width by UV", type=bpy.types.Image)
 
     use_matcap: BoolProperty(name="MatCap", default=False)
@@ -177,8 +192,15 @@ class VerionStyle(bpy.types.PropertyGroup):
         if self.use_shadow_palette:
             d["shadowPalette"] = {"direct": self.shadow_direct.to_json(), "indirect": self.shadow_indirect.to_json()}
         if self.use_rim:
-            d["rimLight"] = {"color": list(self.rim_color), "width": self.rim_width, "feather": self.rim_feather,
-                             "followLight": self.rim_follow_light, "strength": self.rim_strength}
+            d["rimLight"] = {
+                "color": list(self.rim_color),
+                "width": self.rim_width,
+                "feather": self.rim_feather,
+                "followLight": self.rim_follow_light,
+                "strength": self.rim_strength,
+                "depthWidth": self.rim_depth_width,
+                "depthThreshold": self.rim_depth_threshold,
+            }
         if self.use_specular_shape:
             s = {"shape": self.spec_shape, "stretch": self.spec_stretch, "angle": self.spec_angle, "size": self.spec_size,
                  "feather": self.spec_feather, "color": list(self.spec_color), "strength": self.spec_strength}
@@ -200,6 +222,7 @@ class VerionStyle(bpy.types.PropertyGroup):
                 "creaseAngle": self.outline_crease,
                 "smoothness": self.outline_smoothness,
                 "distanceFade": self.outline_distance_fade,
+                "materialBoundary": self.outline_material_boundary,
             }
             if self.outline_width_mask is not None:
                 t = texture(self.outline_width_mask, "Outline Style")
@@ -406,7 +429,7 @@ def _spec(col, st, node=None):
 
 
 def _outline(col, st, node=None):
-    for p in ("outline_color", "outline_width", "outline_depth", "outline_crease", "outline_smoothness", "outline_distance_fade"):
+    for p in ("outline_color", "outline_width", "outline_depth", "outline_crease", "outline_smoothness", "outline_distance_fade", "outline_material_boundary"):
         col.prop(st, p)
     col.template_ID(st, "outline_width_mask", open="image.open")
 
@@ -439,7 +462,7 @@ LAYERS = (
     ("hybrid", "Hybrid Surface", None, HYBRID, None, None),
     ("toon", "Toon Ramp", "use_toon", (), "toon", None),
     ("shadow", "Shadow Palette", "use_shadow_palette", (), None, _shadow),
-    ("rim", "Rim Light", "use_rim", ("rim_color", "rim_width", "rim_feather", "rim_follow_light", "rim_strength"), None, None),
+    ("rim", "Rim Light", "use_rim", ("rim_color", "rim_width", "rim_feather", "rim_follow_light", "rim_strength", "rim_depth_width", "rim_depth_threshold"), None, None),
     ("spec", "Stylized Specular", "use_specular_shape", (), None, _spec),
     ("outline", "Outline Style", "use_outline_style", (), None, _outline),
     ("matcap", "MatCap", "use_matcap", (), None, _matcap),

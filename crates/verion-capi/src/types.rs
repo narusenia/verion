@@ -164,6 +164,9 @@ pub struct VerionRenderSettings {
     pub aerion_screen_space_trace: bool,
     pub aerion_specular_reflections: bool,
     pub aerion_hash_cache: bool,
+    pub aerion_cell_size: f32,
+    pub aerion_max_radiance: f32,
+    pub aerion_cache_decay: f32,
     pub aerion_ao: bool,
     pub aerion_ao_radius: f32,
     pub aerion_ao_strength: f32,
@@ -173,6 +176,11 @@ pub struct VerionRenderSettings {
     pub aerion_atrous_iterations: u32,
     pub aerion_render_scale: f32,
     pub aerion_settle_frames: u32,
+    pub aerion_anti_aliasing: bool,
+    pub aerion_gpu_culling: bool,
+    pub aerion_hiz_culling: bool,
+    pub aerion_area_light_samples: u32,
+    pub aerion_env_diffuse_scale: f32,
 }
 
 #[repr(C)]
@@ -391,6 +399,11 @@ pub(crate) struct AerionConfig {
     pub temporal: TemporalOptions,
     pub gi: GiOptions,
     pub settle_frames: u32,
+    pub anti_aliasing: bool,
+    pub gpu_culling: bool,
+    pub hiz_culling: bool,
+    pub area_light_samples: u32,
+    pub env_diffuse_scale: f32,
 }
 
 pub(crate) struct ParsedSettings {
@@ -503,12 +516,19 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
             screen_space_trace: s.aerion_screen_space_trace,
             specular_reflections: s.aerion_specular_reflections,
             hash_cache: s.aerion_hash_cache,
+            cell_size: s.aerion_cell_size.clamp(0.02, 4.0),
+            max_radiance: s.aerion_max_radiance.clamp(1.0, 256.0),
+            cache_decay: s.aerion_cache_decay.clamp(0.5, 0.999),
             ambient_occlusion: s.aerion_ao,
             ao_radius: s.aerion_ao_radius.clamp(0.05, 8.0),
             ao_strength: s.aerion_ao_strength.clamp(0.0, 2.0),
-            ..GiOptions::default()
         },
         settle_frames: s.aerion_settle_frames.clamp(1, 128),
+        anti_aliasing: s.aerion_anti_aliasing,
+        gpu_culling: s.aerion_gpu_culling,
+        hiz_culling: s.aerion_hiz_culling,
+        area_light_samples: s.aerion_area_light_samples.clamp(1, 32),
+        env_diffuse_scale: s.aerion_env_diffuse_scale.clamp(0.0, 4.0),
     };
     Ok(ParsedSettings {
         engine: s.engine,
@@ -552,6 +572,8 @@ pub extern "C" fn verion_render_settings_default(
     let cg = ColorGrade::default();
     let pc = verion_gpu::PathConfig::default();
     let ts = verion_render::TemporalSettings::default();
+    let gi = GiOptions::default();
+    let ro = aerion_core::RenderOptions::new(1, 1);
     VerionRenderSettings {
         mode,
         width,
@@ -604,15 +626,23 @@ pub extern "C" fn verion_render_settings_default(
         aerion_screen_space_trace: true,
         aerion_specular_reflections: true,
         aerion_hash_cache: true,
+        aerion_cell_size: gi.cell_size,
+        aerion_max_radiance: gi.max_radiance,
+        aerion_cache_decay: gi.cache_decay,
         aerion_ao: true,
-        aerion_ao_radius: 0.45,
-        aerion_ao_strength: 0.85,
+        aerion_ao_radius: gi.ao_radius,
+        aerion_ao_strength: gi.ao_strength,
         aerion_temporal: true,
         aerion_jitter: false,
         aerion_max_history: 16,
         aerion_atrous_iterations: 1,
         aerion_render_scale: 0.67,
         aerion_settle_frames: 24,
+        aerion_anti_aliasing: true,
+        aerion_gpu_culling: ro.gpu_culling,
+        aerion_hiz_culling: ro.hiz_culling,
+        aerion_area_light_samples: ro.area_light_samples,
+        aerion_env_diffuse_scale: ro.env_diffuse_scale,
     }
 }
 

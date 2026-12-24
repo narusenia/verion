@@ -20,10 +20,16 @@ pub struct AerionConfig {
     pub temporal: TemporalOptions,
     pub gi: GiOptions,
     pub settle_frames: u32,
+    pub anti_aliasing: bool,
+    pub gpu_culling: bool,
+    pub hiz_culling: bool,
+    pub area_light_samples: u32,
+    pub env_diffuse_scale: f32,
 }
 
 impl Default for AerionConfig {
     fn default() -> Self {
+        let ro = aerion_core::RenderOptions::new(1, 1);
         Self {
             temporal: TemporalOptions {
                 enabled: true,
@@ -37,6 +43,11 @@ impl Default for AerionConfig {
                 ..GiOptions::default()
             },
             settle_frames: 24,
+            anti_aliasing: true,
+            gpu_culling: ro.gpu_culling,
+            hiz_culling: ro.hiz_culling,
+            area_light_samples: ro.area_light_samples,
+            env_diffuse_scale: ro.env_diffuse_scale,
         }
     }
 }
@@ -77,6 +88,9 @@ const AERION_KEYS: &[&str] = &[
     "screen_space_trace",
     "specular_reflections",
     "hash_cache",
+    "cell_size",
+    "max_radiance",
+    "cache_decay",
     "ambient_occlusion",
     "ao_radius",
     "ao_strength",
@@ -86,6 +100,11 @@ const AERION_KEYS: &[&str] = &[
     "atrous_iterations",
     "render_scale",
     "settle_frames",
+    "anti_aliasing",
+    "gpu_culling",
+    "hiz_culling",
+    "area_light_samples",
+    "env_diffuse_scale",
 ];
 
 fn get<'py, T>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Option<T>>
@@ -156,6 +175,15 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
         aerion.gi.specular_reflections =
             get(&a, "specular_reflections")?.unwrap_or(aerion.gi.specular_reflections);
         aerion.gi.hash_cache = get(&a, "hash_cache")?.unwrap_or(aerion.gi.hash_cache);
+        aerion.gi.cell_size = get::<f32>(&a, "cell_size")?
+            .unwrap_or(aerion.gi.cell_size)
+            .clamp(0.02, 4.0);
+        aerion.gi.max_radiance = get::<f32>(&a, "max_radiance")?
+            .unwrap_or(aerion.gi.max_radiance)
+            .clamp(1.0, 256.0);
+        aerion.gi.cache_decay = get::<f32>(&a, "cache_decay")?
+            .unwrap_or(aerion.gi.cache_decay)
+            .clamp(0.5, 0.999);
         aerion.gi.ambient_occlusion =
             get(&a, "ambient_occlusion")?.unwrap_or(aerion.gi.ambient_occlusion);
         aerion.gi.ao_radius = get(&a, "ao_radius")?
@@ -178,6 +206,15 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
         aerion.settle_frames = get::<u32>(&a, "settle_frames")?
             .unwrap_or(aerion.settle_frames)
             .clamp(1, 128);
+        aerion.anti_aliasing = get(&a, "anti_aliasing")?.unwrap_or(aerion.anti_aliasing);
+        aerion.gpu_culling = get(&a, "gpu_culling")?.unwrap_or(aerion.gpu_culling);
+        aerion.hiz_culling = get(&a, "hiz_culling")?.unwrap_or(aerion.hiz_culling);
+        aerion.area_light_samples = get::<u32>(&a, "area_light_samples")?
+            .unwrap_or(aerion.area_light_samples)
+            .clamp(1, 32);
+        aerion.env_diffuse_scale = get::<f32>(&a, "env_diffuse_scale")?
+            .unwrap_or(aerion.env_diffuse_scale)
+            .clamp(0.0, 4.0);
     }
     let mode = choice(
         "mode",

@@ -69,13 +69,29 @@ class VERION_PT_viewport(VerionPanel, bpy.types.Panel):
             box.label(text="Aerion Real-Time GI")
             box.prop(s, "aerion_gi")
             if s.aerion_gi:
+                box.prop(s, "aerion_screen_space_trace")
+                box.prop(s, "aerion_specular_reflections")
+                box.prop(s, "aerion_hash_cache")
+                if s.aerion_hash_cache:
+                    box.prop(s, "aerion_cell_size")
+                    box.prop(s, "aerion_max_radiance")
+                    box.prop(s, "aerion_cache_decay")
                 box.prop(s, "aerion_ao")
                 if s.aerion_ao:
+                    box.prop(s, "aerion_ao_radius")
                     box.prop(s, "aerion_ao_strength")
             box.prop(s, "aerion_temporal")
             box.prop(s, "aerion_render_scale")
             if s.aerion_temporal:
+                box.prop(s, "aerion_jitter")
+                box.prop(s, "aerion_max_history")
                 box.prop(s, "aerion_atrous_iterations")
+            box.prop(s, "aerion_settle_frames")
+            box.prop(s, "aerion_anti_aliasing")
+            box.prop(s, "aerion_area_light_samples")
+            box.prop(s, "aerion_gpu_culling")
+            if s.aerion_gpu_culling:
+                box.prop(s, "aerion_hiz_culling")
         col.separator()
         col.prop(s, "viewport_samples")
         col.prop(s, "viewport_scale")
@@ -202,6 +218,7 @@ class VERION_PT_postprocess(VerionPanel, bpy.types.Panel):
         col.prop(s, "post_exposure")
         col.prop(s, "post_contrast")
         col.prop(s, "post_saturation")
+        col.prop(s, "post_white_balance")
         col.separator()
         col.prop(s, "post_bloom")
         if s.post_bloom > 0.0:

@@ -74,16 +74,24 @@ class View:
 def settings_key(settings):
     """What restarts the job when it changes."""
     return tuple(
-        getattr(settings, k) for k in (
-            "mode", "viewport_engine", "aerion_gi", "aerion_ao", "aerion_ao_strength",
-            "aerion_temporal", "aerion_render_scale",
-            "aerion_atrous_iterations", "viewport_samples", "viewport_restir", "integrator",
-            "multiscatter", "restir", "restir_gi", "restir_candidates", "restir_history",
-            "nrc", "clean_samples", "viewport_scale", "viewport_denoise", "denoise_device",
-            "denoise_stage", "temporal", "temporal_alpha",
-            "post_exposure", "post_contrast", "post_saturation", "post_bloom",
-            "post_bloom_threshold", "post_bloom_radius", "post_chromatic_aberration",
-            "post_vignette", "post_vignette_smoothness", "post_grain", "post_sharpen",
+        tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else v
+        for v in (
+            getattr(settings, k) for k in (
+                "mode", "viewport_engine", "aerion_gi", "aerion_screen_space_trace",
+                "aerion_specular_reflections", "aerion_hash_cache", "aerion_cell_size",
+                "aerion_max_radiance", "aerion_cache_decay", "aerion_ao", "aerion_ao_radius",
+                "aerion_ao_strength", "aerion_temporal", "aerion_jitter", "aerion_max_history",
+                "aerion_render_scale", "aerion_atrous_iterations", "aerion_settle_frames",
+                "aerion_anti_aliasing", "aerion_gpu_culling", "aerion_hiz_culling",
+                "aerion_area_light_samples", "viewport_samples", "viewport_restir", "integrator",
+                "multiscatter", "restir", "restir_gi", "restir_candidates", "restir_history",
+                "nrc", "clean_samples", "viewport_scale", "viewport_denoise", "denoise_device",
+                "denoise_stage", "temporal", "temporal_alpha",
+                "post_exposure", "post_contrast", "post_saturation", "post_white_balance",
+                "post_bloom", "post_bloom_threshold", "post_bloom_radius",
+                "post_chromatic_aberration", "post_vignette", "post_vignette_smoothness",
+                "post_grain", "post_sharpen",
+            )
         )
     )
 
