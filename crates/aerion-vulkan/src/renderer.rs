@@ -31,7 +31,7 @@ use crate::{
 };
 
 const CULL_PARAM_WORDS: usize = 48;
-const RESOLVE_PARAM_WORDS: usize = 52;
+const RESOLVE_PARAM_WORDS: usize = 60;
 const GI_PARAM_WORDS: usize = 60;
 const GI_HASH_CAPACITY: u32 = 262_144;
 const LIGHTING_STRIDE: usize = 65;
@@ -2444,6 +2444,9 @@ fn build_resolve_params(
     p[49] = vbuf_height;
     p[50] = jitter_px[0].to_bits();
     p[51] = jitter_px[1].to_bits();
+    p[58] = u32::from(view.orthographic)
+        | (u32::from(prev_view.is_some_and(|pv| pv.orthographic)) << 1);
+    p[59] = view.pixel_aspect.to_bits();
     p
 }
 

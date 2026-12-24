@@ -606,24 +606,31 @@ impl Importer<'_> {
     }
 
     fn camera(&mut self, node: usize, camera: &gltf::Camera, transform: Transform) {
-        let Projection::Perspective(p) = camera.projection() else {
-            self.warnings.push(format!(
-                "node {node}: orthographic cameras are not supported"
-            ));
-            return;
-        };
         if self.camera_set {
             self.warnings
                 .push(format!("node {node}: only the first camera is used"));
             return;
         }
+        let cam = match camera.projection() {
+            Projection::Perspective(p) => Camera {
+                transform,
+                vertical_fov: p.yfov(),
+                clip_near: p.znear().max(0.0),
+                clip_far: p.zfar().unwrap_or(0.0).max(0.0),
+                ..Camera::default()
+            },
+            Projection::Orthographic(o) => Camera {
+                transform,
+                orthographic: true,
+                ortho_scale: (2.0 * o.ymag()).max(1e-4),
+                clip_near: o.znear().max(0.0),
+                clip_far: o.zfar().max(0.0),
+                ..Camera::default()
+            },
+        };
         self.camera_set = true;
         self.camera_node = Some(node);
-        self.scene.set_camera(Camera {
-            transform,
-            vertical_fov: p.yfov(),
-            ..Camera::default()
-        });
+        self.scene.set_camera(cam);
     }
 
     fn light(&mut self, light: &gltf::khr_lights_punctual::Light, world: &Mat4) -> LightId {

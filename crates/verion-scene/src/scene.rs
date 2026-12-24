@@ -65,7 +65,7 @@ pub enum Light {
     EnvironmentMap { image: ImageId, scale: f32 },
 }
 
-/// Perspective thin-lens camera.
+/// Thin-lens perspective or orthographic camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     /// Camera-to-world, looking down -z.
@@ -79,6 +79,22 @@ pub struct Camera {
     /// through `(x + shift.x, y + shift.y)`, so a positive shift looks further right and up. 0 =
     /// centered. Blender's Shift X/Y (a fraction of the longer side) is twice that value.
     pub shift: [f32; 2],
+    /// `true` for orthographic projection (`ortho_scale` sets the full vertical world height).
+    pub orthographic: bool,
+    /// Full vertical world height of the orthographic view volume (used when `orthographic` is true).
+    pub ortho_scale: f32,
+    /// Near clipping distance along camera `-Z` (`<= 0` disables near clipping in Verion PT;
+    /// Aerion falls back to `RenderOptions::near`).
+    pub clip_near: f32,
+    /// Far clipping distance along camera `-Z` (`<= 0` disables far clipping in Verion PT;
+    /// Aerion falls back to `RenderOptions::far`).
+    pub clip_far: f32,
+    /// Polygonal diaphragm blade count (`< 3` = round circular aperture; `>= 3` = regular N-gon).
+    pub aperture_blades: u32,
+    /// Diaphragm rotation in radians (used when `aperture_blades >= 3`).
+    pub aperture_rotation: f32,
+    /// Pixel aspect ratio `pixel_width / pixel_height` (`1.0` = square pixels).
+    pub pixel_aspect: f32,
 }
 
 impl Default for Camera {
@@ -89,6 +105,13 @@ impl Default for Camera {
             focus_distance: 1.0,
             aperture_radius: 0.0,
             shift: [0.0; 2],
+            orthographic: false,
+            ortho_scale: 4.0,
+            clip_near: 0.0,
+            clip_far: 0.0,
+            aperture_blades: 0,
+            aperture_rotation: 0.0,
+            pixel_aspect: 1.0,
         }
     }
 }

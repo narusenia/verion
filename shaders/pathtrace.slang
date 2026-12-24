@@ -22,7 +22,8 @@ void pathtrace(uint3 tid : SV_DispatchThreadID)
         PathState st = generatePathFor(tid.x, tid.y, sampleIdx);
         for (uint depth = 0; depth < params[7]; depth++)
         {
-            if (!shadePath(st, traceClosest(st.org, st.dir), depth, pixel, sampleIdx))
+            Hit h = (depth == 0) ? tracePrimary(st.org, st.dir) : traceClosest(st.org, st.dir);
+            if (!shadePath(st, h, depth, pixel, sampleIdx))
                 break;
         }
         finishPathInto(st, pixel, accRad);

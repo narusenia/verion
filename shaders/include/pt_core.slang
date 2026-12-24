@@ -31,7 +31,10 @@ StructuredBuffer<uint> params;      // 0 width, 1 height, 2 tan(fov/2), 3 apertu
                                     // 44 neural radiance cache on, 45..47 its cube minimum, 48 its inverse extent (floats), 49..80 its fallback tiles (bits), 81 has_translucent,
                                     // 82 Russian roulette start depth, 83 indirect radiance clamp (float, 0 = off), 84 ReSTIR spatial radius (px), 85 ReSTIR spatial neighbours,
                                     // 86..97 previous camera-to-world 3x4 (floats), 98 shutter fraction in [0, 1] (0 = no camera motion blur),
-                                    // 99 ReSTIR cross-frame temporal history valid for sample 0 (1 = cur^1 holds reprojected previous frame)
+                                    // 99 ReSTIR cross-frame temporal history valid for sample 0 (1 = cur^1 holds reprojected previous frame),
+                                    // 100 camFlags (bit 0 = orthographic), 101 clipNear (f32, <= 0 off), 102 clipFar (f32, <= 0 inf),
+                                    // 103 apertureBlades (< 3 circular, >= 3 N-gon), 104 apertureRotation (f32 rad),
+                                    // 105 pixelAspect (f32, default 1.0), 106 regionX, 107 regionY, 108 fullWidth, 109 fullHeight
 RWStructuredBuffer<float> accum;    // running radiance sum, xyz per pixel
 StructuredBuffer<float> emitters;   // 16 words per emissive world-space triangle: p0, p1, p2, radiance rgb, area, selection pdf, 2 pad
 StructuredBuffer<float> emitCdf;    // O(1) alias table (prob, alias_bits) per emitter triangle
@@ -783,35 +786,69 @@ struct Hit
     bool hasBary;
 };
 
-// Thin-lens camera ray with a jittered pixel position, for sample `sample`.
+// Exact uniform area sampling of a circular disk (`blades < 3`) or regular N-gon diaphragm (`blades >= 3`).
+float2 sampleAperture(float2 q, float aperture, uint blades, float rot)
+{
+    if (blades < 3u)
+    {
+        float r = aperture * sqrt(q.x);
+        float a = 2.0 * PI * q.y;
+        return float2(r * cos(a), r * sin(a));
+    }
+    float fn = float(blades);
+    float sectorF = min(floor(q.y * fn), fn - 1.0);
+    float uTri = q.y * fn - sectorF;
+    float dTheta = (2.0 * PI) / fn;
+    float a0 = sectorF * dTheta + rot;
+    float a1 = a0 + dTheta;
+    float2 v0 = float2(cos(a0), sin(a0));
+    float2 v1 = float2(cos(a1), sin(a1));
+    return (aperture * sqrt(q.x)) * lerp(v0, v1, uTri);
+}
+
+// Thin-lens perspective or orthographic camera ray with jittered pixel position, for sample `sample`.
 PathState generatePathFor(uint px, uint py, uint sample)
 {
     uint w = params[0];
     uint h = params[1];
     uint pixel = py * w + px;
+    uint fullW = params[108] > 0u ? params[108] : w;
+    uint fullH = params[109] > 0u ? params[109] : h;
+    float fpx = float(px + params[106]);
+    float fpy = float(py + params[107]);
     Rng rng;
     rng.state = pcg(pixel ^ pcg(sample * 0x9E3779B9u + 0x7F4A7C15u + params[43] * 0x68E31DA4u));
     uint pixelSeed = pixel ^ (params[43] * 0x68E31DA4u);
     float2 qPix = r2Qmc(sample, pixelSeed, 0u);
     float t = pf(2);
-    float aspect = float(w) / float(h);
-    float u = (2.0 * (px + qPix.x) / w - 1.0 + pf(39)) * aspect * t;
-    float v = (1.0 - 2.0 * (py + qPix.y) / h + pf(40)) * t;
-    float3 lens = float3(0.0);
+    float pixelAspect = pf(105) > 0.0 ? pf(105) : 1.0;
+    float aspect = (float(fullW) / float(fullH)) * pixelAspect;
+    float u = (2.0 * (fpx + qPix.x) / float(fullW) - 1.0 + pf(39)) * aspect * t;
+    float v = (1.0 - 2.0 * (fpy + qPix.y) / float(fullH) + pf(40)) * t;
+    bool isOrtho = (params[100] & 1u) != 0u;
+    float3 lens = isOrtho ? float3(u, v, 0.0) : float3(0.0);
     float3 dc;
     float aperture = pf(3);
     if (aperture > 0.0)
     {
         float2 qLens = r2Qmc(sample, pixelSeed, 1u);
-        float3 focal = float3(u, v, -1.0) * pf(4);
-        float lensR = aperture * sqrt(qLens.x);
-        float lensA = 2.0 * PI * qLens.y;
-        lens = float3(lensR * cos(lensA), lensR * sin(lensA), 0.0);
-        dc = normalize(focal - lens);
+        float2 lp = sampleAperture(qLens, aperture, params[103], pf(104));
+        if (isOrtho)
+        {
+            float3 focal = float3(u, v, -pf(4));
+            lens = float3(u + lp.x, v + lp.y, 0.0);
+            dc = normalize(focal - lens);
+        }
+        else
+        {
+            float3 focal = float3(u, v, -1.0) * pf(4);
+            lens = float3(lp.x, lp.y, 0.0);
+            dc = normalize(focal - lens);
+        }
     }
     else
     {
-        dc = normalize(float3(u, v, -1.0));
+        dc = isOrtho ? float3(0.0, 0.0, -1.0) : normalize(float3(u, v, -1.0));
     }
     PathState s;
     float shutterFrac = pf(98);
@@ -869,13 +906,13 @@ PathState generatePathFor(uint px, uint py, uint sample)
     return s;
 }
 
-Hit traceClosest(float3 org, float3 dir)
+Hit traceClosestRange(float3 org, float3 dir, float tMin, float tMax)
 {
     RayDesc ray;
     ray.Origin = org;
     ray.Direction = dir;
-    ray.TMin = 0.0;
-    ray.TMax = 1.0e30;
+    ray.TMin = tMin;
+    ray.TMax = tMax;
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(scene, 0, 0xFF, ray);
     while (q.Proceed()) { }
@@ -887,6 +924,29 @@ Hit traceClosest(float3 org, float3 dir)
     h.bary = h.hit ? q.CommittedTriangleBarycentrics() : float2(0.0);
     h.hasBary = true;
     return h;
+}
+
+Hit traceClosest(float3 org, float3 dir)
+{
+    return traceClosestRange(org, dir, 0.0, 1.0e30);
+}
+
+Hit tracePrimary(float3 org, float3 dir)
+{
+    float clipNear = pf(101);
+    float clipFar = pf(102);
+    if (clipNear <= 0.0 && clipFar <= 0.0)
+        return traceClosestRange(org, dir, 0.0, 1.0e30);
+    float3 camFwd = normalize(-float3(pf(10), pf(14), pf(18)));
+    float cosFwd = max(dot(dir, camFwd), 1.0e-5);
+    float tMin = clipNear > 0.0 ? (clipNear / cosFwd) : 0.0;
+    float tMax = clipFar > 0.0 ? (clipFar / cosFwd) : 1.0e30;
+    if (tMax <= tMin)
+    {
+        Hit empty = (Hit)0;
+        return empty;
+    }
+    return traceClosestRange(org, dir, tMin, tMax);
 }
 
 float3 triOutwardNormal(uint instIdx, uint primIdx)

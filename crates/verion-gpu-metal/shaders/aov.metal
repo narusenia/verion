@@ -73,53 +73,100 @@ struct KernelContext_0
 
 
 #line 51
-float3 pixelDir_0(float2 px_0, uint w_0, uint h_0, float t_0, float aspect_0, float3 thread* dir_0, KernelContext_0 thread* kernelContext_0)
+float3 pixelRay_0(float2 px_0, float fullW_0, float fullH_0, float t_0, float aspect_0, bool isOrtho_0, float3 thread* org_0, float3 thread* dir_0, KernelContext_0 thread* kernelContext_0)
 {
+    float u_0 = (2.0f * px_0.x / fullW_0 - 1.0f + kernelContext_0->camera_0[int(16)]) * aspect_0 * t_0;
+    float v_0 = (1.0f - 2.0f * px_0.y / fullH_0 + kernelContext_0->camera_0[int(17)]) * t_0;
 
-
-    float3 d_0 = normalize(float3((2.0f * px_0.x / float(w_0) - 1.0f + kernelContext_0->camera_0[int(16)]) * aspect_0 * t_0, (1.0f - 2.0f * px_0.y / float(h_0) + kernelContext_0->camera_0[int(17)]) * t_0, -1.0f));
+#line 54
+    float3 d_0;
+    if(isOrtho_0)
+    {
 
 #line 55
+        d_0 = float3(0.0f, 0.0f, -1.0f);
+
+#line 55
+    }
+    else
+    {
+
+#line 55
+        d_0 = normalize(float3(u_0, v_0, -1.0f));
+
+#line 55
+    }
+
+#line 55
+    float3 _S1;
+    if(isOrtho_0)
+    {
+
+#line 56
+        _S1 = float3(u_0, v_0, 0.0f);
+
+#line 56
+    }
+    else
+    {
+
+#line 56
+        _S1 = float3(0.0f) ;
+
+#line 56
+    }
+
+#line 56
     uint r_0 = 0U;
     for(;;)
     {
 
-#line 56
+#line 57
         if(r_0 < 3U)
         {
         }
         else
         {
 
-#line 56
+#line 57
             break;
         }
+        uint _S2 = 4U * r_0;
+
+#line 59
+        uint _S3 = 4U + _S2;
+
+#line 59
+        uint _S4 = 5U + _S2;
+
+#line 59
+        uint _S5 = 6U + _S2;
+
+#line 59
+        (*dir_0)[r_0] = kernelContext_0->camera_0[_S3] * d_0.x + kernelContext_0->camera_0[_S4] * d_0.y + kernelContext_0->camera_0[_S5] * d_0.z;
+        (*org_0)[r_0] = kernelContext_0->camera_0[_S3] * _S1.x + kernelContext_0->camera_0[_S4] * _S1.y + kernelContext_0->camera_0[_S5] * _S1.z + kernelContext_0->camera_0[7U + _S2];
 
 #line 57
-        uint _S1 = 4U * r_0;
-
-#line 57
-        (*dir_0)[r_0] = kernelContext_0->camera_0[4U + _S1] * d_0.x + kernelContext_0->camera_0[5U + _S1] * d_0.y + kernelContext_0->camera_0[6U + _S1] * d_0.z;
-
-#line 56
         r_0 = r_0 + 1U;
 
-#line 56
+#line 57
     }
 
+#line 62
+    *dir_0 = normalize(*dir_0);
     return d_0;
 }
 
 
 #line 20
-float3 vertex_0(uint v_0, KernelContext_0 thread* kernelContext_1)
+float3 vertex_0(uint v_1, KernelContext_0 thread* kernelContext_1)
 {
 
 #line 20
-    uint _S2 = 3U * v_0;
+    uint _S6 = 3U * v_1;
 
 #line 20
-    return float3(kernelContext_1->positions_0[_S2], kernelContext_1->positions_0[_S2 + 1U], kernelContext_1->positions_0[_S2 + 2U]);
+    return float3(kernelContext_1->positions_0[_S6], kernelContext_1->positions_0[_S6 + 1U], kernelContext_1->positions_0[_S6 + 2U]);
 }
 
 
@@ -158,20 +205,20 @@ float3 transformPoint_0(uint device* buf_0, uint base_0, float3 p_0)
 
 float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 thread* kernelContext_2)
 {
-    uint _S3 = instIdx_0 * 16U;
+    uint _S7 = instIdx_0 * 16U;
 
 #line 35
-    uint mi_0 = kernelContext_2->instances_0[_S3 + 2U] * 36U;
+    uint mi_0 = kernelContext_2->instances_0[_S7 + 2U] * 36U;
     float op_0 = kernelContext_2->materials_0[mi_0 + 22U];
     uint tex_0 = uint(kernelContext_2->materials_0[mi_0 + 23U]);
 
 #line 37
-    bool _S4;
+    bool _S8;
     if(tex_0 > 0U)
     {
 
 #line 38
-        _S4 = op_0 > 0.0f;
+        _S8 = op_0 > 0.0f;
 
 #line 38
     }
@@ -179,7 +226,7 @@ float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 th
     {
 
 #line 38
-        _S4 = false;
+        _S8 = false;
 
 #line 38
     }
@@ -188,14 +235,14 @@ float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 th
     float op_1;
 
 #line 38
-    if(_S4)
+    if(_S8)
     {
-        uint tri_0 = kernelContext_2->instances_0[_S3 + 1U] + 3U * prim_0;
-        uint vo_0 = kernelContext_2->instances_0[_S3];
+        uint tri_0 = kernelContext_2->instances_0[_S7 + 1U] + 3U * prim_0;
+        uint vo_0 = kernelContext_2->instances_0[_S7];
         float2 uv0_0 = float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[tri_0] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[tri_0] + vo_0) + 1U]);
-        uint _S5 = tri_0 + 1U;
-        uint _S6 = tri_0 + 2U;
-        float2 uv_0 = uv0_0 + float2(bary_0.x)  * (float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S5] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S5] + vo_0) + 1U]) - uv0_0) + float2(bary_0.y)  * (float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S6] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S6] + vo_0) + 1U]) - uv0_0);
+        uint _S9 = tri_0 + 1U;
+        uint _S10 = tri_0 + 2U;
+        float2 uv_0 = uv0_0 + float2(bary_0.x)  * (float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S9] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S9] + vo_0) + 1U]) - uv0_0) + float2(bary_0.y)  * (float2(kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S10] + vo_0)], kernelContext_2->uvs_0[2U * (kernelContext_2->indices_0[_S10] + vo_0) + 1U]) - uv0_0);
 
 #line 45
         op_1 = op_0 * (((&kernelContext_2->texHeap_0->textures_0)->data_0[tex_0 - 1U]).sample((kernelContext_2->texHeap_0->linearSampler_0), (uv_0), level((0.0f)))).x;
@@ -226,302 +273,447 @@ struct RayDesc_0
 };
 
 
-#line 63 "shaders/aov.slang"
+#line 68 "shaders/aov.slang"
 [[kernel]] void aov(uint3 tid_0 [[thread_position_in_grid]], float device* camera_1 [[buffer(5)]], metal::raytracing::acceleration_structure<metal::raytracing::instancing> scene_1 [[buffer(1)]], uint device* instances_1 [[buffer(4)]], float device* materials_1 [[buffer(6)]], uint device* indices_1 [[buffer(3)]], float device* positions_1 [[buffer(2)]], float device* uvs_1 [[buffer(7)]], TexHeap_default_0 constant* texHeap_1 [[buffer(0)]], float device* coverage_1 [[buffer(11)]], float device* albedoDepth_1 [[buffer(8)]], uint device* objectIds_1 [[buffer(9)]], uint device* materialIds_1 [[buffer(10)]])
 {
 
-#line 63
+#line 68
     float seen_0;
 
-#line 63
+#line 68
     thread KernelContext_0 kernelContext_3;
 
-#line 63
+#line 68
     (&kernelContext_3)->camera_0 = camera_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->scene_0 = scene_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->instances_0 = instances_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->materials_0 = materials_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->indices_0 = indices_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->positions_0 = positions_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->uvs_0 = uvs_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->texHeap_0 = texHeap_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->coverage_0 = coverage_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->albedoDepth_0 = albedoDepth_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->objectIds_0 = objectIds_1;
 
-#line 63
+#line 68
     (&kernelContext_3)->materialIds_0 = materialIds_1;
 
-    uint w_1 = uint(camera_1[int(0)]);
-    uint h_1 = uint(camera_1[int(1)]);
-    uint _S7 = tid_0.x;
+    uint w_0 = uint(camera_1[int(0)]);
+    uint h_0 = uint(camera_1[int(1)]);
+    uint _S11 = tid_0.x;
 
-#line 67
-    bool _S8;
+#line 72
+    bool _S12;
 
-#line 67
-    if(_S7 >= w_1)
+#line 72
+    if(_S11 >= w_0)
     {
 
-#line 67
-        _S8 = true;
+#line 72
+        _S12 = true;
 
-#line 67
+#line 72
     }
     else
     {
 
-#line 67
-        _S8 = (tid_0.y) >= h_1;
+#line 72
+        _S12 = (tid_0.y) >= h_0;
 
-#line 67
+#line 72
     }
 
-#line 67
-    if(_S8)
+#line 72
+    if(_S12)
     {
 
-#line 68
+#line 73
         return;
     }
     float t_1 = (&kernelContext_3)->camera_0[int(2)];
-    float aspect_1 = (&kernelContext_3)->camera_0[int(0)] / (&kernelContext_3)->camera_0[int(1)];
-    float _S9 = float(_S7);
+    bool isOrtho_1 = (&kernelContext_3)->camera_0[int(18)] != 0.0f;
+    float clipNear_0 = (&kernelContext_3)->camera_0[int(19)];
+    float clipFar_0 = (&kernelContext_3)->camera_0[int(20)];
 
-#line 72
-    uint _S10 = tid_0.y;
+#line 78
+    float pixelAspect_0;
+    if((&kernelContext_3)->camera_0[int(21)] > 0.0f)
+    {
 
-#line 72
-    float _S11 = float(_S10);
+#line 79
+        pixelAspect_0 = (&kernelContext_3)->camera_0[int(21)];
 
-#line 72
-    float2 px_1 = float2(_S9 + 0.5f, _S11 + 0.5f);
+#line 79
+    }
+    else
+    {
 
+#line 79
+        pixelAspect_0 = 1.0f;
 
-    thread RayDesc_0 ray_0;
-    (&ray_0)->TMin_0 = 0.0f;
-    (&ray_0)->TMax_0 = 1.00000001504746622e+30f;
-    float3 org_0 = float3((&kernelContext_3)->camera_0[int(7)], (&kernelContext_3)->camera_0[int(11)], (&kernelContext_3)->camera_0[int(15)]);
+#line 79
+    }
+    float regX_0 = (&kernelContext_3)->camera_0[int(22)];
+    float regY_0 = (&kernelContext_3)->camera_0[int(23)];
 
-#line 74
+#line 81
+    float fullW_1;
+    if((&kernelContext_3)->camera_0[int(24)] > 0.0f)
+    {
+
+#line 82
+        fullW_1 = (&kernelContext_3)->camera_0[int(24)];
+
+#line 82
+    }
+    else
+    {
+
+#line 82
+        fullW_1 = (&kernelContext_3)->camera_0[int(0)];
+
+#line 82
+    }
+
+#line 82
+    float fullH_1;
+    if((&kernelContext_3)->camera_0[int(25)] > 0.0f)
+    {
+
+#line 83
+        fullH_1 = (&kernelContext_3)->camera_0[int(25)];
+
+#line 83
+    }
+    else
+    {
+
+#line 83
+        fullH_1 = (&kernelContext_3)->camera_0[int(1)];
+
+#line 83
+    }
+    float aspect_1 = fullW_1 / fullH_1 * pixelAspect_0;
+    float _S13 = float(_S11) + regX_0;
+
+#line 85
+    uint _S14 = tid_0.y;
+
+#line 85
+    float _S15 = float(_S14) + regY_0;
     thread float3 dir_1;
 
-#line 74
-    float3 _S12 = pixelDir_0(px_1, w_1, h_1, t_1, aspect_1, &dir_1, &kernelContext_3);
+#line 86
+    thread float3 org_1;
 
-#line 80
-    (&ray_0)->Origin_0 = org_0;
-    (&ray_0)->Direction_0 = normalize(dir_1);
+#line 86
+    float3 _S16 = pixelRay_0(float2(_S13 + 0.5f, _S15 + 0.5f), fullW_1, fullH_1, t_1, aspect_1, isOrtho_1, &org_1, &dir_1, &kernelContext_3);
+
+    float _S17 = - _S16.z;
+
+#line 88
+    float _S18 = max(_S17, 9.9999997473787516e-06f);
+    thread RayDesc_0 ray_0;
+    bool _S19 = clipNear_0 > 0.0f;
+
+#line 90
+    if(_S19)
+    {
+
+#line 90
+        pixelAspect_0 = clipNear_0 / _S18;
+
+#line 90
+    }
+    else
+    {
+
+#line 90
+        pixelAspect_0 = 0.0f;
+
+#line 90
+    }
+
+#line 90
+    (&ray_0)->TMin_0 = pixelAspect_0;
+    bool _S20 = clipFar_0 > 0.0f;
+
+#line 91
+    if(_S20)
+    {
+
+#line 91
+        pixelAspect_0 = clipFar_0 / _S18;
+
+#line 91
+    }
+    else
+    {
+
+#line 91
+        pixelAspect_0 = 1.00000001504746622e+30f;
+
+#line 91
+    }
+
+#line 91
+    (&ray_0)->TMax_0 = pixelAspect_0;
+    (&ray_0)->Origin_0 = org_1;
+    (&ray_0)->Direction_0 = dir_1;
 
     thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_0;
     (&q_0)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, ((&kernelContext_3)->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
     for(;;)
     {
 
-#line 85
-        bool _S13 = ((&q_0)->next());
+#line 97
+        bool _S21 = ((&q_0)->next());
 
-#line 85
-        if(_S13)
+#line 97
+        if(_S21)
         {
         }
         else
         {
 
-#line 85
+#line 97
             break;
         }
 
-#line 85
+#line 97
     }
 
-    float3 _S14 = float3(0.0f) ;
+    float3 _S22 = float3(0.0f) ;
 
 
 
-    uint _S15 = (_slang_committed_intersection_type_to_uint((&q_0)->get_committed_intersection_type()));
+    uint _S23 = (_slang_committed_intersection_type_to_uint((&q_0)->get_committed_intersection_type()));
 
-#line 91
-    float3 albedo_0;
-
-#line 91
+#line 103
     float depth_0;
 
-#line 91
+#line 103
+    float3 albedo_0;
+
+#line 103
     uint id_0;
 
-#line 91
+#line 103
     uint matId_0;
 
-#line 91
-    if(_S15 == 1U)
+#line 103
+    if(_S23 == 1U)
     {
         uint instance_0 = ((&q_0)->get_committed_instance_id());
         uint inst_0 = instance_0 * 16U;
-        uint _S16 = (&kernelContext_3)->instances_0[inst_0 + 1U];
+        uint _S24 = (&kernelContext_3)->instances_0[inst_0 + 1U];
 
-#line 95
-        uint _S17 = ((&q_0)->get_committed_primitive_id());
+#line 107
+        uint _S25 = ((&q_0)->get_committed_primitive_id());
 
-#line 95
-        uint tri_1 = _S16 + 3U * _S17;
+#line 107
+        uint tri_1 = _S24 + 3U * _S25;
         uint vo_1 = (&kernelContext_3)->instances_0[inst_0];
-        uint _S18 = instance_0 + 1U;
-        uint _S19 = inst_0 + 2U;
+        uint _S26 = instance_0 + 1U;
+        uint _S27 = inst_0 + 2U;
 
-#line 98
-        uint _S20 = (&kernelContext_3)->instances_0[_S19] + 1U;
-        float _S21 = ((&q_0)->get_committed_distance());
+#line 110
+        uint _S28 = (&kernelContext_3)->instances_0[_S27] + 1U;
+        float _S29 = ((&q_0)->get_committed_distance());
 
-#line 99
-        float _S22 = _S21 * - _S12.z;
+#line 111
+        float _S30 = _S29 * _S17;
 
-        uint mi_1 = (&kernelContext_3)->instances_0[_S19] * 36U;
+        uint mi_1 = (&kernelContext_3)->instances_0[_S27] * 36U;
         float3 albedo_1 = float3((&kernelContext_3)->materials_0[mi_1], (&kernelContext_3)->materials_0[mi_1 + 1U], (&kernelContext_3)->materials_0[mi_1 + 2U]);
         uint texBase_0 = uint((&kernelContext_3)->materials_0[mi_1 + 10U]);
         if(texBase_0 > 0U)
         {
-            uint _S23 = inst_0 + 4U;
+            uint _S31 = inst_0 + 4U;
 
-#line 106
-            float3 _S24 = vertex_0((&kernelContext_3)->indices_0[tri_1] + vo_1, &kernelContext_3);
+#line 118
+            float3 _S32 = vertex_0((&kernelContext_3)->indices_0[tri_1] + vo_1, &kernelContext_3);
 
-#line 106
-            float3 p0_0 = transformPoint_0((&kernelContext_3)->instances_0, _S23, _S24);
-            uint _S25 = tri_1 + 1U;
+#line 118
+            float3 p0_0 = transformPoint_0((&kernelContext_3)->instances_0, _S31, _S32);
+            uint _S33 = tri_1 + 1U;
 
-#line 107
-            float3 _S26 = vertex_0((&kernelContext_3)->indices_0[_S25] + vo_1, &kernelContext_3);
+#line 119
+            float3 _S34 = vertex_0((&kernelContext_3)->indices_0[_S33] + vo_1, &kernelContext_3);
 
-#line 107
-            float3 p1_0 = transformPoint_0((&kernelContext_3)->instances_0, _S23, _S26);
-            uint _S27 = tri_1 + 2U;
+#line 119
+            float3 p1_0 = transformPoint_0((&kernelContext_3)->instances_0, _S31, _S34);
+            uint _S35 = tri_1 + 2U;
 
-#line 108
-            float3 _S28 = vertex_0((&kernelContext_3)->indices_0[_S27] + vo_1, &kernelContext_3);
+#line 120
+            float3 _S36 = vertex_0((&kernelContext_3)->indices_0[_S35] + vo_1, &kernelContext_3);
             float3 e1_0 = p1_0 - p0_0;
-            float3 e2_0 = transformPoint_0((&kernelContext_3)->instances_0, _S23, _S28) - p0_0;
-            float _S29 = ((&q_0)->get_committed_distance());
+            float3 e2_0 = transformPoint_0((&kernelContext_3)->instances_0, _S31, _S36) - p0_0;
+            float _S37 = ((&q_0)->get_committed_distance());
 
-#line 111
-            float3 e3_0 = org_0 + (&ray_0)->Direction_0 * float3(_S29)  - p0_0;
+#line 123
+            float3 e3_0 = org_1 + (&ray_0)->Direction_0 * float3(_S37)  - p0_0;
             float d11_0 = dot(e1_0, e1_0);
             float d12_0 = dot(e1_0, e2_0);
             float d22_0 = dot(e2_0, e2_0);
-            float _S30 = max(d11_0 * d22_0 - d12_0 * d12_0, 9.99999968265522539e-21f);
-            float _S31 = dot(e3_0, e1_0);
+            float _S38 = max(d11_0 * d22_0 - d12_0 * d12_0, 9.99999968265522539e-21f);
+            float _S39 = dot(e3_0, e1_0);
 
-#line 116
-            float _S32 = dot(e3_0, e2_0);
+#line 128
+            float _S40 = dot(e3_0, e2_0);
 
             float2 uv0_1 = float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[tri_1] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[tri_1] + vo_1) + 1U]);
 
 
-            float2 uv_1 = uv0_1 + float2(((d22_0 * _S31 - d12_0 * _S32) / _S30))  * (float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S25] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S25] + vo_1) + 1U]) - uv0_1) + float2(((d11_0 * _S32 - d12_0 * _S31) / _S30))  * (float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S27] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S27] + vo_1) + 1U]) - uv0_1);
+            float2 uv_1 = uv0_1 + float2(((d22_0 * _S39 - d12_0 * _S40) / _S38))  * (float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S33] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S33] + vo_1) + 1U]) - uv0_1) + float2(((d11_0 * _S40 - d12_0 * _S39) / _S38))  * (float2((&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S35] + vo_1)], (&kernelContext_3)->uvs_0[2U * ((&kernelContext_3)->indices_0[_S35] + vo_1) + 1U]) - uv0_1);
 
-#line 121
+#line 133
             albedo_0 = albedo_1 * (((&(&kernelContext_3)->texHeap_0->textures_0)->data_0[texBase_0 - 1U]).sample(((&kernelContext_3)->texHeap_0->linearSampler_0), (uv_1), level((0.0f)))).xyz;
 
-#line 104
+#line 116
         }
         else
         {
 
-#line 104
+#line 116
             albedo_0 = albedo_1;
 
-#line 104
+#line 116
         }
 
-#line 104
-        depth_0 = _S22;
+#line 116
+        depth_0 = _S30;
 
-#line 104
-        id_0 = _S18;
+#line 116
+        id_0 = _S26;
 
-#line 104
-        matId_0 = _S20;
+#line 116
+        matId_0 = _S28;
 
-#line 91
+#line 103
     }
     else
     {
 
-#line 91
+#line 103
         depth_0 = 0.0f;
 
-#line 91
+#line 103
         id_0 = 0U;
 
-#line 91
+#line 103
         matId_0 = 0U;
 
-#line 91
-        albedo_0 = _S14;
+#line 103
+        albedo_0 = _S22;
 
-#line 91
+#line 103
     }
 
-#line 128
-    bool _S33 = (&kernelContext_3)->camera_0[int(3)] != 0.0f;
+#line 140
+    bool _S41 = (&kernelContext_3)->camera_0[int(3)] != 0.0f;
 
-#line 128
+#line 140
     uint k_0 = 0U;
 
-#line 128
+#line 140
     float cover_0 = 0.0f;
     for(;;)
     {
 
-#line 129
+#line 141
         if(k_0 < 16U)
         {
         }
         else
         {
 
-#line 129
+#line 141
             break;
         }
 
+        thread float3 sorg_0;
+
+#line 144
         thread float3 sdir_0;
 
-#line 132
-        float3 _S34 = pixelDir_0(float2(_S9 + (float(k_0 % 4U) + 0.5f) / 4.0f, _S11 + (float(k_0 / 4U) + 0.5f) / 4.0f), w_1, h_1, t_1, aspect_1, &sdir_0, &kernelContext_3);
+#line 144
+        float3 _S42 = pixelRay_0(float2(_S13 + (float(k_0 % 4U) + 0.5f) / 4.0f, _S15 + (float(k_0 / 4U) + 0.5f) / 4.0f), fullW_1, fullH_1, t_1, aspect_1, isOrtho_1, &sorg_0, &sdir_0, &kernelContext_3);
 
+        float _S43 = max(- _S42.z, 9.9999997473787516e-06f);
         thread RayDesc_0 sr_0;
-        (&sr_0)->Origin_0 = org_0;
-        (&sr_0)->Direction_0 = normalize(sdir_0);
-        (&sr_0)->TMin_0 = 0.0f;
-        (&sr_0)->TMax_0 = 1.00000001504746622e+30f;
+        (&sr_0)->Origin_0 = sorg_0;
+        (&sr_0)->Direction_0 = sdir_0;
+        if(_S19)
+        {
 
-#line 138
+#line 150
+            pixelAspect_0 = clipNear_0 / _S43;
+
+#line 150
+        }
+        else
+        {
+
+#line 150
+            pixelAspect_0 = 0.0f;
+
+#line 150
+        }
+
+#line 150
+        (&sr_0)->TMin_0 = pixelAspect_0;
+
+#line 150
+        float _S44;
+        if(_S20)
+        {
+
+#line 151
+            _S44 = clipFar_0 / _S43;
+
+#line 151
+        }
+        else
+        {
+
+#line 151
+            _S44 = 1.00000001504746622e+30f;
+
+#line 151
+        }
+
+#line 151
+        (&sr_0)->TMax_0 = _S44;
+
+#line 151
         uint layer_0 = 0U;
 
-#line 138
+#line 151
         float through_0 = 1.0f;
 
-#line 138
+#line 151
         float seen_1 = 0.0f;
 
 
@@ -529,130 +721,149 @@ struct RayDesc_0
         for(;;)
         {
 
-#line 142
+#line 155
             if(layer_0 < 8U)
             {
 
-#line 142
-                _S8 = through_0 > 0.0f;
+#line 155
+                _S12 = through_0 > 0.0f;
 
-#line 142
+#line 155
             }
             else
             {
 
-#line 142
-                _S8 = false;
+#line 155
+                _S12 = false;
 
-#line 142
+#line 155
             }
 
-#line 142
-            if(_S8)
+#line 155
+            if(_S12)
             {
             }
             else
             {
 
-#line 142
+#line 155
                 seen_0 = seen_1;
 
-#line 142
+#line 155
                 break;
             }
+            if(((&sr_0)->TMax_0) <= ((&sr_0)->TMin_0))
+            {
+
+#line 157
+                seen_0 = seen_1;
+                break;
+            }
+
+#line 159
             thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> sq_0;
             (&sq_0)->reset({ (sr_0.Origin_0), (sr_0.Direction_0), (sr_0.TMin_0), (sr_0.TMax_0) }, ((&kernelContext_3)->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
             for(;;)
             {
 
-#line 146
-                bool _S35 = ((&sq_0)->next());
+#line 161
+                bool _S45 = ((&sq_0)->next());
 
-#line 146
-                if(_S35)
+#line 161
+                if(_S45)
                 {
                 }
                 else
                 {
 
-#line 146
+#line 161
                     break;
                 }
 
-#line 146
+#line 161
             }
-            uint _S36 = (_slang_committed_intersection_type_to_uint((&sq_0)->get_committed_intersection_type()));
+            uint _S46 = (_slang_committed_intersection_type_to_uint((&sq_0)->get_committed_intersection_type()));
 
-#line 147
-            if(_S36 != 1U)
+#line 162
+            if(_S46 != 1U)
             {
 
-#line 147
+#line 162
                 seen_0 = seen_1;
                 break;
             }
 
-#line 149
-            if(!_S33)
+#line 164
+            if(!_S41)
             {
 
-#line 149
+#line 164
                 seen_0 = 1.0f;
 
 
                 break;
             }
-            uint _S37 = ((&sq_0)->get_committed_instance_id());
+            uint _S47 = ((&sq_0)->get_committed_instance_id());
 
-#line 154
-            uint _S38 = ((&sq_0)->get_committed_primitive_id());
+#line 169
+            uint _S48 = ((&sq_0)->get_committed_primitive_id());
 
-#line 154
-            float2 _S39 = ((&sq_0)->get_committed_triangle_barycentric_coord());
+#line 169
+            float2 _S49 = ((&sq_0)->get_committed_triangle_barycentric_coord());
 
-#line 154
-            float _S40 = opacityAt_0(_S37, _S38, _S39, &kernelContext_3);
-            float seen_2 = seen_1 + through_0 * _S40;
-            float through_1 = through_0 * (1.0f - _S40);
-            float _S41 = ((&sq_0)->get_committed_distance());
+#line 169
+            float _S50 = opacityAt_0(_S47, _S48, _S49, &kernelContext_3);
+            float seen_2 = seen_1 + through_0 * _S50;
+            float through_1 = through_0 * (1.0f - _S50);
+            float _S51 = ((&sq_0)->get_committed_distance());
 
-#line 157
-            (&sr_0)->Origin_0 = (&sr_0)->Origin_0 + (&sr_0)->Direction_0 * float3((_S41 + 9.9999997473787516e-05f)) ;
+#line 172
+            float step_0 = _S51 + 9.9999997473787516e-05f;
+            (&sr_0)->Origin_0 = (&sr_0)->Origin_0 + (&sr_0)->Direction_0 * float3(step_0) ;
+            (&sr_0)->TMin_0 = 0.0f;
+            if(_S20)
+            {
 
-#line 142
+#line 176
+                (&sr_0)->TMax_0 = max((&sr_0)->TMax_0 - step_0, 0.0f);
+
+#line 175
+            }
+
+#line 155
             layer_0 = layer_0 + 1U;
 
-#line 142
+#line 155
             through_0 = through_1;
 
-#line 142
+#line 155
             seen_1 = seen_2;
 
-#line 142
+#line 155
         }
 
-#line 159
+#line 178
         float cover_1 = cover_0 + seen_0;
 
-#line 129
+#line 141
         k_0 = k_0 + 1U;
 
-#line 129
+#line 141
         cover_0 = cover_1;
 
-#line 129
+#line 141
     }
 
-#line 162
-    uint pixel_0 = _S10 * w_1 + _S7;
+#line 181
+    uint pixel_0 = _S14 * w_0 + _S11;
     *((&kernelContext_3)->coverage_0+pixel_0) = cover_0 / 16.0f;
-    uint _S42 = 4U * pixel_0;
+    uint _S52 = 4U * pixel_0;
 
-#line 164
-    *((&kernelContext_3)->albedoDepth_0+_S42) = albedo_0.x;
-    *((&kernelContext_3)->albedoDepth_0+(_S42 + 1U)) = albedo_0.y;
-    *((&kernelContext_3)->albedoDepth_0+(_S42 + 2U)) = albedo_0.z;
-    *((&kernelContext_3)->albedoDepth_0+(_S42 + 3U)) = depth_0;
+#line 183
+    *((&kernelContext_3)->albedoDepth_0+_S52) = albedo_0.x;
+    *((&kernelContext_3)->albedoDepth_0+(_S52 + 1U)) = albedo_0.y;
+    *((&kernelContext_3)->albedoDepth_0+(_S52 + 2U)) = albedo_0.z;
+    *((&kernelContext_3)->albedoDepth_0+(_S52 + 3U)) = depth_0;
     *((&kernelContext_3)->objectIds_0+pixel_0) = id_0;
     *((&kernelContext_3)->materialIds_0+pixel_0) = matId_0;
     return;

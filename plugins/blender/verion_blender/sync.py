@@ -219,8 +219,21 @@ class Sync:
         return self.scene
 
     def set_camera(self, depsgraph, cam_ob, width, height):
-        t, fov, focus, radius, shift = camera_mod.settings(depsgraph, cam_ob, width, height, self.warn)
-        self.scene.set_camera(t, fov, focus, radius, shift)
+        c = camera_mod.settings(depsgraph, cam_ob, width, height, self.warn)
+        self.scene.set_camera(
+            c["transform"],
+            c["vertical_fov"],
+            c["focus_distance"],
+            c["aperture_radius"],
+            c["shift"],
+            orthographic=c["orthographic"],
+            ortho_scale=c["ortho_scale"],
+            clip_near=c["clip_near"],
+            clip_far=c["clip_far"],
+            aperture_blades=c["aperture_blades"],
+            aperture_rotation=c["aperture_rotation"],
+            pixel_aspect=c["pixel_aspect"],
+        )
         self.camera = (cam_ob, width, height)
 
     # -- light linking and IES ---------------------------------------------------------------------

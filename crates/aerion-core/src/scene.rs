@@ -421,24 +421,55 @@ impl CameraMatrices {
     ) -> Self {
         let w = width.max(1) as f32;
         let h = height.max(1) as f32;
-        let aspect = w / h;
+        let pixel_aspect = if cam.pixel_aspect.is_finite() && cam.pixel_aspect > 0.0 {
+            cam.pixel_aspect
+        } else {
+            1.0
+        };
+        let aspect = (w / h) * pixel_aspect;
+        let eff_near = if cam.clip_near > 0.0 {
+            cam.clip_near
+        } else {
+            near
+        };
+        let eff_far = if cam.clip_far > eff_near {
+            cam.clip_far
+        } else {
+            far.max(eff_near + 1e-3)
+        };
         let view = invert_rigid_3x4(&cam.transform);
-        let f = 1.0 / (0.5 * cam.vertical_fov).tan().max(1e-6);
-        let range = (far - near).max(1e-6);
+        let range = (eff_far - eff_near).max(1e-6);
         // Jitter shifts projected NDC by (+2*jx/w, -2*jy/h) so screen pixels shift by (+jx, +jy).
         let j_ndc_x = 2.0 * jitter_px[0] / w;
         let j_ndc_y = -2.0 * jitter_px[1] / h;
-        let proj = [
-            [f / aspect, 0.0, 0.0, 0.0],
-            [0.0, f, 0.0, 0.0],
+        let proj = if cam.orthographic {
+            let half_h = (0.5 * cam.ortho_scale).max(1e-5);
+            let half_w = half_h * aspect;
             [
-                cam.shift[0] - j_ndc_x,
-                cam.shift[1] - j_ndc_y,
-                -far / range,
-                -1.0,
-            ],
-            [0.0, 0.0, -(far * near) / range, 0.0],
-        ];
+                [1.0 / half_w, 0.0, 0.0, 0.0],
+                [0.0, 1.0 / half_h, 0.0, 0.0],
+                [0.0, 0.0, -1.0 / range, 0.0],
+                [
+                    -cam.shift[0] + j_ndc_x,
+                    -cam.shift[1] + j_ndc_y,
+                    -eff_near / range,
+                    1.0,
+                ],
+            ]
+        } else {
+            let f = 1.0 / (0.5 * cam.vertical_fov).tan().max(1e-6);
+            [
+                [f / aspect, 0.0, 0.0, 0.0],
+                [0.0, f, 0.0, 0.0],
+                [
+                    cam.shift[0] - j_ndc_x,
+                    cam.shift[1] - j_ndc_y,
+                    -eff_far / range,
+                    -1.0,
+                ],
+                [0.0, 0.0, -(eff_far * eff_near) / range, 0.0],
+            ]
+        };
         let view_proj = mul4(proj, view);
         let eye = [
             cam.transform[0][3],
@@ -450,8 +481,8 @@ impl CameraMatrices {
             proj,
             view_proj,
             eye,
-            near,
-            far,
+            near: eff_near,
+            far: eff_far,
         }
     }
 

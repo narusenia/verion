@@ -139,22 +139,25 @@ float3 transformNormal(uint base, float3 n)
     return xformNormal(makeNormalXform(loadInstXform(base)), n);
 }
 
-float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 camDir)
+float3 pixelRay(float2 px, uint w, uint h, float t, float aspect, bool isOrtho, out float3 org, out float3 camDir)
 {
     float u = (2.0 * px.x / float(w) - 1.0 + pf(17u)) * aspect * t;
     float v = (1.0 - 2.0 * px.y / float(h) + pf(18u)) * t;
-    camDir = normalize(float3(u, v, -1.0));
+    camDir = isOrtho ? float3(0.0, 0.0, -1.0) : normalize(float3(u, v, -1.0));
+    float3 localOrg = isOrtho ? float3(u, v, 0.0) : float3(0.0);
     float3 worldDir;
     for (uint r = 0u; r < 3u; r++)
     {
         uint o = 21u + 4u * r;
         worldDir[r] = pf(o) * camDir.x + pf(o + 1u) * camDir.y + pf(o + 2u) * camDir.z;
+        org[r] = pf(o) * localOrg.x + pf(o + 1u) * localOrg.y + pf(o + 2u) * localOrg.z + pf(o + 3u);
     }
     return normalize(worldDir);
 }
 
 float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float2 curPx)
 {
+    bool prevOrtho = (params[58u] & 2u) != 0u;
     float3 pc;
     for (uint r = 0u; r < 3u; r++)
     {
@@ -164,8 +167,8 @@ float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float
     if (pc.z >= -1.0e-6)
         return float2(0.0, 0.0);
     float prevTan = pf(13u);
-    float u = pc.x / (-pc.z);
-    float v = pc.y / (-pc.z);
+    float u = prevOrtho ? pc.x : (pc.x / (-pc.z));
+    float v = prevOrtho ? pc.y : (pc.y / (-pc.z));
     float ndcX = u / (aspect * prevTan) - pf(19u);
     float ndcY = v / prevTan - pf(20u);
     float2 prevPx = float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h);
@@ -174,6 +177,8 @@ float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float
 
 float2 projectPrevDir(float3 worldDir, float w, float h, float aspect, float2 curPx)
 {
+    if ((params[58u] & 2u) != 0u)
+        return float2(0.0, 0.0);
     float3 pc;
     for (uint r = 0u; r < 3u; r++)
     {
@@ -640,7 +645,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float2 jitter = float2(pf(50u), pf(51u));
 
     float tanHalf = pf(2u);
-    float aspect = float(vbufW) / float(vbufH);
+    bool isOrtho = (params[58u] & 1u) != 0u;
+    float pixelAspect = pf(59u) > 0.0 ? pf(59u) : 1.0;
+    float aspect = (float(vbufW) / float(vbufH)) * pixelAspect;
     uint2 vbufCoord = (vbufW == w && vbufH == h)
         ? tid.xy
         : uint2(
@@ -648,9 +655,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             min(((tid.y * 2u + 1u) * vbufH) / (2u * h), vbufH - 1u));
     float2 pxNativeRay = float2(float(vbufCoord.x) + 0.5 - jitter.x, float(vbufCoord.y) + 0.5 - jitter.y);
     float2 pxUnjittered = float2(float(tid.x) + 0.5, float(tid.y) + 0.5);
-    float3 org = float3(pf(24u), pf(28u), pf(32u));
-    float3 camDir;
-    float3 rayDir = pixelRayDir(pxNativeRay, vbufW, vbufH, tanHalf, aspect, camDir);
+    float3 org, camDir;
+    float3 rayDir = pixelRay(pxNativeRay, vbufW, vbufH, tanHalf, aspect, isOrtho, org, camDir);
     bool hasPrev = (params[3u] != 0u);
     bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
     float3 sky = float3(pf(14u), pf(15u), pf(16u));
@@ -759,13 +765,13 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         if (hasAnyTex)
         {
             // Analytic screen-space UV partial derivatives from neighbor pixel rays for hardware SampleGrad.
-            float3 camDirX, camDirY;
-            float3 rayDirX = pixelRayDir(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, camDirX);
-            float3 rayDirY = pixelRayDir(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, camDirY);
+            float3 orgX, orgY, camDirX, camDirY;
+            float3 rayDirX = pixelRay(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, isOrtho, orgX, camDirX);
+            float3 rayDirY = pixelRay(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, isOrtho, orgY, camDirY);
             float tX, tY;
             float2 baryX, baryY;
-            bool okX = intersectTriPlane(org, rayDirX, p0, e1, e2, tX, baryX);
-            bool okY = intersectTriPlane(org, rayDirY, p0, e1, e2, tY, baryY);
+            bool okX = intersectTriPlane(orgX, rayDirX, p0, e1, e2, tX, baryX);
+            bool okY = intersectTriPlane(orgY, rayDirY, p0, e1, e2, tY, baryY);
             dUVdx = okX ? ((uv0 + baryX.x * d1 + baryX.y * d2) - uv) : float2(0.0);
             dUVdy = okY ? ((uv0 + baryY.x * d1 + baryY.y * d2) - uv) : float2(0.0);
             // Clamp extreme grazing derivatives so mip selection stays sharp on silhouettes.
@@ -1311,9 +1317,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             }
         }
         float3 waterBodyColor = volAbs * (0.045 * (hasEnv ? envRadiance(float3(0.0, 1.0, 0.0)) : sky) + wSunScatter);
-        float3 lCamDirX, lCamDirY;
-        float3 rayDirX = pixelRayDir(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, lCamDirX);
-        float3 rayDirY = pixelRayDir(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, lCamDirY);
+        float3 lOrgX, lOrgY, lCamDirX, lCamDirY;
+        float3 rayDirX = pixelRay(pxNativeRay + float2(1.0, 0.0), vbufW, vbufH, tanHalf, aspect, isOrtho, lOrgX, lCamDirX);
+        float3 rayDirY = pixelRay(pxNativeRay + float2(0.0, 1.0), vbufW, vbufH, tanHalf, aspect, isOrtho, lOrgY, lCamDirY);
 
         for (uint layer = 0u; layer < 4u && max(remain.x, max(remain.y, remain.z)) > 0.02; layer++)
         {
@@ -1409,8 +1415,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             {
                 float ltX, ltY;
                 float2 lbX, lbY;
-                bool lokX = intersectTriPlane(org, rayDirX, lp0, le1, le2, ltX, lbX);
-                bool lokY = intersectTriPlane(org, rayDirY, lp0, le1, le2, ltY, lbY);
+                bool lokX = intersectTriPlane(lOrgX, rayDirX, lp0, le1, le2, ltX, lbX);
+                bool lokY = intersectTriPlane(lOrgY, rayDirY, lp0, le1, le2, ltY, lbY);
                 ldUVdx = lokX ? ((luv0 + lbX.x * ld1 + lbX.y * ld2) - luv) : float2(0.0);
                 ldUVdy = lokY ? ((luv0 + lbY.x * ld1 + lbY.y * ld2) - luv) : float2(0.0);
                 float llx = length(ldUVdx);

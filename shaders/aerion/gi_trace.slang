@@ -281,16 +281,18 @@ float3 schlick(float3 f0, float c)
     return f0 + (1.0 - f0) * (m2 * m2 * m);
 }
 
-float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 camDir)
+float3 pixelRay(float2 px, uint w, uint h, float t, float aspect, bool isOrtho, out float3 org, out float3 camDir)
 {
     float u = (2.0 * px.x / float(w) - 1.0 + pf(17u)) * aspect * t;
     float v = (1.0 - 2.0 * px.y / float(h) + pf(18u)) * t;
-    camDir = normalize(float3(u, v, -1.0));
+    camDir = isOrtho ? float3(0.0, 0.0, -1.0) : normalize(float3(u, v, -1.0));
+    float3 localOrg = isOrtho ? float3(u, v, 0.0) : float3(0.0);
     float3 worldDir;
     for (uint r = 0u; r < 3u; r++)
     {
         uint o = 21u + 4u * r;
         worldDir[r] = pf(o) * camDir.x + pf(o + 1u) * camDir.y + pf(o + 2u) * camDir.z;
+        org[r] = pf(o) * localOrg.x + pf(o + 1u) * localOrg.y + pf(o + 2u) * localOrg.z + pf(o + 3u);
     }
     return normalize(worldDir);
 }
@@ -298,6 +300,7 @@ float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 
 // World-space -> current camera screen pixel (xy) and linear forward depth (z > 0).
 bool projectCurScreen(float3 pWorld, float w, float h, float aspect, float tanHalf, out float2 px, out float linZ)
 {
+    bool isOrtho = (params[58u] & 1u) != 0u;
     float3 pc;
     for (uint r = 0u; r < 3u; r++)
     {
@@ -310,8 +313,8 @@ bool projectCurScreen(float3 pWorld, float w, float h, float aspect, float tanHa
         px = float2(-1.0);
         return false;
     }
-    float u = pc.x / linZ;
-    float v = pc.y / linZ;
+    float u = isOrtho ? pc.x : (pc.x / linZ);
+    float v = isOrtho ? pc.y : (pc.y / linZ);
     float ndcX = u / (aspect * tanHalf) - pf(17u);
     float ndcY = v / tanHalf - pf(18u);
     px = float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h);
@@ -1119,6 +1122,7 @@ float evalGtao(
     // Precompute linear per-pixel unnormalized world ray basis:
     // `camOrg + qZ * (rayBase + px * rayStepX + py * rayStepY)` equals `camOrg + qRayD * (qZ / -qCamD.z)`
     // identically with zero per-tap `normalize()` or matrix multiplies.
+    bool isOrtho = (params[58u] & 1u) != 0u;
     float3 camR = float3(pf(21u), pf(25u), pf(29u));
     float3 camU = float3(pf(22u), pf(26u), pf(30u));
     float3 camF = float3(pf(23u), pf(27u), pf(31u));
@@ -1128,7 +1132,7 @@ float evalGtao(
     float3 rayStepY = camU * sy;
     float3 rayBase = camR * ((-1.0 + pf(17u)) * aspect * tanHalf + 0.5 * sx)
         + camU * ((1.0 + pf(18u)) * tanHalf + 0.5 * sy)
-        - camF;
+        - (isOrtho ? float3(0.0) : camF);
 
     static const float STEP_FRACS[3] = { 0.22, 0.55, 1.0 };
 
@@ -1150,7 +1154,9 @@ float evalGtao(
                 float qZ = curGuide.Load(int3(spP, 0)).w;
                 if (qZ > 1.0e-5)
                 {
-                    float3 qP = camOrg + qZ * (rayBase + float(spP.x) * rayStepX + float(spP.y) * rayStepY);
+                    float3 qP = isOrtho
+                        ? (camOrg + (rayBase + float(spP.x) * rayStepX + float(spP.y) * rayStepY) - camF * qZ)
+                        : (camOrg + qZ * (rayBase + float(spP.x) * rayStepX + float(spP.y) * rayStepY));
                     float3 d = qP - p;
                     float d2 = dot(d, d);
                     float falloff = saturate(1.0 - d2 * invR2);
@@ -1168,7 +1174,9 @@ float evalGtao(
                 float qZ = curGuide.Load(int3(spN, 0)).w;
                 if (qZ > 1.0e-5)
                 {
-                    float3 qP = camOrg + qZ * (rayBase + float(spN.x) * rayStepX + float(spN.y) * rayStepY);
+                    float3 qP = isOrtho
+                        ? (camOrg + (rayBase + float(spN.x) * rayStepX + float(spN.y) * rayStepY) - camF * qZ)
+                        : (camOrg + qZ * (rayBase + float(spN.x) * rayStepX + float(spN.y) * rayStepY));
                     float3 d = qP - p;
                     float d2 = dot(d, d);
                     float falloff = saturate(1.0 - d2 * invR2);
@@ -1212,7 +1220,9 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     uint vbufW = max(params[48u], 1u);
     uint vbufH = max(params[49u], 1u);
     float tanHalf = pf(2u);
-    float aspect = float(vbufW) / float(vbufH);
+    bool isOrtho = (params[58u] & 1u) != 0u;
+    float pixelAspect = pf(59u) > 0.0 ? pf(59u) : 1.0;
+    float aspect = (float(vbufW) / float(vbufH)) * pixelAspect;
     float2 jitter = float2(pf(50u), pf(51u));
     uint2 vbufCoord = (vbufW == w && vbufH == h)
         ? tid.xy
@@ -1221,10 +1231,10 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
             min(((tid.y * 2u + 1u) * vbufH) / (2u * h), vbufH - 1u));
     float2 pxRay = float2(float(vbufCoord.x) + 0.5 - jitter.x, float(vbufCoord.y) + 0.5 - jitter.y);
     float3 camOrg = float3(pf(24u), pf(28u), pf(32u));
-    float3 camDir;
-    float3 rayDir = pixelRayDir(pxRay, vbufW, vbufH, tanHalf, aspect, camDir);
+    float3 rayOrg, camDir;
+    float3 rayDir = pixelRay(pxRay, vbufW, vbufH, tanHalf, aspect, isOrtho, rayOrg, camDir);
     float rayT = depth / max(-camDir.z, 1.0e-4);
-    float3 p = camOrg + rayDir * rayT;
+    float3 p = rayOrg + rayDir * rayT;
     float3 wo = -rayDir;
     float3 n = normalize(guide.xyz);
     if (dot(wo, n) < 0.0)

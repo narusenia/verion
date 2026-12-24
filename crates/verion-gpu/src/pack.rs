@@ -16,7 +16,7 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 /// Maximum number of material textures in `TexHeap` (`shaders/include/tex_heap.slang`).
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
-pub const PARAM_WORDS: usize = 100;
+pub const PARAM_WORDS: usize = 112;
 pub const MATERIAL_WORDS: usize = 36;
 pub const LIGHT_WORDS: usize = 16;
 
@@ -78,18 +78,28 @@ pub struct SceneInfo {
 /// The camera as the shaders read it, replaceable without touching the rest of the scene.
 #[derive(Clone, Copy, Debug)]
 pub struct View {
-    /// tan(fov/2) at 2, the camera-to-world rows from 4 (0 and 1 are the image size, filled per dispatch).
+    /// `tan(fov/2)` (perspective) or `ortho_scale / 2` (orthographic) at 2, camera-to-world rows from 4.
     pub camera: [f32; 16],
     pub aperture: f32,
     pub focus: f32,
     /// Lens shift in half-image extents (`Camera::shift`).
     pub shift: [f32; 2],
+    pub orthographic: bool,
+    pub clip_near: f32,
+    pub clip_far: f32,
+    pub aperture_blades: u32,
+    pub aperture_rotation: f32,
+    pub pixel_aspect: f32,
 }
 
 impl View {
     pub fn new(cam: &Camera) -> Self {
         let mut camera = [0.0f32; 16];
-        camera[2] = (cam.vertical_fov * 0.5).tan();
+        camera[2] = if cam.orthographic {
+            (0.5 * cam.ortho_scale).max(1e-5)
+        } else {
+            (cam.vertical_fov * 0.5).tan()
+        };
         for (dst, src) in camera[4..].iter_mut().zip(cam.transform.iter().flatten()) {
             *dst = *src;
         }
@@ -98,12 +108,21 @@ impl View {
             aperture: cam.aperture_radius,
             focus: cam.focus_distance,
             shift: cam.shift,
+            orthographic: cam.orthographic,
+            clip_near: cam.clip_near.max(0.0),
+            clip_far: cam.clip_far.max(0.0),
+            aperture_blades: cam.aperture_blades,
+            aperture_rotation: cam.aperture_rotation,
+            pixel_aspect: if cam.pixel_aspect.is_finite() && cam.pixel_aspect > 0.0 {
+                cam.pixel_aspect
+            } else {
+                1.0
+            },
         }
     }
 
-    /// The camera record of the normal and AOV kernels, with the image size filled in and the lens
-    /// shift appended at 16 and 17.
-    pub fn camera_record(&self, width: u32, height: u32) -> [f32; 18] {
+    /// The camera record of the normal and AOV kernels (26 floats).
+    pub fn camera_record(&self, width: u32, height: u32) -> [f32; 26] {
         self.camera_record_with_translucent(width, height, true)
     }
 
@@ -112,42 +131,83 @@ impl View {
         width: u32,
         height: u32,
         has_translucent: bool,
-    ) -> [f32; 18] {
-        let mut record = [0.0; 18];
+    ) -> [f32; 26] {
+        self.camera_record_region(width, height, has_translucent, [0, 0, width, height])
+    }
+
+    /// Camera record with an explicit pixel render region `[x0, y0, full_w, full_h]`.
+    pub fn camera_record_region(
+        &self,
+        width: u32,
+        height: u32,
+        has_translucent: bool,
+        region: [u32; 4],
+    ) -> [f32; 26] {
+        let mut record = [0.0; 26];
         record[..16].copy_from_slice(&self.camera);
         record[0] = width as f32;
         record[1] = height as f32;
         record[3] = if has_translucent { 1.0 } else { 0.0 };
-        record[16..].copy_from_slice(&self.shift);
+        record[16..18].copy_from_slice(&self.shift);
+        record[18] = if self.orthographic { 1.0 } else { 0.0 };
+        record[19] = self.clip_near;
+        record[20] = self.clip_far;
+        record[21] = self.pixel_aspect;
+        record[22] = region[0] as f32;
+        record[23] = region[1] as f32;
+        record[24] = region[2].max(width) as f32;
+        record[25] = region[3].max(height) as f32;
         record
     }
 
-    /// Extended camera record for `shaders/gbuffer.slang` (34 floats):
-    /// - `0..18`: current camera (`camera_record_with_translucent`)
+    /// Extended camera record for `shaders/gbuffer.slang` (43 floats):
+    /// - `0..18`: current camera (`w, h, tan_or_half_h, has_translucent, c2w[12], shift[2]`)
     /// - `18`: `has_prev` (`1.0` when `prev` is `Some`, else `0.0`)
-    /// - `19`: `prev_tan_half_fov`
+    /// - `19`: `prev_tan_or_half_h`
     /// - `20..32`: previous world-to-camera row-major 3x4 affine matrix
     /// - `32..34`: previous lens shift `(x, y)`
+    /// - `34`: `orthographic` (`1.0` / `0.0`)
+    /// - `35`: `clip_near`
+    /// - `36`: `clip_far`
+    /// - `37`: `pixel_aspect`
+    /// - `38..42`: `region_x, region_y, full_width, full_height`
+    /// - `42`: `prev_orthographic` (`1.0` / `0.0`)
     pub fn gbuffer_camera_record(
         &self,
         width: u32,
         height: u32,
         has_translucent: bool,
         prev: Option<&Self>,
-    ) -> [f32; 34] {
-        let mut record = [0.0; 34];
-        record[..18].copy_from_slice(&self.camera_record_with_translucent(
+    ) -> [f32; 43] {
+        self.gbuffer_camera_record_region(
             width,
             height,
             has_translucent,
-        ));
+            prev,
+            [0, 0, width, height],
+        )
+    }
+
+    pub fn gbuffer_camera_record_region(
+        &self,
+        width: u32,
+        height: u32,
+        has_translucent: bool,
+        prev: Option<&Self>,
+        region: [u32; 4],
+    ) -> [f32; 43] {
+        let mut record = [0.0; 43];
+        let base = self.camera_record_region(width, height, has_translucent, region);
+        record[..18].copy_from_slice(&base[..18]);
         if let Some(p) = prev {
             record[18] = 1.0;
             record[19] = p.camera[2];
             let inv = invert_affine(&p.camera[4..16]);
             record[20..32].copy_from_slice(&inv);
             record[32..34].copy_from_slice(&p.shift);
+            record[42] = if p.orthographic { 1.0 } else { 0.0 };
         }
+        record[34..42].copy_from_slice(&base[18..26]);
         record
     }
 }
@@ -1036,6 +1096,16 @@ pub fn base_params(
     params[83] = 0.0f32.to_bits(); // indirect clamp disabled by default
     params[84] = 6; // default ReSTIR spatial radius
     params[85] = 2; // default ReSTIR spatial neighbours
+    params[100] = u32::from(view.orthographic);
+    params[101] = view.clip_near.to_bits();
+    params[102] = view.clip_far.to_bits();
+    params[103] = view.aperture_blades;
+    params[104] = view.aperture_rotation.to_bits();
+    params[105] = view.pixel_aspect.to_bits();
+    params[106] = 0; // region_x
+    params[107] = 0; // region_y
+    params[108] = width; // full_width
+    params[109] = height; // full_height
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();

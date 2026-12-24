@@ -67,22 +67,25 @@ float3 xformNormal(InstXform xf, float3 n)
     return s * float3(dot(c0, n), dot(cross(xf.r2.xyz, xf.r0.xyz), n), dot(cross(xf.r0.xyz, xf.r1.xyz), n));
 }
 
-float3 pixelRayDir(float2 px, uint w, uint h, float t, float aspect, out float3 camDir)
+float3 pixelRay(float2 px, uint w, uint h, float t, float aspect, bool isOrtho, out float3 org, out float3 camDir)
 {
     float u = (2.0 * px.x / float(w) - 1.0 + pf(17u)) * aspect * t;
     float v = (1.0 - 2.0 * px.y / float(h) + pf(18u)) * t;
-    camDir = normalize(float3(u, v, -1.0));
+    camDir = isOrtho ? float3(0.0, 0.0, -1.0) : normalize(float3(u, v, -1.0));
+    float3 localOrg = isOrtho ? float3(u, v, 0.0) : float3(0.0);
     float3 worldDir;
     for (uint r = 0u; r < 3u; r++)
     {
         uint o = 21u + 4u * r;
         worldDir[r] = pf(o) * camDir.x + pf(o + 1u) * camDir.y + pf(o + 2u) * camDir.z;
+        org[r] = pf(o) * localOrg.x + pf(o + 1u) * localOrg.y + pf(o + 2u) * localOrg.z + pf(o + 3u);
     }
     return normalize(worldDir);
 }
 
 float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float2 curPx)
 {
+    bool prevOrtho = (params[58u] & 2u) != 0u;
     float3 pc;
     for (uint r = 0u; r < 3u; r++)
     {
@@ -92,8 +95,8 @@ float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float
     if (pc.z >= -1.0e-6)
         return float2(0.0, 0.0);
     float prevTan = pf(13u);
-    float u = pc.x / (-pc.z);
-    float v = pc.y / (-pc.z);
+    float u = prevOrtho ? pc.x : (pc.x / (-pc.z));
+    float v = prevOrtho ? pc.y : (pc.y / (-pc.z));
     float ndcX = u / (aspect * prevTan) - pf(19u);
     float ndcY = v / prevTan - pf(20u);
     return float2(0.5 * (ndcX + 1.0) * w, 0.5 * (1.0 - ndcY) * h) - curPx;
@@ -101,6 +104,8 @@ float2 projectPrevPoint(float3 pPrevWorld, float w, float h, float aspect, float
 
 float2 projectPrevDir(float3 worldDir, float w, float h, float aspect, float2 curPx)
 {
+    if ((params[58u] & 2u) != 0u)
+        return float2(0.0, 0.0);
     float3 pc;
     for (uint r = 0u; r < 3u; r++)
     {
@@ -189,12 +194,13 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     }
 
     float tanHalf = pf(2u);
-    float aspect = float(w) / float(h);
+    bool isOrtho = (params[58u] & 1u) != 0u;
+    float pixelAspect = pf(59u) > 0.0 ? pf(59u) : 1.0;
+    float aspect = (float(w) / float(h)) * pixelAspect;
     float2 jitter = float2(pf(50u), pf(51u));
     float2 pxRay = float2(float(tid.x) + 0.5 - jitter.x, float(tid.y) + 0.5 - jitter.y);
-    float3 org = float3(pf(24u), pf(28u), pf(32u));
-    float3 camDir;
-    float3 rayDir = pixelRayDir(pxRay, w, h, tanHalf, aspect, camDir);
+    float3 org, camDir;
+    float3 rayDir = pixelRay(pxRay, w, h, tanHalf, aspect, isOrtho, org, camDir);
 
     uint instance = vis.x;
     uint prim = vis.y;
@@ -254,13 +260,13 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     }
     if (texBase > 0u || texNm > 0u)
     {
-        float3 camDirX, camDirY;
-        float3 rayDirX = pixelRayDir(pxRay + float2(1.0, 0.0), w, h, tanHalf, aspect, camDirX);
-        float3 rayDirY = pixelRayDir(pxRay + float2(0.0, 1.0), w, h, tanHalf, aspect, camDirY);
+        float3 orgX, orgY, camDirX, camDirY;
+        float3 rayDirX = pixelRay(pxRay + float2(1.0, 0.0), w, h, tanHalf, aspect, isOrtho, orgX, camDirX);
+        float3 rayDirY = pixelRay(pxRay + float2(0.0, 1.0), w, h, tanHalf, aspect, isOrtho, orgY, camDirY);
         float tX, tY;
         float2 baryX, baryY;
-        bool okX = intersectTriPlane(org, rayDirX, p0, e1, e2, tX, baryX);
-        bool okY = intersectTriPlane(org, rayDirY, p0, e1, e2, tY, baryY);
+        bool okX = intersectTriPlane(orgX, rayDirX, p0, e1, e2, tX, baryX);
+        bool okY = intersectTriPlane(orgY, rayDirY, p0, e1, e2, tY, baryY);
         float2 dUVdx = okX ? ((uv0 + baryX.x * d1 + baryX.y * d2) - uv) : float2(0.0);
         float2 dUVdy = okY ? ((uv0 + baryY.x * d1 + baryY.y * d2) - uv) : float2(0.0);
         float lx = length(dUVdx);

@@ -115,26 +115,22 @@ fn builds_scene_and_renders_reference_and_stylized_frames() {
             VerionStatus::Ok
         );
 
-        let cam = VerionCameraDesc {
-            transform: [
-                1.0,
-                0.0,
-                0.0,
-                0.0, //
-                0.0,
-                0.70710677,
-                0.70710677,
-                2.0, //
-                0.0,
-                -0.70710677,
-                0.70710677,
-                2.0, //
-            ],
-            vertical_fov: 0.8,
-            focus_distance: 1.0,
-            aperture_radius: 0.0,
-            shift: [0.0, 0.0],
-        };
+        let mut cam = verion_camera_desc_default();
+        cam.transform = [
+            1.0,
+            0.0,
+            0.0,
+            0.0, //
+            0.0,
+            0.70710677,
+            0.70710677,
+            2.0, //
+            0.0,
+            -0.70710677,
+            0.70710677,
+            2.0, //
+        ];
+        cam.vertical_fov = 0.8;
         assert_eq!(verion_scene_set_camera(scene, &cam), VerionStatus::Ok);
 
         let mut stats = VerionSceneStats::default();

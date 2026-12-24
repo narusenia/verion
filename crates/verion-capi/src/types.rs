@@ -247,6 +247,13 @@ pub struct VerionCameraDesc {
     pub focus_distance: f32,
     pub aperture_radius: f32,
     pub shift: [f32; 2],
+    pub orthographic: bool,
+    pub ortho_scale: f32,
+    pub clip_near: f32,
+    pub clip_far: f32,
+    pub aperture_blades: u32,
+    pub aperture_rotation: f32,
+    pub pixel_aspect: f32,
 }
 
 #[repr(C)]
@@ -692,5 +699,37 @@ pub extern "C" fn verion_light_desc_default(kind: VerionLightKind) -> VerionLigh
         inner_cone: 0.0,
         outer_cone: std::f32::consts::FRAC_PI_4,
         image: -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn verion_camera_desc_default() -> VerionCameraDesc {
+    let c = verion_scene::Camera::default();
+    VerionCameraDesc {
+        transform: [
+            c.transform[0][0],
+            c.transform[0][1],
+            c.transform[0][2],
+            c.transform[0][3],
+            c.transform[1][0],
+            c.transform[1][1],
+            c.transform[1][2],
+            c.transform[1][3],
+            c.transform[2][0],
+            c.transform[2][1],
+            c.transform[2][2],
+            c.transform[2][3],
+        ],
+        vertical_fov: c.vertical_fov,
+        focus_distance: c.focus_distance,
+        aperture_radius: c.aperture_radius,
+        shift: c.shift,
+        orthographic: c.orthographic,
+        ortho_scale: c.ortho_scale,
+        clip_near: c.clip_near,
+        clip_far: c.clip_far,
+        aperture_blades: c.aperture_blades,
+        aperture_rotation: c.aperture_rotation,
+        pixel_aspect: c.pixel_aspect,
     }
 }

@@ -46,24 +46,34 @@ void normals(uint3 tid : SV_DispatchThreadID)
         return;
 
     float t = camera[2];
-    float aspect = camera[0] / camera[1];
-    float u = (2.0 * (tid.x + 0.5) / w - 1.0 + camera[16]) * aspect * t;
-    float v = (1.0 - 2.0 * (tid.y + 0.5) / h + camera[17]) * t;
-    float3 d = normalize(float3(u, v, -1.0));
+    bool isOrtho = camera[18] != 0.0;
+    float clipNear = camera[19];
+    float clipFar = camera[20];
+    float pixelAspect = camera[21] > 0.0 ? camera[21] : 1.0;
+    float regX = camera[22];
+    float regY = camera[23];
+    float fullW = camera[24] > 0.0 ? camera[24] : camera[0];
+    float fullH = camera[25] > 0.0 ? camera[25] : camera[1];
+    float aspect = (fullW / fullH) * pixelAspect;
+    float u = (2.0 * (tid.x + regX + 0.5) / fullW - 1.0 + camera[16]) * aspect * t;
+    float v = (1.0 - 2.0 * (tid.y + regY + 0.5) / fullH + camera[17]) * t;
+    float3 d = isOrtho ? float3(0.0, 0.0, -1.0) : normalize(float3(u, v, -1.0));
+    float3 localOrg = isOrtho ? float3(u, v, 0.0) : float3(0.0);
 
-    // Camera-to-world: rotate the direction, translate the origin.
+    // Camera-to-world: rotate the direction, transform the origin.
     float3 dir, org;
     for (uint r = 0; r < 3; r++)
     {
         dir[r] = camera[4 + 4 * r] * d.x + camera[5 + 4 * r] * d.y + camera[6 + 4 * r] * d.z;
-        org[r] = camera[7 + 4 * r];
+        org[r] = camera[4 + 4 * r] * localOrg.x + camera[5 + 4 * r] * localOrg.y + camera[6 + 4 * r] * localOrg.z + camera[7 + 4 * r];
     }
 
+    float cosFwd = max(-d.z, 1.0e-5);
     RayDesc ray;
     ray.Origin = org;
     ray.Direction = normalize(dir);
-    ray.TMin = 0.0;
-    ray.TMax = 1.0e30;
+    ray.TMin = clipNear > 0.0 ? (clipNear / cosFwd) : 0.0;
+    ray.TMax = clipFar > 0.0 ? (clipFar / cosFwd) : 1.0e30;
 
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(scene, 0, 0xFF, ray);

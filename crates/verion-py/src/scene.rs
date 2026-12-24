@@ -599,7 +599,21 @@ impl Scene {
 
     /// `transform` is camera-to-world (3x4 or 4x4), looking down -z. `shift` is the lens shift in
     /// half-image extents (`Camera::shift`).
-    #[pyo3(signature = (transform_, vertical_fov, focus_distance = 1.0, aperture_radius = 0.0, shift = [0.0; 2]))]
+    #[pyo3(signature = (
+        transform_,
+        vertical_fov,
+        focus_distance = 1.0,
+        aperture_radius = 0.0,
+        shift = [0.0; 2],
+        orthographic = false,
+        ortho_scale = 4.0,
+        clip_near = 0.0,
+        clip_far = 0.0,
+        aperture_blades = 0,
+        aperture_rotation = 0.0,
+        pixel_aspect = 1.0
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn set_camera(
         &self,
         transform_: PyReadonlyArrayDyn<f32>,
@@ -607,6 +621,13 @@ impl Scene {
         focus_distance: f32,
         aperture_radius: f32,
         shift: [f32; 2],
+        orthographic: bool,
+        ortho_scale: f32,
+        clip_near: f32,
+        clip_far: f32,
+        aperture_blades: u32,
+        aperture_rotation: f32,
+        pixel_aspect: f32,
     ) -> PyResult<()> {
         let cam = Camera {
             shift,
@@ -614,10 +635,24 @@ impl Scene {
             vertical_fov,
             focus_distance,
             aperture_radius,
+            orthographic,
+            ortho_scale,
+            clip_near,
+            clip_far,
+            aperture_blades,
+            aperture_rotation,
+            pixel_aspect,
         };
-        if !(vertical_fov > 0.0 && vertical_fov < std::f32::consts::PI)
+        if (!orthographic && !(vertical_fov > 0.0 && vertical_fov < std::f32::consts::PI))
+            || (orthographic && (!ortho_scale.is_finite() || ortho_scale <= 0.0))
             || focus_distance <= 0.0
             || aperture_radius < 0.0
+            || !clip_near.is_finite()
+            || clip_near < 0.0
+            || !clip_far.is_finite()
+            || clip_far < 0.0
+            || !pixel_aspect.is_finite()
+            || pixel_aspect <= 0.0
         {
             return Err(value_err("camera values out of range"));
         }

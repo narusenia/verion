@@ -48,13 +48,18 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
     return op;
 }
 
-float3 pixelDir(float2 px, uint w, uint h, float t, float aspect, out float3 dir)
+float3 pixelRay(float2 px, float fullW, float fullH, float t, float aspect, bool isOrtho, out float3 org, out float3 dir)
 {
-    float u = (2.0 * px.x / w - 1.0 + camera[16]) * aspect * t;
-    float v = (1.0 - 2.0 * px.y / h + camera[17]) * t;
-    float3 d = normalize(float3(u, v, -1.0));
+    float u = (2.0 * px.x / fullW - 1.0 + camera[16]) * aspect * t;
+    float v = (1.0 - 2.0 * px.y / fullH + camera[17]) * t;
+    float3 d = isOrtho ? float3(0.0, 0.0, -1.0) : normalize(float3(u, v, -1.0));
+    float3 localOrg = isOrtho ? float3(u, v, 0.0) : float3(0.0);
     for (uint r = 0; r < 3; r++)
+    {
         dir[r] = camera[4 + 4 * r] * d.x + camera[5 + 4 * r] * d.y + camera[6 + 4 * r] * d.z;
+        org[r] = camera[4 + 4 * r] * localOrg.x + camera[5 + 4 * r] * localOrg.y + camera[6 + 4 * r] * localOrg.z + camera[7 + 4 * r];
+    }
+    dir = normalize(dir);
     return d;
 }
 
@@ -68,17 +73,24 @@ void aov(uint3 tid : SV_DispatchThreadID)
         return;
 
     float t = camera[2];
-    float aspect = camera[0] / camera[1];
-    float2 px = float2(tid.x + 0.5, tid.y + 0.5);
-    float3 d;
+    bool isOrtho = camera[18] != 0.0;
+    float clipNear = camera[19];
+    float clipFar = camera[20];
+    float pixelAspect = camera[21] > 0.0 ? camera[21] : 1.0;
+    float regX = camera[22];
+    float regY = camera[23];
+    float fullW = camera[24] > 0.0 ? camera[24] : camera[0];
+    float fullH = camera[25] > 0.0 ? camera[25] : camera[1];
+    float aspect = (fullW / fullH) * pixelAspect;
+    float2 px = float2(tid.x + regX + 0.5, tid.y + regY + 0.5);
     float3 dir, org;
+    float3 d = pixelRay(px, fullW, fullH, t, aspect, isOrtho, org, dir);
+    float cosFwd = max(-d.z, 1.0e-5);
     RayDesc ray;
-    ray.TMin = 0.0;
-    ray.TMax = 1.0e30;
-    org = float3(camera[7], camera[11], camera[15]);
-    d = pixelDir(px, w, h, t, aspect, dir);
+    ray.TMin = clipNear > 0.0 ? (clipNear / cosFwd) : 0.0;
+    ray.TMax = clipFar > 0.0 ? (clipFar / cosFwd) : 1.0e30;
     ray.Origin = org;
-    ray.Direction = normalize(dir);
+    ray.Direction = dir;
 
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(scene, 0, 0xFF, ray);
@@ -128,19 +140,22 @@ void aov(uint3 tid : SV_DispatchThreadID)
     bool hasTranslucent = camera[3] != 0.0;
     for (uint k = 0; k < 16; k++)
     {
-        float2 sp = float2(tid.x + (k % 4 + 0.5) / 4.0, tid.y + (k / 4 + 0.5) / 4.0);
-        float3 sdir;
-        pixelDir(sp, w, h, t, aspect, sdir);
+        float2 sp = float2(tid.x + regX + (k % 4 + 0.5) / 4.0, tid.y + regY + (k / 4 + 0.5) / 4.0);
+        float3 sorg, sdir;
+        float3 sd = pixelRay(sp, fullW, fullH, t, aspect, isOrtho, sorg, sdir);
+        float scos = max(-sd.z, 1.0e-5);
         RayDesc sr;
-        sr.Origin = org;
-        sr.Direction = normalize(sdir);
-        sr.TMin = 0.0;
-        sr.TMax = 1.0e30;
+        sr.Origin = sorg;
+        sr.Direction = sdir;
+        sr.TMin = clipNear > 0.0 ? (clipNear / scos) : 0.0;
+        sr.TMax = clipFar > 0.0 ? (clipFar / scos) : 1.0e30;
         // Follow the ray through translucent surfaces: what is left is the light that reaches the camera.
         float seen = 0.0;
         float through = 1.0;
         for (uint layer = 0; layer < 8 && through > 0.0; layer++)
         {
+            if (sr.TMax <= sr.TMin)
+                break;
             RayQuery<RAY_FLAG_FORCE_OPAQUE> sq;
             sq.TraceRayInline(scene, 0, 0xFF, sr);
             while (sq.Proceed()) { }
@@ -154,7 +169,11 @@ void aov(uint3 tid : SV_DispatchThreadID)
             float op = opacityAt(sq.CommittedInstanceIndex(), sq.CommittedPrimitiveIndex(), sq.CommittedTriangleBarycentrics());
             seen += through * op;
             through *= 1.0 - op;
-            sr.Origin = sr.Origin + sr.Direction * (sq.CommittedRayT() + 1.0e-4);
+            float step = sq.CommittedRayT() + 1.0e-4;
+            sr.Origin = sr.Origin + sr.Direction * step;
+            sr.TMin = 0.0;
+            if (clipFar > 0.0)
+                sr.TMax = max(sr.TMax - step, 0.0);
         }
         cover += seen;
     }

@@ -23,22 +23,41 @@ SETTLE_S = 0.3
 class View:
     """A 3D view: camera-to-world (Blender, 4x4), the window (projection) matrix and the region size."""
 
-    def __init__(self, camera_to_world, window, width, height, focus_distance=10.0, aperture_radius=0.0):
+    def __init__(
+        self,
+        camera_to_world,
+        window,
+        width,
+        height,
+        focus_distance=10.0,
+        aperture_radius=0.0,
+        aperture_blades=0,
+        aperture_rotation=0.0,
+        clip_near=0.0,
+        clip_far=0.0,
+    ):
         self.camera_to_world = np.array(camera_to_world, dtype=np.float64)
         self.window = np.array(window, dtype=np.float64)
         self.width, self.height = int(width), int(height)
         self.focus_distance = float(focus_distance)
         self.aperture_radius = float(aperture_radius)
+        self.aperture_blades = int(aperture_blades)
+        self.aperture_rotation = float(aperture_rotation)
+        self.clip_near = float(clip_near)
+        self.clip_far = float(clip_far)
 
     @classmethod
     def from_region(cls, region_data, region, scene=None):
-        focus, radius = 10.0, 0.0
+        focus, radius, blades, rotation = 10.0, 0.0, 0, 0.0
+        clip_near, clip_far = 0.0, 0.0
         if (
             scene is not None
             and getattr(region_data, "view_perspective", None) == "CAMERA"
             and scene.camera is not None
         ):
-            focus, radius = camera.dof_params(scene.camera)
+            focus, radius, blades, rotation = camera.dof_params(scene.camera)
+            clip_near = max(float(scene.camera.data.clip_start), 0.0)
+            clip_far = max(float(scene.camera.data.clip_end), 0.0)
         return cls(
             region_data.view_matrix.inverted(),
             region_data.window_matrix,
@@ -46,6 +65,10 @@ class View:
             region.height,
             focus,
             radius,
+            blades,
+            rotation,
+            clip_near,
+            clip_far,
         )
 
     @property
@@ -53,22 +76,17 @@ class View:
         return abs(self.window[3][3] - 1.0) < 1e-6 and abs(self.window[3][2]) < 1e-6
 
     def camera(self):
-        """(camera-to-world 3x4 in Verion space, vertical fov, shift) of the view."""
+        """(camera-to-world 3x4 in Verion space, vertical fov, shift, orthographic, ortho_scale)."""
         m = self.camera_to_world.copy()
         p = self.window
         if self.orthographic:
-            # Half the visible height in view units is 1 / P11; a far perspective camera with the
-            # same visible height there is close enough to orthographic (the error is ~1/2000).
-            half_h = 1.0 / p[1][1]
-            d = half_h * ORTHO_DISTANCE
-            fwd = -m[:3, 2] / np.linalg.norm(m[:3, 2])
-            m[:3, 3] -= fwd * d
-            fov = 2.0 * math.atan(half_h / d)
-            shift = (p[0][2] * 0.0, p[1][2] * 0.0)  # ortho window offsets are in view units: not supported
-        else:
-            fov = 2.0 * math.atan(1.0 / p[1][1])
-            shift = (float(p[0][2]), float(p[1][2]))
-        return convert.matrix(m), fov, shift
+            # Exact native orthographic projection: P[1][1] = 2 / ortho_height, P[0][3] = -shift_x, P[1][3] = -shift_y.
+            ortho_scale = max(2.0 / abs(float(p[1][1])), 1e-4)
+            shift = (-float(p[0][3]), -float(p[1][3]))
+            return convert.matrix(m), 0.8, shift, True, ortho_scale
+        fov = 2.0 * math.atan(1.0 / float(p[1][1]))
+        shift = (float(p[0][2]), float(p[1][2]))
+        return convert.matrix(m), fov, shift, False, 4.0
 
 
 def settings_key(settings):
@@ -178,8 +196,20 @@ class Viewport:
         self.moving = scale < 1.0
 
     def _apply_view(self, view):
-        t, fov, shift = view.camera()
-        self.sync.scene.set_camera(t, fov, view.focus_distance, view.aperture_radius, shift)
+        t, fov, shift, is_ortho, ortho_scale = view.camera()
+        self.sync.scene.set_camera(
+            t,
+            fov,
+            view.focus_distance,
+            view.aperture_radius,
+            shift,
+            orthographic=is_ortho,
+            ortho_scale=ortho_scale,
+            clip_near=view.clip_near,
+            clip_far=view.clip_far,
+            aperture_blades=view.aperture_blades,
+            aperture_rotation=view.aperture_rotation,
+        )
         self.view = view
 
     # -- the engine's callbacks --------------------------------------------------------------------

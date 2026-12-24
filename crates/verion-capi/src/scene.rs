@@ -917,9 +917,21 @@ pub unsafe extern "C" fn verion_scene_set_camera(
         // SAFETY: `scene` and `desc` are non-null.
         let s_ref = unsafe { scene_ref(scene) }?;
         let d = unsafe { &*desc };
-        if !(d.vertical_fov > 0.0 && d.vertical_fov < std::f32::consts::PI)
+        let pixel_aspect = if d.pixel_aspect == 0.0 {
+            1.0
+        } else {
+            d.pixel_aspect
+        };
+        if (!d.orthographic && !(d.vertical_fov > 0.0 && d.vertical_fov < std::f32::consts::PI))
+            || (d.orthographic && (!d.ortho_scale.is_finite() || d.ortho_scale <= 0.0))
             || d.focus_distance <= 0.0
             || d.aperture_radius < 0.0
+            || !d.clip_near.is_finite()
+            || d.clip_near < 0.0
+            || !d.clip_far.is_finite()
+            || d.clip_far < 0.0
+            || !pixel_aspect.is_finite()
+            || pixel_aspect <= 0.0
         {
             return Err(ApiError::invalid("camera values out of range"));
         }
@@ -929,6 +941,17 @@ pub unsafe extern "C" fn verion_scene_set_camera(
             vertical_fov: d.vertical_fov,
             focus_distance: d.focus_distance,
             aperture_radius: d.aperture_radius,
+            orthographic: d.orthographic,
+            ortho_scale: if d.ortho_scale > 0.0 {
+                d.ortho_scale
+            } else {
+                4.0
+            },
+            clip_near: d.clip_near,
+            clip_far: d.clip_far,
+            aperture_blades: d.aperture_blades,
+            aperture_rotation: d.aperture_rotation,
+            pixel_aspect,
         };
         s_ref.lock().set_camera(cam);
         Ok(())

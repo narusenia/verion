@@ -250,6 +250,13 @@ typedef struct VerionCameraDesc {
     float focus_distance;
     float aperture_radius;
     float shift[2];
+    bool orthographic;
+    float ortho_scale;
+    float clip_near;
+    float clip_far;
+    uint32_t aperture_blades;
+    float aperture_rotation;
+    float pixel_aspect;
 } VerionCameraDesc;
 
 typedef struct VerionFrameTime {
@@ -858,6 +865,8 @@ struct VerionRenderSettings verion_render_settings_default(enum VerionMode mode,
 struct VerionMaterialDesc verion_material_desc_default(void);
 
 struct VerionLightDesc verion_light_desc_default(enum VerionLightKind kind);
+
+struct VerionCameraDesc verion_camera_desc_default(void);
 
 #ifdef __cplusplus
 }  // extern "C"

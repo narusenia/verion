@@ -22,7 +22,7 @@ void wf_extend(uint3 tid : SV_DispatchThreadID)
         org = get3(0, p);
         dir = get3(3, p);
     }
-    Hit h = traceClosest(org, dir);
+    Hit h = (d == 0) ? tracePrimary(org, dir) : traceClosest(org, dir);
     hits[4 * p] = h.hit ? 1u : 0u;
     hits[4 * p + 1] = h.inst;
     hits[4 * p + 2] = h.prim;
