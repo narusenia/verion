@@ -492,6 +492,18 @@ impl Scene {
         Ok(())
     }
 
+    /// Sets per-instance ray visibility and matte flags (`u8` bitmask):
+    /// bit 0 camera, bit 1 diffuse, bit 2 glossy, bit 3 transmission, bit 4 shadow,
+    /// bit 5 holdout, bit 6 shadow catcher (default `0x1F`).
+    fn set_instance_flags(&self, index: usize, flags: u8) -> PyResult<()> {
+        let mut s = self.lock();
+        let id = s
+            .instance_id(index)
+            .ok_or_else(|| PyIndexError::new_err(format!("no instance {index}")))?;
+        s.set_instance_flags(id, flags);
+        Ok(())
+    }
+
     /// Light linking and an IES profile for light `index`. `link_mask` is the light's group bits;
     /// `ies` is the text of an LM-63 file (point and spot lights) with `frame`, the light's world
     /// frame as three rows x, y, z (vertical angle 0 along -z, horizontal angle 0 along +x). The

@@ -27,6 +27,32 @@ macro_rules! id_index {
 }
 id_index!(MeshId, MaterialId, InstanceId, LightId, ImageId);
 
+/// Per-instance ray visibility and matte flags (`u8` bitmask).
+pub mod instance_flags {
+    /// Visible to camera / primary / G-buffer rays.
+    pub const VISIBLE_CAMERA: u8 = 1 << 0;
+    /// Visible to diffuse bounce / GI rays.
+    pub const VISIBLE_DIFFUSE: u8 = 1 << 1;
+    /// Visible to glossy / specular bounce rays.
+    pub const VISIBLE_GLOSSY: u8 = 1 << 2;
+    /// Visible to transmission / refraction rays.
+    pub const VISIBLE_TRANSMISSION: u8 = 1 << 3;
+    /// Casts shadows (visible to shadow / occlusion rays).
+    pub const VISIBLE_SHADOW: u8 = 1 << 4;
+    /// Holdout matte: punches a black transparent cutout (0 radiance, 0 coverage) on camera hits.
+    pub const HOLDOUT: u8 = 1 << 5;
+    /// Shadow catcher: catches physical direct, HDRI and indirect shadows onto transparent film.
+    pub const SHADOW_CATCHER: u8 = 1 << 6;
+    /// Mask of the 5 hardware ray visibility bits (`0x1F`).
+    pub const RAY_MASK: u8 = VISIBLE_CAMERA
+        | VISIBLE_DIFFUSE
+        | VISIBLE_GLOSSY
+        | VISIBLE_TRANSMISSION
+        | VISIBLE_SHADOW;
+    /// Default flags: visible to all ray types, neither holdout nor shadow catcher.
+    pub const DEFAULT: u8 = RAY_MASK;
+}
+
 /// A placed copy of a mesh with a material.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Instance {
@@ -292,6 +318,7 @@ pub struct Scene {
     light_extras: Vec<LightExtra>,
     instance_masks: Vec<u32>,
     emit_masks: Vec<u32>,
+    instance_flags: Vec<u8>,
     camera: Camera,
     stylization_world: StylizationWorld,
     transparent_background: bool,
@@ -525,6 +552,34 @@ impl Scene {
         self.revisions.lighting += 1;
         self.changes.lights = true;
         self.light_extras[id.index()] = extra;
+    }
+
+    /// Ray visibility and matte bitmask (`instance_flags::*`) for `index` (default `DEFAULT`).
+    pub fn instance_flags(&self, index: usize) -> u8 {
+        self.instance_flags
+            .get(index)
+            .copied()
+            .unwrap_or(instance_flags::DEFAULT)
+    }
+
+    pub fn set_instance_flags(&mut self, id: InstanceId, flags: u8) {
+        if self.instance_flags(id.index()) == flags {
+            return;
+        }
+        if self.instance_flags.len() <= id.index() {
+            self.instance_flags
+                .resize(id.index() + 1, instance_flags::DEFAULT);
+        }
+        self.revisions.geometry += 1;
+        mark(&mut self.changes.instances, id);
+        self.instance_flags[id.index()] = flags;
+    }
+
+    /// True when any instance in the scene is marked as a shadow catcher.
+    pub fn has_shadow_catchers(&self) -> bool {
+        self.instance_flags
+            .iter()
+            .any(|&f| (f & instance_flags::SHADOW_CATCHER) != 0)
     }
 
     /// Which light-link groups an instance receives (all ones by default); see `LightExtra::link_mask`.

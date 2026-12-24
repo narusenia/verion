@@ -222,6 +222,8 @@ pub struct Instance {
     pub blas: u32,
     /// Row-major 3x4 object-to-world transform.
     pub transform: [[f32; 4]; 3],
+    /// 8-bit hardware ray visibility mask (`instance_flags::RAY_MASK`).
+    pub mask: u8,
 }
 
 impl Instance {
@@ -263,7 +265,7 @@ impl Tlas {
                         columns: [col(0), col(1), col(2), col(3)],
                     },
                     options: MTLAccelerationStructureInstanceOptions::Opaque,
-                    mask: 0xFF,
+                    mask: u32::from(i.mask),
                     intersectionFunctionTableOffset: 0,
                     accelerationStructureIndex: i.blas,
                 }

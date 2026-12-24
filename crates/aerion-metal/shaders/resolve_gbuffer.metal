@@ -535,10 +535,34 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
 #line 202
     float3 _S44 = pixelRay_0(pxRay_0, w_1, h_2, _S39, aspect_1, isOrtho_1, &org_2, &camDir_1, &kernelContext_5);
 
-#line 207
+
+
+    uint prim_0 = vis_0.y;
     uint inst_0 = _S34 * 16U;
+    if((((&kernelContext_5)->instances_0[inst_0 + 3U] >> 24U) & 32U) != 0U)
+    {
+        uint _S45 = 3U * pixel_0;
+
+#line 210
+        *((&kernelContext_5)->normalsOut_0+_S45) = 0.0f;
+        *((&kernelContext_5)->normalsOut_0+(_S45 + 1U)) = 0.0f;
+        *((&kernelContext_5)->normalsOut_0+(_S45 + 2U)) = 0.0f;
+        uint _S46 = 4U * pixel_0;
+
+#line 213
+        *((&kernelContext_5)->albedoDepth_0+_S46) = 0.0f;
+        *((&kernelContext_5)->albedoDepth_0+(_S46 + 1U)) = 0.0f;
+        *((&kernelContext_5)->albedoDepth_0+(_S46 + 2U)) = 0.0f;
+        *((&kernelContext_5)->albedoDepth_0+(_S46 + 3U)) = 0.0f;
+        *((&kernelContext_5)->objectIds_0+pixel_0) = 0U;
+        *((&kernelContext_5)->materialIds_0+pixel_0) = 0U;
+        *((&kernelContext_5)->coverage_0+pixel_0) = 0.0f;
+        (&kernelContext_5)->texGuideOut_0.write(float4(0.0f, 0.0f, 0.0f, 0.0f),_S32);
+        (&kernelContext_5)->texIdsOut_0.write(uint4(0U, 0U, int(0), int(0)),_S32);
+        return;
+    }
     uint vo_0 = (&kernelContext_5)->instances_0[inst_0];
-    uint tri_0 = (&kernelContext_5)->instances_0[inst_0 + 1U] + 3U * vis_0.y;
+    uint tri_0 = (&kernelContext_5)->instances_0[inst_0 + 1U] + 3U * prim_0;
     uint matIdx_0 = (&kernelContext_5)->instances_0[inst_0 + 2U];
     uint mi_0 = matIdx_0 * 36U;
 
@@ -546,43 +570,43 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
     uint i1_0 = (&kernelContext_5)->indices_0[tri_0 + 1U] + vo_0;
     uint i2_0 = (&kernelContext_5)->indices_0[tri_0 + 2U] + vo_0;
 
-#line 215
-    InstXform_0 _S45 = loadInstXform_0(inst_0 + 4U, &kernelContext_5);
+#line 231
+    InstXform_0 _S47 = loadInstXform_0(inst_0 + 4U, &kernelContext_5);
 
-#line 215
-    float3 _S46 = vertexPos_0(i0_0, &kernelContext_5);
+#line 231
+    float3 _S48 = vertexPos_0(i0_0, &kernelContext_5);
 
-#line 215
-    thread InstXform_0 _S47 = _S45;
+#line 231
+    thread InstXform_0 _S49 = _S47;
 
-#line 215
-    float3 _S48 = xformPoint_0(&_S47, _S46);
+#line 231
+    float3 _S50 = xformPoint_0(&_S49, _S48);
 
-#line 215
-    float3 _S49 = vertexPos_0(i1_0, &kernelContext_5);
+#line 231
+    float3 _S51 = vertexPos_0(i1_0, &kernelContext_5);
 
-#line 215
-    thread InstXform_0 _S50 = _S45;
+#line 231
+    thread InstXform_0 _S52 = _S47;
 
-#line 215
-    float3 _S51 = xformPoint_0(&_S50, _S49);
+#line 231
+    float3 _S53 = xformPoint_0(&_S52, _S51);
 
-#line 215
-    float3 _S52 = vertexPos_0(i2_0, &kernelContext_5);
+#line 231
+    float3 _S54 = vertexPos_0(i2_0, &kernelContext_5);
 
-#line 215
-    thread InstXform_0 _S53 = _S45;
+#line 231
+    thread InstXform_0 _S55 = _S47;
 
-#line 215
-    float3 _S54 = xformPoint_0(&_S53, _S52);
+#line 231
+    float3 _S56 = xformPoint_0(&_S55, _S54);
 
-#line 221
-    float3 e1_1 = _S51 - _S48;
-    float3 e2_1 = _S54 - _S48;
+#line 237
+    float3 e1_1 = _S53 - _S50;
+    float3 e2_1 = _S56 - _S50;
 
     thread float hitT_0;
     thread float2 rawBary_0;
-    bool _S55 = intersectTriPlane_0(org_2, _S44, _S48, e1_1, e2_1, &hitT_0, &rawBary_0);
+    bool _S57 = intersectTriPlane_0(org_2, _S44, _S50, e1_1, e2_1, &hitT_0, &rawBary_0);
     float2 bary_1 = clampBary_0(rawBary_0);
     float b1_1 = bary_1.x;
     float b2_2 = bary_1.y;
@@ -592,350 +616,350 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
     float3 ng_0 = normalize(cross(e1_1, e2_1));
     bool outside_0 = (dot(ng_0, _S44)) <= 0.0f;
 
-#line 234
-    float3 _S56 = vertexNormal_0(i0_0, &kernelContext_5);
+#line 250
+    float3 _S58 = vertexNormal_0(i0_0, &kernelContext_5);
 
-    float3 _S57 = float3(b0_0)  * _S56;
+    float3 _S59 = float3(b0_0)  * _S58;
 
-#line 236
-    float3 _S58 = vertexNormal_0(i1_0, &kernelContext_5);
+#line 252
+    float3 _S60 = vertexNormal_0(i1_0, &kernelContext_5);
 
-#line 236
-    float3 _S59 = _S57 + float3(b1_1)  * _S58;
+#line 252
+    float3 _S61 = _S59 + float3(b1_1)  * _S60;
 
-#line 236
-    float3 _S60 = vertexNormal_0(i2_0, &kernelContext_5);
+#line 252
+    float3 _S62 = vertexNormal_0(i2_0, &kernelContext_5);
 
-#line 236
-    float3 nsObj_0 = _S59 + float3(b2_2)  * _S60;
+#line 252
+    float3 nsObj_0 = _S61 + float3(b2_2)  * _S62;
 
-#line 236
+#line 252
     float3 ns_0;
     if((dot(nsObj_0, nsObj_0)) > 9.999999960041972e-13f)
     {
 
-#line 237
-        thread InstXform_0 _S61 = _S45;
+#line 253
+        thread InstXform_0 _S63 = _S47;
 
-#line 237
-        float3 _S62 = xformNormal_0(&_S61, nsObj_0);
+#line 253
+        float3 _S64 = xformNormal_0(&_S63, nsObj_0);
 
-        float3 ns_1 = normalize(_S62);
+        float3 ns_1 = normalize(_S64);
         if((dot(ns_1, ng_0)) < 0.0f)
         {
 
-#line 240
+#line 256
             ns_0 = - ns_1;
 
-#line 240
+#line 256
         }
         else
         {
 
-#line 240
+#line 256
             ns_0 = ns_1;
 
-#line 240
+#line 256
         }
 
-#line 237
+#line 253
     }
     else
     {
 
-#line 237
+#line 253
         ns_0 = ng_0;
 
-#line 237
+#line 253
     }
 
-#line 237
+#line 253
     float3 gbufNormal_0;
 
-#line 243
+#line 259
     if(outside_0)
     {
 
-#line 243
+#line 259
         gbufNormal_0 = ns_0;
 
-#line 243
+#line 259
     }
     else
     {
 
-#line 243
+#line 259
         gbufNormal_0 = - ns_0;
 
-#line 243
+#line 259
     }
 
     float3 albedo_0 = float3((&kernelContext_5)->materials_0[mi_0], (&kernelContext_5)->materials_0[mi_0 + 1U], (&kernelContext_5)->materials_0[mi_0 + 2U]);
     uint texBase_0 = uint((&kernelContext_5)->materials_0[mi_0 + 10U]);
     uint texNm_0 = uint((&kernelContext_5)->materials_0[mi_0 + 13U]);
-    float2 _S63 = float2(0.0f) ;
+    float2 _S65 = float2(0.0f) ;
 
 
 
-    bool _S64 = texBase_0 > 0U;
+    bool _S66 = texBase_0 > 0U;
 
-#line 252
-    if(_S64)
+#line 268
+    if(_S66)
     {
 
-#line 252
+#line 268
         _S30 = true;
 
-#line 252
+#line 268
     }
     else
     {
 
-#line 252
+#line 268
         _S30 = texNm_0 > 0U;
 
-#line 252
+#line 268
     }
 
-#line 252
+#line 268
     if(_S30)
     {
 
-#line 252
+#line 268
         _S30 = true;
 
-#line 252
+#line 268
     }
     else
     {
 
-#line 252
+#line 268
         _S30 = needExtra_0;
 
-#line 252
+#line 268
     }
 
-#line 252
+#line 268
     float2 uv0_0;
 
-#line 252
+#line 268
     float2 d1_0;
 
-#line 252
+#line 268
     float2 d2_0;
 
-#line 252
+#line 268
     float2 uv_0;
 
-#line 252
+#line 268
     if(_S30)
     {
-        uint _S65 = 2U * i0_0;
+        uint _S67 = 2U * i0_0;
 
-#line 254
-        float2 uv0_1 = float2((&kernelContext_5)->uvs_0[_S65], (&kernelContext_5)->uvs_0[_S65 + 1U]);
-        uint _S66 = 2U * i1_0;
-        uint _S67 = 2U * i2_0;
-        float2 d1_1 = float2((&kernelContext_5)->uvs_0[_S66], (&kernelContext_5)->uvs_0[_S66 + 1U]) - uv0_1;
-        float2 d2_1 = float2((&kernelContext_5)->uvs_0[_S67], (&kernelContext_5)->uvs_0[_S67 + 1U]) - uv0_1;
-        float2 _S68 = uv0_1 + float2(b1_1)  * d1_1 + float2(b2_2)  * d2_1;
+#line 270
+        float2 uv0_1 = float2((&kernelContext_5)->uvs_0[_S67], (&kernelContext_5)->uvs_0[_S67 + 1U]);
+        uint _S68 = 2U * i1_0;
+        uint _S69 = 2U * i2_0;
+        float2 d1_1 = float2((&kernelContext_5)->uvs_0[_S68], (&kernelContext_5)->uvs_0[_S68 + 1U]) - uv0_1;
+        float2 d2_1 = float2((&kernelContext_5)->uvs_0[_S69], (&kernelContext_5)->uvs_0[_S69 + 1U]) - uv0_1;
+        float2 _S70 = uv0_1 + float2(b1_1)  * d1_1 + float2(b2_2)  * d2_1;
 
-#line 259
+#line 275
         uv0_0 = uv0_1;
 
-#line 259
+#line 275
         d1_0 = d1_1;
 
-#line 259
+#line 275
         d2_0 = d2_1;
 
-#line 259
-        uv_0 = _S68;
+#line 275
+        uv_0 = _S70;
 
-#line 252
+#line 268
     }
     else
     {
 
-#line 252
-        uv0_0 = _S63;
+#line 268
+        uv0_0 = _S65;
 
-#line 252
-        d1_0 = _S63;
+#line 268
+        d1_0 = _S65;
 
-#line 252
-        d2_0 = _S63;
+#line 268
+        d2_0 = _S65;
 
-#line 252
-        uv_0 = _S63;
+#line 268
+        uv_0 = _S65;
 
-#line 252
+#line 268
     }
 
-#line 261
-    if(_S64)
+#line 277
+    if(_S66)
     {
 
-#line 261
+#line 277
         _S30 = true;
 
-#line 261
+#line 277
     }
     else
     {
 
-#line 261
+#line 277
         _S30 = texNm_0 > 0U;
 
-#line 261
+#line 277
     }
 
-#line 261
+#line 277
     float3 albedo_1;
 
-#line 261
+#line 277
     if(_S30)
     {
         thread float3 orgX_0;
 
-#line 263
+#line 279
         thread float3 camDirX_0;
 
-#line 263
-        float3 _S69 = pixelRay_0(pxRay_0 + float2(1.0f, 0.0f), w_1, h_2, _S39, aspect_1, isOrtho_1, &orgX_0, &camDirX_0, &kernelContext_5);
+#line 279
+        float3 _S71 = pixelRay_0(pxRay_0 + float2(1.0f, 0.0f), w_1, h_2, _S39, aspect_1, isOrtho_1, &orgX_0, &camDirX_0, &kernelContext_5);
 
-#line 263
+#line 279
         thread float3 orgY_0;
 
-#line 263
+#line 279
         thread float3 camDirY_0;
 
-#line 263
-        float3 _S70 = pixelRay_0(pxRay_0 + float2(0.0f, 1.0f), w_1, h_2, _S39, aspect_1, isOrtho_1, &orgY_0, &camDirY_0, &kernelContext_5);
+#line 279
+        float3 _S72 = pixelRay_0(pxRay_0 + float2(0.0f, 1.0f), w_1, h_2, _S39, aspect_1, isOrtho_1, &orgY_0, &camDirY_0, &kernelContext_5);
 
 
         thread float tX_0;
         thread float2 baryX_0;
-        bool okX_0 = intersectTriPlane_0(orgX_0, _S69, _S48, e1_1, e2_1, &tX_0, &baryX_0);
+        bool okX_0 = intersectTriPlane_0(orgX_0, _S71, _S50, e1_1, e2_1, &tX_0, &baryX_0);
 
-#line 266
+#line 282
         thread float tY_0;
         thread float2 baryY_0;
 
-        bool okY_0 = intersectTriPlane_0(orgY_0, _S70, _S48, e1_1, e2_1, &tY_0, &baryY_0);
+        bool okY_0 = intersectTriPlane_0(orgY_0, _S72, _S50, e1_1, e2_1, &tY_0, &baryY_0);
 
-#line 269
+#line 285
         float2 dUVdx_0;
         if(okX_0)
         {
 
-#line 270
+#line 286
             dUVdx_0 = uv0_0 + float2(baryX_0.x)  * d1_0 + float2(baryX_0.y)  * d2_0 - uv_0;
 
-#line 270
+#line 286
         }
         else
         {
 
-#line 270
-            dUVdx_0 = _S63;
+#line 286
+            dUVdx_0 = _S65;
 
-#line 270
+#line 286
         }
 
-#line 270
+#line 286
         float2 dUVdy_0;
         if(okY_0)
         {
 
-#line 271
+#line 287
             dUVdy_0 = uv0_0 + float2(baryY_0.x)  * d1_0 + float2(baryY_0.y)  * d2_0 - uv_0;
 
-#line 271
+#line 287
         }
         else
         {
 
-#line 271
-            dUVdy_0 = _S63;
+#line 287
+            dUVdy_0 = _S65;
 
-#line 271
+#line 287
         }
         float lx_0 = length(dUVdx_0);
         if(lx_0 > 0.5f)
         {
 
-#line 273
+#line 289
             dUVdx_0 = dUVdx_0 * float2((0.5f / lx_0)) ;
 
-#line 273
+#line 289
         }
         float ly_0 = length(dUVdy_0);
         if(ly_0 > 0.5f)
         {
 
-#line 275
+#line 291
             dUVdy_0 = dUVdy_0 * float2((0.5f / ly_0)) ;
 
-#line 275
+#line 291
         }
-        if(_S64)
+        if(_S66)
         {
 
-#line 276
+#line 292
             albedo_1 = albedo_0 * (((&(&kernelContext_5)->texHeap_0->textures_0)->data_0[texBase_0 - 1U]).sample(((&kernelContext_5)->texHeap_0->linearSampler_0), (uv_0), gradient2d((dUVdx_0), (dUVdy_0)))).xyz;
 
-#line 276
+#line 292
         }
         else
         {
 
-#line 276
+#line 292
             albedo_1 = albedo_0;
 
-#line 276
+#line 292
         }
 
-#line 282
+#line 298
         if(texNm_0 > 0U)
         {
-            float _S71 = d1_0.x;
+            float _S73 = d1_0.x;
 
-#line 284
-            float _S72 = d2_0.y;
+#line 300
+            float _S74 = d2_0.y;
 
-#line 284
-            float _S73 = d2_0.x;
+#line 300
+            float _S75 = d2_0.x;
 
-#line 284
-            float _S74 = d1_0.y;
+#line 300
+            float _S76 = d1_0.y;
 
-#line 284
-            float det_0 = _S71 * _S72 - _S73 * _S74;
+#line 300
+            float det_0 = _S73 * _S74 - _S75 * _S76;
 
-#line 284
-            float3 _S75 = float3(det_0) ;
-            float3 dPdu_0 = (e1_1 * float3(_S72)  - e2_1 * float3(_S74) ) / _S75;
-            float3 dPdv_0 = (e2_1 * float3(_S71)  - e1_1 * float3(_S73) ) / _S75;
+#line 300
+            float3 _S77 = float3(det_0) ;
+            float3 dPdu_0 = (e1_1 * float3(_S74)  - e2_1 * float3(_S76) ) / _S77;
+            float3 dPdv_0 = (e2_1 * float3(_S73)  - e1_1 * float3(_S75) ) / _S77;
             float3 tg_0 = dPdu_0 - ns_0 * float3(dot(ns_0, dPdu_0)) ;
             if((abs(det_0)) > 9.99999968265522539e-21f)
             {
 
-#line 288
+#line 304
                 _S30 = (dot(tg_0, tg_0)) > 9.99999968265522539e-21f;
 
-#line 288
+#line 304
             }
             else
             {
 
-#line 288
+#line 304
                 _S30 = false;
 
-#line 288
+#line 304
             }
 
-#line 288
+#line 304
             if(_S30)
             {
                 float3 tg_1 = normalize(tg_0);
@@ -943,98 +967,98 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
                 if((dot(bt_0, dPdv_0)) > 0.0f)
                 {
 
-#line 292
+#line 308
                     gbufNormal_0 = - bt_0;
 
-#line 292
+#line 308
                 }
                 else
                 {
 
-#line 292
+#line 308
                     gbufNormal_0 = bt_0;
 
-#line 292
+#line 308
                 }
 
 
 
                 float3 nt_0 = (((&(&kernelContext_5)->texHeap_0->textures_0)->data_0[texNm_0 - 1U]).sample(((&kernelContext_5)->texHeap_0->linearSampler_0), (uv_0), gradient2d((dUVdx_0), (dUVdy_0)))).xyz * float3(2.0f)  - float3(1.0f) ;
-                uint _S76 = mi_0 + 14U;
+                uint _S78 = mi_0 + 14U;
 
-#line 297
-                float3 ns_2 = normalize(float3((nt_0.x * (&kernelContext_5)->materials_0[_S76]))  * tg_1 + float3((nt_0.y * (&kernelContext_5)->materials_0[_S76]))  * gbufNormal_0 + float3(nt_0.z)  * ns_0);
+#line 313
+                float3 ns_2 = normalize(float3((nt_0.x * (&kernelContext_5)->materials_0[_S78]))  * tg_1 + float3((nt_0.y * (&kernelContext_5)->materials_0[_S78]))  * gbufNormal_0 + float3(nt_0.z)  * ns_0);
                 if(outside_0)
                 {
 
-#line 298
+#line 314
                     ns_0 = ns_2;
 
-#line 298
+#line 314
                 }
                 else
                 {
 
-#line 298
+#line 314
                     ns_0 = - ns_2;
 
-#line 298
+#line 314
                 }
 
-#line 298
+#line 314
                 gbufNormal_0 = ns_0;
 
-#line 288
+#line 304
             }
 
-#line 282
+#line 298
         }
 
-#line 261
+#line 277
     }
     else
     {
 
-#line 261
+#line 277
         albedo_1 = albedo_0;
 
-#line 261
+#line 277
     }
 
-#line 303
-    uint _S77 = 3U * pixel_0;
+#line 319
+    uint _S79 = 3U * pixel_0;
 
-#line 303
-    *((&kernelContext_5)->normalsOut_0+_S77) = gbufNormal_0.x;
-    uint _S78 = _S77 + 1U;
+#line 319
+    *((&kernelContext_5)->normalsOut_0+_S79) = gbufNormal_0.x;
+    uint _S80 = _S79 + 1U;
 
-#line 304
-    float _S79 = gbufNormal_0.y;
+#line 320
+    float _S81 = gbufNormal_0.y;
 
-#line 304
-    *((&kernelContext_5)->normalsOut_0+_S78) = _S79;
-    uint _S80 = _S77 + 2U;
+#line 320
+    *((&kernelContext_5)->normalsOut_0+_S80) = _S81;
+    uint _S82 = _S79 + 2U;
 
-#line 305
-    *((&kernelContext_5)->normalsOut_0+_S80) = gbufNormal_0.z;
-    uint _S81 = 4U * pixel_0;
+#line 321
+    *((&kernelContext_5)->normalsOut_0+_S82) = gbufNormal_0.z;
+    uint _S83 = 4U * pixel_0;
 
-#line 306
-    *((&kernelContext_5)->albedoDepth_0+_S81) = albedo_1.x;
-    *((&kernelContext_5)->albedoDepth_0+(_S81 + 1U)) = albedo_1.y;
-    *((&kernelContext_5)->albedoDepth_0+(_S81 + 2U)) = albedo_1.z;
-    *((&kernelContext_5)->albedoDepth_0+(_S81 + 3U)) = depth_0;
-    uint _S82 = _S34 + 1U;
+#line 322
+    *((&kernelContext_5)->albedoDepth_0+_S83) = albedo_1.x;
+    *((&kernelContext_5)->albedoDepth_0+(_S83 + 1U)) = albedo_1.y;
+    *((&kernelContext_5)->albedoDepth_0+(_S83 + 2U)) = albedo_1.z;
+    *((&kernelContext_5)->albedoDepth_0+(_S83 + 3U)) = depth_0;
+    uint _S84 = _S34 + 1U;
 
-#line 310
-    *((&kernelContext_5)->objectIds_0+pixel_0) = _S82;
-    uint _S83 = matIdx_0 + 1U;
+#line 326
+    *((&kernelContext_5)->objectIds_0+pixel_0) = _S84;
+    uint _S85 = matIdx_0 + 1U;
 
-#line 311
-    *((&kernelContext_5)->materialIds_0+pixel_0) = _S83;
+#line 327
+    *((&kernelContext_5)->materialIds_0+pixel_0) = _S85;
     *((&kernelContext_5)->coverage_0+pixel_0) = 1.0f;
     (&kernelContext_5)->texGuideOut_0.write(float4(gbufNormal_0, depth_0),_S32);
-    (&kernelContext_5)->texIdsOut_0.write(uint4(_S82, _S83, int(0), int(0)),_S32);
+    (&kernelContext_5)->texIdsOut_0.write(uint4(_S84, _S85, int(0), int(0)),_S32);
 
     if(needExtra_0)
     {
@@ -1045,140 +1069,140 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
         if(s0_0 >= 0.0f)
         {
 
-#line 322
+#line 338
             _S30 = s1_0 >= 0.0f;
 
-#line 322
+#line 338
         }
         else
         {
 
-#line 322
+#line 338
             _S30 = false;
 
-#line 322
+#line 338
         }
 
-#line 322
+#line 338
         if(_S30)
         {
 
-#line 322
+#line 338
             _S30 = s2_0 >= 0.0f;
 
-#line 322
+#line 338
         }
         else
         {
 
-#line 322
+#line 338
             _S30 = false;
 
-#line 322
+#line 338
         }
 
-#line 322
+#line 338
         float faceSdf_0;
 
-#line 322
+#line 338
         if(_S30)
         {
 
-#line 322
+#line 338
             faceSdf_0 = b0_0 * s0_0 + b1_1 * s1_0 + b2_2 * s2_0;
 
-#line 322
+#line 338
         }
         else
         {
 
-#line 322
+#line 338
             faceSdf_0 = -1.0f;
 
-#line 322
+#line 338
         }
 
 
-        float _S84 = d1_0.x;
+        float _S86 = d1_0.x;
 
-#line 325
-        float _S85 = d2_0.x;
+#line 341
+        float _S87 = d2_0.x;
 
-#line 325
-        float detT_0 = _S84 * d2_0.y - d1_0.y * _S85;
-        float3 _S86 = float3(0.0f) ;
+#line 341
+        float detT_0 = _S86 * d2_0.y - d1_0.y * _S87;
+        float3 _S88 = float3(0.0f) ;
 
-#line 326
+#line 342
         float3 tCand_0;
         if((abs(detT_0)) > 9.999999960041972e-13f)
         {
 
-#line 327
-            tCand_0 = (float3(_S84)  * e2_1 - float3(_S85)  * e1_1) / float3(detT_0) ;
+#line 343
+            tCand_0 = (float3(_S86)  * e2_1 - float3(_S87)  * e1_1) / float3(detT_0) ;
 
-#line 327
+#line 343
         }
         else
         {
 
-#line 327
-            tCand_0 = _S86;
+#line 343
+            tCand_0 = _S88;
 
-#line 327
+#line 343
         }
 
         float3 tCand_1 = tCand_0 - gbufNormal_0 * float3(dot(tCand_0, gbufNormal_0)) ;
         if((dot(tCand_1, tCand_1)) <= 9.999999960041972e-13f)
         {
 
-#line 330
+#line 346
             float3 fb_0;
 
-            if((abs(_S79)) < 0.89999997615814209f)
+            if((abs(_S81)) < 0.89999997615814209f)
             {
 
-#line 332
+#line 348
                 fb_0 = float3(0.0f, 1.0f, 0.0f);
 
-#line 332
+#line 348
             }
             else
             {
 
-#line 332
+#line 348
                 fb_0 = float3(1.0f, 0.0f, 0.0f);
 
-#line 332
+#line 348
             }
 
-#line 332
+#line 348
             tCand_0 = fb_0 - gbufNormal_0 * float3(dot(fb_0, gbufNormal_0)) ;
 
-#line 330
+#line 346
         }
         else
         {
 
-#line 330
+#line 346
             tCand_0 = tCand_1;
 
-#line 330
+#line 346
         }
 
-#line 335
+#line 351
         float3 strandTangent_0 = normalize(tCand_0);
 
-        *((&kernelContext_5)->uvSdfOut_0+_S77) = uv_0.x;
-        *((&kernelContext_5)->uvSdfOut_0+_S78) = uv_0.y;
-        *((&kernelContext_5)->uvSdfOut_0+_S80) = faceSdf_0;
-        *((&kernelContext_5)->tangentOut_0+_S77) = strandTangent_0.x;
-        *((&kernelContext_5)->tangentOut_0+_S78) = strandTangent_0.y;
-        *((&kernelContext_5)->tangentOut_0+_S80) = strandTangent_0.z;
+        *((&kernelContext_5)->uvSdfOut_0+_S79) = uv_0.x;
+        *((&kernelContext_5)->uvSdfOut_0+_S80) = uv_0.y;
+        *((&kernelContext_5)->uvSdfOut_0+_S82) = faceSdf_0;
+        *((&kernelContext_5)->tangentOut_0+_S79) = strandTangent_0.x;
+        *((&kernelContext_5)->tangentOut_0+_S80) = strandTangent_0.y;
+        *((&kernelContext_5)->tangentOut_0+_S82) = strandTangent_0.z;
 
-#line 316
+#line 332
     }
 
-#line 344
+#line 360
     return;
 }
 

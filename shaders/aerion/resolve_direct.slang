@@ -511,7 +511,7 @@ float shadowTransmittance(float3 o, float3 d, float tmax)
         ray.TMin = 0.0;
         ray.TMax = tmax;
         RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-        q.TraceRayInline(scene, 0, 0xFF, ray);
+        q.TraceRayInline(scene, 0, 0x10, ray);
         while (q.Proceed()) { }
         return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
     }
@@ -524,7 +524,7 @@ float shadowTransmittance(float3 o, float3 d, float tmax)
         ray.TMin = 0.0;
         ray.TMax = tmax;
         RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-        q.TraceRayInline(scene, 0, 0xFF, ray);
+        q.TraceRayInline(scene, 0, 0x10, ray);
         while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return trans;
@@ -712,6 +712,22 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint instance = vis.x;
     uint prim = vis.y;
     uint inst = instance * 16u;
+    if (((instances[inst + 3u] >> 24u) & 0x20u) != 0u)
+    {
+        beautyOut[3u * pixel] = 0.0;
+        beautyOut[3u * pixel + 1u] = 0.0;
+        beautyOut[3u * pixel + 2u] = 0.0;
+        coverage[pixel] = 0.0;
+        objectIds[pixel] = 0u;
+        materialIds[pixel] = 0u;
+        texDirectOut[tid.xy] = float4(0.0);
+        texIndirectOut[tid.xy] = float4(0.0);
+        texSpecOut[tid.xy] = float4(0.0, 0.0, 0.0, -1.0);
+        texEmissiveOut[tid.xy] = float4(0.0);
+        texGuideOut[tid.xy] = float4(0.0);
+        texIdsOut[tid.xy] = uint2(0u, 0u);
+        return;
+    }
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];
@@ -1329,7 +1345,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             cRay.TMin = 0.0;
             cRay.TMax = 1.0e30;
             RayQuery<RAY_FLAG_FORCE_OPAQUE> cq;
-            cq.TraceRayInline(scene, 0, 0xFF, cRay);
+            cq.TraceRayInline(scene, 0, 0x01, cRay);
             while (cq.Proceed()) { }
             if (cq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             {

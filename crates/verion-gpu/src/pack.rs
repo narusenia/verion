@@ -281,8 +281,8 @@ pub struct Packed {
     /// Image index per texture slot.
     pub texture_images: Vec<usize>,
     pub meshes: Vec<MeshRange>,
-    /// Per instance, in table order: its mesh index and object-to-world transform.
-    pub tlas: Vec<(usize, Transform)>,
+    /// Per instance, in table order: mesh index, object-to-world transform, and hardware ray mask.
+    pub tlas: Vec<(usize, Transform, u8)>,
     pub info: SceneInfo,
     pub view: View,
 }
@@ -562,28 +562,34 @@ pub fn pack_emitters(scene: &Scene) -> Emitters {
     Emitters { words, cdf, bases }
 }
 
-/// The instance table and, per instance, its mesh index and transform for the TLAS.
+/// The instance table and, per instance, its mesh index, transform and hardware ray mask for TLAS.
 pub fn pack_instances(
     scene: &Scene,
     meshes: &[MeshRange],
     emitter_bases: &[u32],
-) -> (Vec<u32>, Vec<(usize, Transform)>) {
+) -> (Vec<u32>, Vec<(usize, Transform, u8)>) {
     let mut table = vec![0u32; scene.instances().len() * INSTANCE_WORDS];
-    let mut tlas = Vec::new();
-    for ((record, inst), base) in table
+    let mut tlas = Vec::with_capacity(scene.instances().len());
+    for (idx, ((record, inst), base)) in table
         .chunks_mut(INSTANCE_WORDS)
         .zip(scene.instances())
         .zip(emitter_bases)
+        .enumerate()
     {
+        let flags = scene.instance_flags(idx);
         let range = meshes[inst.mesh.index()];
         record[0] = range.vertex_offset;
         record[1] = range.index_offset;
         record[2] = inst.material.index() as u32;
-        record[3] = *base;
+        record[3] = (*base & 0x00FF_FFFF) | ((flags as u32) << 24);
         for (word, v) in record[4..].iter_mut().zip(inst.transform.iter().flatten()) {
             *word = v.to_bits();
         }
-        tlas.push((inst.mesh.index(), inst.transform));
+        tlas.push((
+            inst.mesh.index(),
+            inst.transform,
+            flags & verion_scene::instance_flags::RAY_MASK,
+        ));
     }
     (table, tlas)
 }

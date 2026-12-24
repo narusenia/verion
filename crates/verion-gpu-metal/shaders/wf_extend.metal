@@ -589,14 +589,14 @@ PathState_0 generatePathFor_0(uint px_0, uint py_0, uint sample_0, KernelContext
 }
 
 
-#line 2439
+#line 2457
 PathState_0 generatePath_0(uint px_1, uint py_1, KernelContext_0 thread* kernelContext_3)
 {
 
-#line 2439
+#line 2457
     PathState_0 _S53 = generatePathFor_0(px_1, py_1, kernelContext_3->params_0[int(6)], kernelContext_3);
 
-#line 2439
+#line 2457
     return _S53;
 }
 
@@ -661,7 +661,7 @@ struct RayDesc_0
 
 
 #line 909 "shaders/include/pt_core.slang"
-Hit_0 traceClosestRange_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0, KernelContext_0 thread* kernelContext_7)
+Hit_0 traceClosestMasked_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0, uint rayMask_0, KernelContext_0 thread* kernelContext_7)
 {
     thread RayDesc_0 ray_0;
     (&ray_0)->Origin_0 = org_1;
@@ -669,7 +669,7 @@ Hit_0 traceClosestRange_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0
     (&ray_0)->TMin_0 = tMin_0;
     (&ray_0)->TMax_0 = tMax_0;
     thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_1;
-    (&q_1)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, (kernelContext_7->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+    (&q_1)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, (kernelContext_7->scene_0), (rayMask_0), _slang_ray_flags_to_intersection_params((1U)));
     for(;;)
     {
 
@@ -799,17 +799,17 @@ Hit_0 traceClosestRange_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0
 }
 
 
-#line 934
+#line 945
 Hit_0 tracePrimary_0(float3 org_2, float3 dir_2, KernelContext_0 thread* kernelContext_8)
 {
 
-#line 934
+#line 945
     float _S68 = pf_0(101U, kernelContext_8);
 
-#line 934
+#line 945
     float _S69 = pf_0(102U, kernelContext_8);
 
-#line 934
+#line 945
     bool _S70;
 
 
@@ -817,76 +817,76 @@ Hit_0 tracePrimary_0(float3 org_2, float3 dir_2, KernelContext_0 thread* kernelC
     if(_S68 <= 0.0f)
     {
 
-#line 938
+#line 949
         _S70 = _S69 <= 0.0f;
 
-#line 938
+#line 949
     }
     else
     {
 
-#line 938
+#line 949
         _S70 = false;
 
-#line 938
+#line 949
     }
 
-#line 938
+#line 949
     if(_S70)
     {
 
-#line 938
-        Hit_0 _S71 = traceClosestRange_0(org_2, dir_2, 0.0f, 1.00000001504746622e+30f, kernelContext_8);
+#line 949
+        Hit_0 _S71 = traceClosestMasked_0(org_2, dir_2, 0.0f, 1.00000001504746622e+30f, 1U, kernelContext_8);
         return _S71;
     }
 
-#line 939
+#line 950
     float _S72 = pf_0(10U, kernelContext_8);
 
-#line 939
+#line 950
     float _S73 = pf_0(14U, kernelContext_8);
 
-#line 939
+#line 950
     float _S74 = pf_0(18U, kernelContext_8);
 
     float _S75 = max(dot(dir_2, normalize(- float3(_S72, _S73, _S74))), 9.9999997473787516e-06f);
 
-#line 941
+#line 952
     float tMin_1;
     if(_S68 > 0.0f)
     {
 
-#line 942
+#line 953
         tMin_1 = _S68 / _S75;
 
-#line 942
+#line 953
     }
     else
     {
 
-#line 942
+#line 953
         tMin_1 = 0.0f;
 
-#line 942
+#line 953
     }
 
-#line 942
+#line 953
     float tMax_1;
     if(_S69 > 0.0f)
     {
 
-#line 943
+#line 954
         tMax_1 = _S69 / _S75;
 
-#line 943
+#line 954
     }
     else
     {
 
-#line 943
+#line 954
         tMax_1 = 1.00000001504746622e+30f;
 
-#line 943
+#line 954
     }
     if(tMax_1 <= tMin_1)
     {
@@ -894,20 +894,54 @@ Hit_0 tracePrimary_0(float3 org_2, float3 dir_2, KernelContext_0 thread* kernelC
         return empty_0;
     }
 
-#line 947
-    Hit_0 _S76 = traceClosestRange_0(org_2, dir_2, tMin_1, tMax_1, kernelContext_8);
+#line 958
+    Hit_0 _S76 = traceClosestMasked_0(org_2, dir_2, tMin_1, tMax_1, 1U, kernelContext_8);
 
     return _S76;
 }
 
 
-#line 929
-Hit_0 traceClosest_0(float3 org_3, float3 dir_3, KernelContext_0 thread* kernelContext_9)
+#line 939
+Hit_0 traceBounce_0(float3 org_3, float3 dir_3, uint cls_1, KernelContext_0 thread* kernelContext_9)
 {
 
-#line 929
-    Hit_0 _S77 = traceClosestRange_0(org_3, dir_3, 0.0f, 1.00000001504746622e+30f, kernelContext_9);
+#line 939
+    uint rayMask_1;
 
+    if(cls_1 == 0U)
+    {
+
+#line 941
+        rayMask_1 = 2U;
+
+#line 941
+    }
+    else
+    {
+
+#line 941
+        if(cls_1 == 1U)
+        {
+
+#line 941
+            rayMask_1 = 4U;
+
+#line 941
+        }
+        else
+        {
+
+#line 941
+            rayMask_1 = 8U;
+
+#line 941
+        }
+
+#line 941
+    }
+
+#line 941
+    Hit_0 _S77 = traceClosestMasked_0(org_3, dir_3, 0.0f, 1.00000001504746622e+30f, rayMask_1, kernelContext_9);
     return _S77;
 }
 
@@ -1014,27 +1048,30 @@ Hit_0 traceClosest_0(float3 org_3, float3 dir_3, KernelContext_0 thread* kernelC
     {
 
 #line 25
-        Hit_0 _S86 = traceClosest_0(org_4, dir_4, &kernelContext_10);
+        uint _S86 = pathCount_0(&kernelContext_10);
 
 #line 25
-        h_2 = _S86;
+        Hit_0 _S87 = traceBounce_0(org_4, dir_4, (*((&kernelContext_10)->state_0+(10U * _S86 + _S78))) & 3U, &kernelContext_10);
+
+#line 25
+        h_2 = _S87;
 
 #line 25
     }
-    uint _S87 = 4U * _S78;
+    uint _S88 = 4U * _S78;
 
 #line 26
-    uint device* _S88 = (&kernelContext_10)->hits_0+_S87;
+    uint device* _S89 = (&kernelContext_10)->hits_0+_S88;
 
 #line 26
-    uint _S89;
+    uint _S90;
 
 #line 26
     if(h_2.hit_0)
     {
 
 #line 26
-        _S89 = 1U;
+        _S90 = 1U;
 
 #line 26
     }
@@ -1042,16 +1079,16 @@ Hit_0 traceClosest_0(float3 org_3, float3 dir_3, KernelContext_0 thread* kernelC
     {
 
 #line 26
-        _S89 = 0U;
+        _S90 = 0U;
 
 #line 26
     }
 
 #line 26
-    *_S88 = _S89;
-    *((&kernelContext_10)->hits_0+(_S87 + 1U)) = h_2.inst_0;
-    *((&kernelContext_10)->hits_0+(_S87 + 2U)) = h_2.prim_0;
-    *((&kernelContext_10)->hits_0+(_S87 + 3U)) = (as_type<uint>((h_2.t_0)));
+    *_S89 = _S90;
+    *((&kernelContext_10)->hits_0+(_S88 + 1U)) = h_2.inst_0;
+    *((&kernelContext_10)->hits_0+(_S88 + 2U)) = h_2.prim_0;
+    *((&kernelContext_10)->hits_0+(_S88 + 3U)) = (as_type<uint>((h_2.t_0)));
     return;
 }
 

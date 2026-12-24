@@ -752,6 +752,28 @@ pub unsafe extern "C" fn verion_scene_set_instance_emit_mask(
     })
 }
 
+/// Sets ray visibility and matte flags (`VERION_INSTANCE_*` bitmask) on instance `index`.
+///
+/// # Safety
+/// `scene` must be a valid `VerionScene` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_set_instance_flags(
+    scene: *mut VerionScene,
+    index: usize,
+    flags: u8,
+) -> VerionStatus {
+    run_ffi(|| {
+        // SAFETY: `scene` is checked.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        let mut s = s_ref.lock();
+        let id = s
+            .instance_id(index)
+            .ok_or_else(|| ApiError::index(format!("no instance {index}")))?;
+        s.set_instance_flags(id, flags);
+        Ok(())
+    })
+}
+
 /// Adds a light to `scene`.
 ///
 /// # Safety

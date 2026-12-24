@@ -170,6 +170,26 @@ class Sync:
         self.materials.bake_ob = ob  # procedural inputs bake over the UVs of the first object that uses the material
         return self.materials.material(self.slot_blender_material(ob, slot))
 
+    @staticmethod
+    def _instance_flags(ob):
+        orig = ob.original
+        flags = 0
+        if getattr(orig, "visible_camera", True):
+            flags |= 1 << 0
+        if getattr(orig, "visible_diffuse", True):
+            flags |= 1 << 1
+        if getattr(orig, "visible_glossy", True):
+            flags |= 1 << 2
+        if getattr(orig, "visible_transmission", True):
+            flags |= 1 << 3
+        if getattr(orig, "visible_shadow", True):
+            flags |= 1 << 4
+        if getattr(orig, "is_holdout", False):
+            flags |= 1 << 5
+        if getattr(orig, "is_shadow_catcher", False):
+            flags |= 1 << 6
+        return flags
+
     def add_geometry(self, depsgraph, inst):
         ob, key = inst.object, self.instance_key(inst)
         mk = self.mesh_key(ob)
@@ -179,10 +199,13 @@ class Sync:
                 for s, co, tv, n, uv, sdf in self.mesh_parts(depsgraph, ob)
             ]
         mat = convert.matrix(inst.matrix_world)
+        flags = self._instance_flags(ob)
         recs = []
         orig_ob = ob.original
         for mesh, slot in self.mesh_cache[mk]:
             idx = self.scene.add_instance(mesh, self.slot_material(ob, slot), mat)
+            if flags != 0x1F:
+                self.scene.set_instance_flags(idx, flags)
             recs.append((idx, mesh, slot, orig_ob))
         self.instances[key] = recs
 
@@ -368,8 +391,10 @@ class Sync:
                     lights.update(self.scene, rec[1], ob)
             elif ob.type in GEOMETRY and key in self.instances:
                 mat = convert.matrix(inst.matrix_world)
+                flags = self._instance_flags(ob)
                 for idx, mesh, slot, _ in self.instances[key]:
                     self.scene.set_instance(idx, mesh, self.slot_material(ob, slot), mat)
+                    self.scene.set_instance_flags(idx, flags)
         self.apply_light_extras()
         if self.camera is not None:
             cam_ob, w, h = self.camera

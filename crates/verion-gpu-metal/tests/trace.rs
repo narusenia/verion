@@ -108,10 +108,12 @@ fn two_instances_of_one_triangle() {
         Instance {
             blas: 0,
             transform: Instance::IDENTITY,
+            mask: 0xFF,
         },
         Instance {
             blas: 0,
             transform: shifted,
+            mask: 0xFF,
         },
     ];
     let tlas = Tlas::build(&ctx, &[&blas], &instances).unwrap();
@@ -135,7 +137,8 @@ fn invalid_input_is_rejected_before_the_gpu() {
             &[&blas],
             &[Instance {
                 blas: 1,
-                transform: Instance::IDENTITY
+                transform: Instance::IDENTITY,
+                mask: 0xFF,
             }]
         )
         .is_err()

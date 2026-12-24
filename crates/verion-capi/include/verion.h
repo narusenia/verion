@@ -744,6 +744,16 @@ enum VerionStatus verion_scene_set_instance_emit_mask(struct VerionScene *scene,
                                                       uint32_t mask);
 
 /**
+ * Sets ray visibility and matte flags (`VERION_INSTANCE_*` bitmask) on instance `index`.
+ *
+ * # Safety
+ * `scene` must be a valid `VerionScene` pointer.
+ */
+enum VerionStatus verion_scene_set_instance_flags(struct VerionScene *scene,
+                                                  size_t index,
+                                                  uint8_t flags);
+
+/**
  * Adds a light to `scene`.
  *
  * # Safety

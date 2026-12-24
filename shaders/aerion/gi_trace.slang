@@ -447,7 +447,7 @@ float shadowTransmittanceGi(float3 o, float3 d, float tmax)
         ray.TMin = 0.0;
         ray.TMax = tmax;
         RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-        q.TraceRayInline(scene, 0, 0xFF, ray);
+        q.TraceRayInline(scene, 0, 0x10, ray);
         while (q.Proceed()) { }
         return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
     }
@@ -460,7 +460,7 @@ float shadowTransmittanceGi(float3 o, float3 d, float tmax)
         ray.TMin = 0.0;
         ray.TMax = tmax;
         RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-        q.TraceRayInline(scene, 0, 0xFF, ray);
+        q.TraceRayInline(scene, 0, 0x10, ray);
         while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return trans;
@@ -731,7 +731,7 @@ float3 traceRtBounce(
         ray.TMin = 0.0;
         ray.TMax = 1.0e30;
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline(scene, 0, 0xFF, ray);
+        q.TraceRayInline(scene, 0, 0x06, ray);
         while (q.Proceed()) { }
         if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
         {
@@ -752,7 +752,7 @@ float3 traceRtBounce(
             ray.TMin = 0.0;
             ray.TMax = 1.0e30;
             RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-            q.TraceRayInline(scene, 0, 0xFF, ray);
+            q.TraceRayInline(scene, 0, 0x06, ray);
             while (q.Proceed()) { }
             if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
                 break;
@@ -874,7 +874,7 @@ float3 traceSpecularChain(
         ray.TMin = 0.0;
         ray.TMax = 1.0e30;
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline(scene, 0, 0xFF, ray);
+        q.TraceRayInline(scene, 0, 0x0C, ray);
         while (q.Proceed()) { }
 
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)

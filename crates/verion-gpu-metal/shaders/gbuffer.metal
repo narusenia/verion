@@ -745,7 +745,7 @@ struct RayDesc_0
     (&ray_0)->TMax_0 = pixelAspect_0;
 
     thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_0;
-    (&q_0)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, ((&kernelContext_10)->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+    (&q_0)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, ((&kernelContext_10)->scene_0), (1U), _slang_ray_flags_to_intersection_params((1U)));
     for(;;)
     {
 
@@ -1416,7 +1416,7 @@ struct RayDesc_0
 
 #line 310
             thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> sq_0;
-            (&sq_0)->reset({ (sr_0.Origin_0), (sr_0.Direction_0), (sr_0.TMin_0), (sr_0.TMax_0) }, ((&kernelContext_10)->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+            (&sq_0)->reset({ (sr_0.Origin_0), (sr_0.Direction_0), (sr_0.TMin_0), (sr_0.TMax_0) }, ((&kernelContext_10)->scene_0), (1U), _slang_ray_flags_to_intersection_params((1U)));
             for(;;)
             {
 
@@ -1448,40 +1448,52 @@ struct RayDesc_0
             }
 
 #line 315
-            if(!_S77)
+            uint _S83 = ((&sq_0)->get_committed_instance_id());
+
+#line 315
+            if((((&kernelContext_10)->instances_0[_S83 * 16U + 3U] >> 24U) & 32U) != 0U)
             {
 
 #line 315
+                seen_0 = seen_1;
+                break;
+            }
+
+#line 317
+            if(!_S77)
+            {
+
+#line 317
                 seen_0 = 1.0f;
 
 
                 break;
             }
-            uint _S83 = ((&sq_0)->get_committed_instance_id());
+            uint _S84 = ((&sq_0)->get_committed_instance_id());
 
-#line 320
-            uint _S84 = ((&sq_0)->get_committed_primitive_id());
+#line 322
+            uint _S85 = ((&sq_0)->get_committed_primitive_id());
 
-#line 320
-            float2 _S85 = ((&sq_0)->get_committed_triangle_barycentric_coord());
+#line 322
+            float2 _S86 = ((&sq_0)->get_committed_triangle_barycentric_coord());
 
-#line 320
-            float _S86 = opacityAt_0(_S83, _S84, _S85, &kernelContext_10);
-            float seen_2 = seen_1 + through_0 * _S86;
-            float through_1 = through_0 * (1.0f - _S86);
-            float _S87 = ((&sq_0)->get_committed_distance());
+#line 322
+            float _S87 = opacityAt_0(_S84, _S85, _S86, &kernelContext_10);
+            float seen_2 = seen_1 + through_0 * _S87;
+            float through_1 = through_0 * (1.0f - _S87);
+            float _S88 = ((&sq_0)->get_committed_distance());
 
-#line 323
-            float step_0 = _S87 + 9.9999997473787516e-05f;
+#line 325
+            float step_0 = _S88 + 9.9999997473787516e-05f;
             (&sr_0)->Origin_0 = (&sr_0)->Origin_0 + (&sr_0)->Direction_0 * float3(step_0) ;
             (&sr_0)->TMin_0 = 0.0f;
             if(_S23)
             {
 
-#line 327
+#line 329
                 (&sr_0)->TMax_0 = max((&sr_0)->TMax_0 - step_0, 0.0f);
 
-#line 326
+#line 328
             }
 
 #line 306
@@ -1496,7 +1508,7 @@ struct RayDesc_0
 #line 306
         }
 
-#line 329
+#line 331
         float cover_1 = cover_0 + seen_0;
 
 #line 293
@@ -1508,41 +1520,41 @@ struct RayDesc_0
 #line 293
     }
 
-#line 332
-    uint pixel_0 = _S17 * w_2 + _S14;
-    uint _S88 = 3U * pixel_0;
-
-#line 333
-    *((&kernelContext_10)->normalsOut_0+_S88) = n_1.x;
-    uint _S89 = _S88 + 1U;
-
 #line 334
-    *((&kernelContext_10)->normalsOut_0+_S89) = n_1.y;
-    uint _S90 = _S88 + 2U;
+    uint pixel_0 = _S17 * w_2 + _S14;
+    uint _S89 = 3U * pixel_0;
 
 #line 335
-    *((&kernelContext_10)->normalsOut_0+_S90) = n_1.z;
-    *((&kernelContext_10)->coverage_0+pixel_0) = cover_0 / 16.0f;
-    uint _S91 = 4U * pixel_0;
+    *((&kernelContext_10)->normalsOut_0+_S89) = n_1.x;
+    uint _S90 = _S89 + 1U;
+
+#line 336
+    *((&kernelContext_10)->normalsOut_0+_S90) = n_1.y;
+    uint _S91 = _S89 + 2U;
 
 #line 337
-    *((&kernelContext_10)->albedoDepth_0+_S91) = albedo_0.x;
-    *((&kernelContext_10)->albedoDepth_0+(_S91 + 1U)) = albedo_0.y;
-    *((&kernelContext_10)->albedoDepth_0+(_S91 + 2U)) = albedo_0.z;
-    *((&kernelContext_10)->albedoDepth_0+(_S91 + 3U)) = depth_0;
+    *((&kernelContext_10)->normalsOut_0+_S91) = n_1.z;
+    *((&kernelContext_10)->coverage_0+pixel_0) = cover_0 / 16.0f;
+    uint _S92 = 4U * pixel_0;
+
+#line 339
+    *((&kernelContext_10)->albedoDepth_0+_S92) = albedo_0.x;
+    *((&kernelContext_10)->albedoDepth_0+(_S92 + 1U)) = albedo_0.y;
+    *((&kernelContext_10)->albedoDepth_0+(_S92 + 2U)) = albedo_0.z;
+    *((&kernelContext_10)->albedoDepth_0+(_S92 + 3U)) = depth_0;
     *((&kernelContext_10)->objectIds_0+pixel_0) = id_0;
     *((&kernelContext_10)->materialIds_0+pixel_0) = matId_0;
-    uint _S92 = 2U * pixel_0;
+    uint _S93 = 2U * pixel_0;
 
-#line 343
-    *((&kernelContext_10)->motionOut_0+_S92) = motion_0.x;
-    *((&kernelContext_10)->motionOut_0+(_S92 + 1U)) = motion_0.y;
-    *((&kernelContext_10)->uvSdfOut_0+_S88) = uv_1.x;
-    *((&kernelContext_10)->uvSdfOut_0+_S89) = uv_1.y;
-    *((&kernelContext_10)->uvSdfOut_0+_S90) = faceSdf_0;
-    *((&kernelContext_10)->tangentOut_0+_S88) = tangent_0.x;
-    *((&kernelContext_10)->tangentOut_0+_S89) = tangent_0.y;
-    *((&kernelContext_10)->tangentOut_0+_S90) = tangent_0.z;
+#line 345
+    *((&kernelContext_10)->motionOut_0+_S93) = motion_0.x;
+    *((&kernelContext_10)->motionOut_0+(_S93 + 1U)) = motion_0.y;
+    *((&kernelContext_10)->uvSdfOut_0+_S89) = uv_1.x;
+    *((&kernelContext_10)->uvSdfOut_0+_S90) = uv_1.y;
+    *((&kernelContext_10)->uvSdfOut_0+_S91) = faceSdf_0;
+    *((&kernelContext_10)->tangentOut_0+_S89) = tangent_0.x;
+    *((&kernelContext_10)->tangentOut_0+_S90) = tangent_0.y;
+    *((&kernelContext_10)->tangentOut_0+_S91) = tangent_0.z;
     return;
 }
 

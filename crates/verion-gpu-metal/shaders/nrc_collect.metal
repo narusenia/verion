@@ -606,7 +606,7 @@ struct RayDesc_0
 
 
 #line 909 "shaders/include/pt_core.slang"
-Hit_0 traceClosestRange_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0, KernelContext_0 thread* kernelContext_2)
+Hit_0 traceClosestMasked_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0, uint rayMask_0, KernelContext_0 thread* kernelContext_2)
 {
     thread RayDesc_0 ray_0;
     (&ray_0)->Origin_0 = org_1;
@@ -614,7 +614,7 @@ Hit_0 traceClosestRange_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0
     (&ray_0)->TMin_0 = tMin_0;
     (&ray_0)->TMax_0 = tMax_0;
     thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_1;
-    (&q_1)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, (kernelContext_2->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+    (&q_1)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, (kernelContext_2->scene_0), (rayMask_0), _slang_ray_flags_to_intersection_params((1U)));
     for(;;)
     {
 
@@ -743,11 +743,13 @@ Hit_0 traceClosestRange_0(float3 org_1, float3 dir_1, float tMin_0, float tMax_0
     return h_1;
 }
 
+
+#line 934
 Hit_0 traceClosest_0(float3 org_2, float3 dir_2, KernelContext_0 thread* kernelContext_3)
 {
 
-#line 929
-    Hit_0 _S61 = traceClosestRange_0(org_2, dir_2, 0.0f, 1.00000001504746622e+30f, kernelContext_3);
+#line 934
+    Hit_0 _S61 = traceClosestMasked_0(org_2, dir_2, 0.0f, 1.00000001504746622e+30f, 255U, kernelContext_3);
 
     return _S61;
 }
@@ -1449,7 +1451,7 @@ bool occluded_0(float3 o_0, float3 d_1, float tmax_0, KernelContext_0 thread* ke
         (&ray_1)->TMin_0 = 0.0f;
         (&ray_1)->TMax_0 = _S119;
         thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_2;
-        (&q_2)->reset({ (ray_1.Origin_0), (ray_1.Direction_0), (ray_1.TMin_0), (ray_1.TMax_0) }, (kernelContext_14->scene_0), (255U), _slang_ray_flags_to_intersection_params((5U)));
+        (&q_2)->reset({ (ray_1.Origin_0), (ray_1.Direction_0), (ray_1.TMin_0), (ray_1.TMax_0) }, (kernelContext_14->scene_0), (16U), _slang_ray_flags_to_intersection_params((5U)));
         for(;;)
         {
 

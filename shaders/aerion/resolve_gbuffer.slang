@@ -205,6 +205,22 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     uint instance = vis.x;
     uint prim = vis.y;
     uint inst = instance * 16u;
+    if (((instances[inst + 3u] >> 24u) & 0x20u) != 0u)
+    {
+        normalsOut[3u * pixel] = 0.0;
+        normalsOut[3u * pixel + 1u] = 0.0;
+        normalsOut[3u * pixel + 2u] = 0.0;
+        albedoDepth[4u * pixel] = 0.0;
+        albedoDepth[4u * pixel + 1u] = 0.0;
+        albedoDepth[4u * pixel + 2u] = 0.0;
+        albedoDepth[4u * pixel + 3u] = 0.0;
+        objectIds[pixel] = 0u;
+        materialIds[pixel] = 0u;
+        coverage[pixel] = 0.0;
+        texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        texIdsOut[tid.xy] = uint2(0u, 0u);
+        return;
+    }
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];

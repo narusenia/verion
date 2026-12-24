@@ -167,7 +167,7 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
     ray.TMax = clipFar > 0.0 ? (clipFar / cosFwd) : 1.0e30;
 
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(scene, 0, 0xFF, ray);
+    q.TraceRayInline(scene, 0, 0x01, ray);
     while (q.Proceed()) { }
 
     float3 n = float3(0.0);
@@ -308,10 +308,12 @@ void gbuffer(uint3 tid : SV_DispatchThreadID)
             if (sr.TMax <= sr.TMin)
                 break;
             RayQuery<RAY_FLAG_FORCE_OPAQUE> sq;
-            sq.TraceRayInline(scene, 0, 0xFF, sr);
+            sq.TraceRayInline(scene, 0, 0x01, sr);
             while (sq.Proceed()) { }
             if (sq.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
                 break;
+            if (((instances[sq.CommittedInstanceIndex() * 16 + 3] >> 24u) & 0x20u) != 0u)
+                break; // Holdout punches transparent alpha cutout
             if (!hasTranslucent)
             {
                 seen = 1.0;

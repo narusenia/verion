@@ -247,9 +247,10 @@ impl Renderer {
         let tlas_instances: Vec<Instance> = packed
             .tlas
             .iter()
-            .map(|&(mesh, transform)| Instance {
+            .map(|&(mesh, transform, mask)| Instance {
                 blas: mesh as u32,
                 transform,
+                mask,
             })
             .collect();
         let blas_refs: Vec<&Blas> = blases.iter().collect();
@@ -498,9 +499,10 @@ impl Renderer {
             if plan.tlas {
                 let insts: Vec<Instance> = tlas
                     .iter()
-                    .map(|&(mesh, transform)| Instance {
+                    .map(|&(mesh, transform, mask)| Instance {
                         blas: mesh as u32,
                         transform,
+                        mask,
                     })
                     .collect();
                 let refs: Vec<&Blas> = self.blases.iter().collect();

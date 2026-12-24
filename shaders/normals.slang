@@ -76,7 +76,7 @@ void normals(uint3 tid : SV_DispatchThreadID)
     ray.TMax = clipFar > 0.0 ? (clipFar / cosFwd) : 1.0e30;
 
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(scene, 0, 0xFF, ray);
+    q.TraceRayInline(scene, 0, 0x01, ray);
     while (q.Proceed()) { }
 
     float3 n = float3(0.0);

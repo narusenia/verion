@@ -304,21 +304,21 @@ pub fn build_blases(
     build(ctx, &jobs)
 }
 
-/// The TLAS over `instances` (mesh index and transform each). Instance `i` gets custom index
-/// `i`, which is the row of the instance table the shaders look up.
+/// The TLAS over `instances` (mesh index, transform and ray mask each). Instance `i` gets custom
+/// index `i`, which is the row of the instance table the shaders look up.
 pub fn build_tlas(
     ctx: &VulkanContext,
     blases: &[Accel],
-    instances: &[(usize, Transform)],
+    instances: &[(usize, Transform, u8)],
 ) -> Result<Accel, Error> {
     let records: Vec<vk::AccelerationStructureInstanceKHR> = instances
         .iter()
         .enumerate()
-        .map(|(i, (mesh, t))| vk::AccelerationStructureInstanceKHR {
+        .map(|(i, (mesh, t, mask))| vk::AccelerationStructureInstanceKHR {
             transform: vk::TransformMatrixKHR {
                 matrix: std::array::from_fn(|k| t[k / 4][k % 4]),
             },
-            instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, 0xFF),
+            instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, *mask),
             // Surfaces are double-sided, as in the Metal backend.
             instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
                 0,

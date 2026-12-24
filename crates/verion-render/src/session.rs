@@ -347,7 +347,11 @@ impl<B: RayTracingBackend> Session<B> {
             ),
         };
         self.renderer.set_region(origin, full_size);
-        let lighting = settings.lighting_aovs || settings.mode == Mode::Stylized;
+        let has_catchers = {
+            let s = lock(&self.scene);
+            s.transparent_background() && s.has_shadow_catchers()
+        };
+        let lighting = settings.lighting_aovs || settings.mode == Mode::Stylized || has_catchers;
         let acc = self
             .renderer
             .new_accumulation(out_w, out_h, lighting)
@@ -461,7 +465,7 @@ impl<B: RayTracingBackend> Session<B> {
             self.temporal
                 .apply(w as usize, h as usize, &mut beauty, normals, a, ts);
         }
-        let (normal, albedo, depth, object_id, material_id, coverage, motion) =
+        let (normal, albedo, depth, object_id, material_id, mut coverage, motion) =
             match run.aovs.as_ref() {
                 Some((n, a)) => (
                     n.clone(),
@@ -474,6 +478,30 @@ impl<B: RayTracingBackend> Session<B> {
                 ),
                 None => Default::default(),
             };
+        // Native physical shadow catcher matte when transparent film is active.
+        if !object_id.is_empty() && !coverage.is_empty() {
+            let scene = lock(&self.scene);
+            if scene.transparent_background() && scene.has_shadow_catchers() {
+                let vis_buf = lighting
+                    .as_ref()
+                    .map(|l| l.visibility.clone())
+                    .or_else(|| run.acc.lighting().map(|l| l.visibility));
+                if let Some(vis) = vis_buf {
+                    for i in 0..beauty.len().min(object_id.len()).min(vis.len()) {
+                        let oid = object_id[i];
+                        if oid > 0
+                            && (scene.instance_flags((oid - 1) as usize)
+                                & verion_scene::instance_flags::SHADOW_CATCHER)
+                                != 0
+                        {
+                            let shadow = 1.0 - vis[i].clamp(0.0, 1.0);
+                            beauty[i] = [0.0; 3];
+                            coverage[i] *= shadow;
+                        }
+                    }
+                }
+            }
+        }
         Ok(Frame {
             width: w,
             height: h,

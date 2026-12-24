@@ -1352,7 +1352,7 @@ float shadowTransmittanceGi_0(float3 o_4, float3 d_2, float tmax_0, KernelContex
         (&ray_0)->TMin_0 = 0.0f;
         (&ray_0)->TMax_0 = tmax_0;
         thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_0;
-        (&q_0)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, (kernelContext_13->scene_0), (255U), _slang_ray_flags_to_intersection_params((5U)));
+        (&q_0)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, (kernelContext_13->scene_0), (16U), _slang_ray_flags_to_intersection_params((5U)));
         for(;;)
         {
 
@@ -1428,7 +1428,7 @@ float shadowTransmittanceGi_0(float3 o_4, float3 d_2, float tmax_0, KernelContex
         (&ray_1)->TMin_0 = 0.0f;
         (&ray_1)->TMax_0 = _S99;
         thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_1;
-        (&q_1)->reset({ (ray_1.Origin_0), (ray_1.Direction_0), (ray_1.TMin_0), (ray_1.TMax_0) }, (kernelContext_13->scene_0), (255U), _slang_ray_flags_to_intersection_params((5U)));
+        (&q_1)->reset({ (ray_1.Origin_0), (ray_1.Direction_0), (ray_1.TMin_0), (ray_1.TMax_0) }, (kernelContext_13->scene_0), (16U), _slang_ray_flags_to_intersection_params((5U)));
         for(;;)
         {
 
@@ -2073,7 +2073,7 @@ float3 traceRtBounce_0(float3 origin_1, float3 dir_1, float3 camOrg_4, float bas
         (&ray_2)->TMin_0 = 0.0f;
         (&ray_2)->TMax_0 = 1.00000001504746622e+30f;
         thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_2;
-        (&q_2)->reset({ (ray_2.Origin_0), (ray_2.Direction_0), (ray_2.TMin_0), (ray_2.TMax_0) }, (kernelContext_18->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+        (&q_2)->reset({ (ray_2.Origin_0), (ray_2.Direction_0), (ray_2.TMin_0), (ray_2.TMax_0) }, (kernelContext_18->scene_0), (6U), _slang_ray_flags_to_intersection_params((1U)));
         for(;;)
         {
 
@@ -2177,7 +2177,7 @@ float3 traceRtBounce_0(float3 origin_1, float3 dir_1, float3 camOrg_4, float bas
             (&ray_3)->TMin_0 = 0.0f;
             (&ray_3)->TMax_0 = 1.00000001504746622e+30f;
             thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_3;
-            (&q_3)->reset({ (ray_3.Origin_0), (ray_3.Direction_0), (ray_3.TMin_0), (ray_3.TMax_0) }, (kernelContext_18->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+            (&q_3)->reset({ (ray_3.Origin_0), (ray_3.Direction_0), (ray_3.TMin_0), (ray_3.TMax_0) }, (kernelContext_18->scene_0), (6U), _slang_ray_flags_to_intersection_params((1U)));
             for(;;)
             {
 
@@ -3484,7 +3484,7 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
         (&ray_4)->TMin_0 = 0.0f;
         (&ray_4)->TMax_0 = 1.00000001504746622e+30f;
         thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_4;
-        (&q_4)->reset({ (ray_4.Origin_0), (ray_4.Direction_0), (ray_4.TMin_0), (ray_4.TMax_0) }, (kernelContext_21->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+        (&q_4)->reset({ (ray_4.Origin_0), (ray_4.Direction_0), (ray_4.TMin_0), (ray_4.TMax_0) }, (kernelContext_21->scene_0), (12U), _slang_ray_flags_to_intersection_params((1U)));
         for(;;)
         {
 

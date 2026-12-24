@@ -14,6 +14,16 @@ use verion_stylization::ColorGrade;
 
 pub const VERION_CAPI_ABI_VERSION: u32 = 1;
 
+pub const VERION_INSTANCE_VISIBLE_CAMERA: u8 = verion_scene::instance_flags::VISIBLE_CAMERA;
+pub const VERION_INSTANCE_VISIBLE_DIFFUSE: u8 = verion_scene::instance_flags::VISIBLE_DIFFUSE;
+pub const VERION_INSTANCE_VISIBLE_GLOSSY: u8 = verion_scene::instance_flags::VISIBLE_GLOSSY;
+pub const VERION_INSTANCE_VISIBLE_TRANSMISSION: u8 =
+    verion_scene::instance_flags::VISIBLE_TRANSMISSION;
+pub const VERION_INSTANCE_VISIBLE_SHADOW: u8 = verion_scene::instance_flags::VISIBLE_SHADOW;
+pub const VERION_INSTANCE_HOLDOUT: u8 = verion_scene::instance_flags::HOLDOUT;
+pub const VERION_INSTANCE_SHADOW_CATCHER: u8 = verion_scene::instance_flags::SHADOW_CATCHER;
+pub const VERION_INSTANCE_FLAGS_DEFAULT: u8 = verion_scene::instance_flags::DEFAULT;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerionBackendEngine {

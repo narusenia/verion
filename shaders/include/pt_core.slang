@@ -728,7 +728,7 @@ bool occluded(float3 o, float3 d, float tmax)
         ray.TMin = 0.0;
         ray.TMax = tmax;
         RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-        q.TraceRayInline(scene, 0, 0xFF, ray);
+        q.TraceRayInline(scene, 0, 0x10, ray);
         while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return false;
@@ -906,7 +906,7 @@ PathState generatePathFor(uint px, uint py, uint sample)
     return s;
 }
 
-Hit traceClosestRange(float3 org, float3 dir, float tMin, float tMax)
+Hit traceClosestMasked(float3 org, float3 dir, float tMin, float tMax, uint rayMask)
 {
     RayDesc ray;
     ray.Origin = org;
@@ -914,7 +914,7 @@ Hit traceClosestRange(float3 org, float3 dir, float tMin, float tMax)
     ray.TMin = tMin;
     ray.TMax = tMax;
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(scene, 0, 0xFF, ray);
+    q.TraceRayInline(scene, 0, rayMask, ray);
     while (q.Proceed()) { }
     Hit h;
     h.hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -926,9 +926,20 @@ Hit traceClosestRange(float3 org, float3 dir, float tMin, float tMax)
     return h;
 }
 
+Hit traceClosestRange(float3 org, float3 dir, float tMin, float tMax)
+{
+    return traceClosestMasked(org, dir, tMin, tMax, 0xFFu);
+}
+
 Hit traceClosest(float3 org, float3 dir)
 {
-    return traceClosestRange(org, dir, 0.0, 1.0e30);
+    return traceClosestMasked(org, dir, 0.0, 1.0e30, 0xFFu);
+}
+
+Hit traceBounce(float3 org, float3 dir, uint cls)
+{
+    uint rayMask = (cls == 0u) ? 0x02u : ((cls == 1u) ? 0x04u : 0x08u);
+    return traceClosestMasked(org, dir, 0.0, 1.0e30, rayMask);
 }
 
 Hit tracePrimary(float3 org, float3 dir)
@@ -936,7 +947,7 @@ Hit tracePrimary(float3 org, float3 dir)
     float clipNear = pf(101);
     float clipFar = pf(102);
     if (clipNear <= 0.0 && clipFar <= 0.0)
-        return traceClosestRange(org, dir, 0.0, 1.0e30);
+        return traceClosestMasked(org, dir, 0.0, 1.0e30, 0x01u);
     float3 camFwd = normalize(-float3(pf(10), pf(14), pf(18)));
     float cosFwd = max(dot(dir, camFwd), 1.0e-5);
     float tMin = clipNear > 0.0 ? (clipNear / cosFwd) : 0.0;
@@ -946,7 +957,7 @@ Hit tracePrimary(float3 org, float3 dir)
         Hit empty = (Hit)0;
         return empty;
     }
-    return traceClosestRange(org, dir, tMin, tMax);
+    return traceClosestMasked(org, dir, tMin, tMax, 0x01u);
 }
 
 float3 triOutwardNormal(uint instIdx, uint primIdx)
@@ -1615,6 +1626,13 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         }
 
         uint inst = hq.inst * 16;
+        uint instFlags = instances[inst + 3] >> 24u;
+        if (depth == 0 && (instFlags & 0x20u) != 0u)
+        {
+            // Holdout matte: occludes scene behind it with black / transparent cutout.
+            alive = false;
+            break;
+        }
         uint tri = instances[inst + 1] + 3 * hq.prim;
         uint vo = instances[inst];
         uint i0 = indices[tri] + vo;
@@ -1829,7 +1847,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         if (any(le > 0.0))
         {
             float wB = 1.0;
-            uint eb = instances[inst + 3];
+            uint eb = instances[inst + 3] & 0x00FFFFFFu;
             if (st.misPrev && eb != 0)
             {
                 uint e = (eb - 1 + hq.prim) * 16;

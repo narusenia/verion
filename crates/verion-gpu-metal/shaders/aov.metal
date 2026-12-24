@@ -483,7 +483,7 @@ struct RayDesc_0
     (&ray_0)->Direction_0 = dir_1;
 
     thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> q_0;
-    (&q_0)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, ((&kernelContext_3)->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+    (&q_0)->reset({ (ray_0.Origin_0), (ray_0.Direction_0), (ray_0.TMin_0), (ray_0.TMax_0) }, ((&kernelContext_3)->scene_0), (1U), _slang_ray_flags_to_intersection_params((1U)));
     for(;;)
     {
 
@@ -762,7 +762,7 @@ struct RayDesc_0
 
 #line 159
             thread raytracing::intersection_query<raytracing::triangle_data, raytracing::instancing> sq_0;
-            (&sq_0)->reset({ (sr_0.Origin_0), (sr_0.Direction_0), (sr_0.TMin_0), (sr_0.TMax_0) }, ((&kernelContext_3)->scene_0), (255U), _slang_ray_flags_to_intersection_params((1U)));
+            (&sq_0)->reset({ (sr_0.Origin_0), (sr_0.Direction_0), (sr_0.TMin_0), (sr_0.TMax_0) }, ((&kernelContext_3)->scene_0), (1U), _slang_ray_flags_to_intersection_params((1U)));
             for(;;)
             {
 
@@ -794,40 +794,52 @@ struct RayDesc_0
             }
 
 #line 164
-            if(!_S41)
+            uint _S47 = ((&sq_0)->get_committed_instance_id());
+
+#line 164
+            if((((&kernelContext_3)->instances_0[_S47 * 16U + 3U] >> 24U) & 32U) != 0U)
             {
 
 #line 164
+                seen_0 = seen_1;
+                break;
+            }
+
+#line 166
+            if(!_S41)
+            {
+
+#line 166
                 seen_0 = 1.0f;
 
 
                 break;
             }
-            uint _S47 = ((&sq_0)->get_committed_instance_id());
+            uint _S48 = ((&sq_0)->get_committed_instance_id());
 
-#line 169
-            uint _S48 = ((&sq_0)->get_committed_primitive_id());
+#line 171
+            uint _S49 = ((&sq_0)->get_committed_primitive_id());
 
-#line 169
-            float2 _S49 = ((&sq_0)->get_committed_triangle_barycentric_coord());
+#line 171
+            float2 _S50 = ((&sq_0)->get_committed_triangle_barycentric_coord());
 
-#line 169
-            float _S50 = opacityAt_0(_S47, _S48, _S49, &kernelContext_3);
-            float seen_2 = seen_1 + through_0 * _S50;
-            float through_1 = through_0 * (1.0f - _S50);
-            float _S51 = ((&sq_0)->get_committed_distance());
+#line 171
+            float _S51 = opacityAt_0(_S48, _S49, _S50, &kernelContext_3);
+            float seen_2 = seen_1 + through_0 * _S51;
+            float through_1 = through_0 * (1.0f - _S51);
+            float _S52 = ((&sq_0)->get_committed_distance());
 
-#line 172
-            float step_0 = _S51 + 9.9999997473787516e-05f;
+#line 174
+            float step_0 = _S52 + 9.9999997473787516e-05f;
             (&sr_0)->Origin_0 = (&sr_0)->Origin_0 + (&sr_0)->Direction_0 * float3(step_0) ;
             (&sr_0)->TMin_0 = 0.0f;
             if(_S20)
             {
 
-#line 176
+#line 178
                 (&sr_0)->TMax_0 = max((&sr_0)->TMax_0 - step_0, 0.0f);
 
-#line 175
+#line 177
             }
 
 #line 155
@@ -842,7 +854,7 @@ struct RayDesc_0
 #line 155
         }
 
-#line 178
+#line 180
         float cover_1 = cover_0 + seen_0;
 
 #line 141
@@ -854,16 +866,16 @@ struct RayDesc_0
 #line 141
     }
 
-#line 181
+#line 183
     uint pixel_0 = _S14 * w_0 + _S11;
     *((&kernelContext_3)->coverage_0+pixel_0) = cover_0 / 16.0f;
-    uint _S52 = 4U * pixel_0;
+    uint _S53 = 4U * pixel_0;
 
-#line 183
-    *((&kernelContext_3)->albedoDepth_0+_S52) = albedo_0.x;
-    *((&kernelContext_3)->albedoDepth_0+(_S52 + 1U)) = albedo_0.y;
-    *((&kernelContext_3)->albedoDepth_0+(_S52 + 2U)) = albedo_0.z;
-    *((&kernelContext_3)->albedoDepth_0+(_S52 + 3U)) = depth_0;
+#line 185
+    *((&kernelContext_3)->albedoDepth_0+_S53) = albedo_0.x;
+    *((&kernelContext_3)->albedoDepth_0+(_S53 + 1U)) = albedo_0.y;
+    *((&kernelContext_3)->albedoDepth_0+(_S53 + 2U)) = albedo_0.z;
+    *((&kernelContext_3)->albedoDepth_0+(_S53 + 3U)) = depth_0;
     *((&kernelContext_3)->objectIds_0+pixel_0) = id_0;
     *((&kernelContext_3)->materialIds_0+pixel_0) = matId_0;
     return;

@@ -76,9 +76,10 @@ impl MetalRenderScene {
         let tlas_instances: Vec<Instance> = packed
             .tlas
             .iter()
-            .map(|&(mesh, transform)| Instance {
+            .map(|&(mesh, transform, mask)| Instance {
                 blas: mesh as u32,
                 transform,
+                mask,
             })
             .collect();
         let blas_refs: Vec<&Blas> = blases.iter().collect();
@@ -326,9 +327,10 @@ impl MetalRenderScene {
             if plan.tlas {
                 let insts: Vec<Instance> = tlas
                     .iter()
-                    .map(|&(mesh, transform)| Instance {
+                    .map(|&(mesh, transform, mask)| Instance {
                         blas: mesh as u32,
                         transform,
+                        mask,
                     })
                     .collect();
                 let refs: Vec<&Blas> = self.blases.iter().collect();
@@ -509,6 +511,9 @@ fn build_draw_items(scene: &Scene, meshes: &[MeshRange]) -> (Vec<DrawItem>, usiz
     let mut items = Vec::with_capacity(scene.instances().len());
     let mut triangles = 0usize;
     for (idx, inst) in scene.instances().iter().enumerate() {
+        if (scene.instance_flags(idx) & verion_scene::instance_flags::VISIBLE_CAMERA) == 0 {
+            continue;
+        }
         let mesh_idx = inst.mesh.index();
         let range = meshes[mesh_idx];
         let index_count = scene.meshes()[mesh_idx].indices().len() as u32;

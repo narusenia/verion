@@ -576,6 +576,9 @@ fn build_draw_items(scene: &Scene, meshes: &[MeshRange]) -> (Vec<DrawItem>, usiz
     let mut items = Vec::with_capacity(scene.instances().len());
     let mut triangles = 0usize;
     for (idx, inst) in scene.instances().iter().enumerate() {
+        if (scene.instance_flags(idx) & verion_scene::instance_flags::VISIBLE_CAMERA) == 0 {
+            continue;
+        }
         let mesh_idx = inst.mesh.index();
         let range = meshes[mesh_idx];
         let index_count = scene.meshes()[mesh_idx].indices().len() as u32;
