@@ -816,8 +816,8 @@ fn center_rgb(img: &[[f32; 3]], w: usize, size: usize) -> [f32; 3] {
 fn dispersion_gives_each_channel_its_own_fresnel_reflection() {
     let Some(ctx) = context() else { return };
     // A smooth glass plane over a black metal floor: only the plane's reflection reaches the camera.
-    // dispersion 4 gives h = 0.5 * 0.025 * 4 = 0.05, so the IORs are 1.45 / 1.5 / 1.55 and the
-    // normal-incidence reflectance ((n - 1) / (n + 1))^2 is 0.0293 / 0.04 / 0.0465.
+    // Under continuous Fraunhofer C/e/F Cauchy dispersion (660..440nm, dispersion 4 -> V_d = 5),
+    // the spectrally-weighted mean normal-incidence reflectances are ~0.0364 / 0.0409 / 0.0467.
     let mut s = Scene::new();
     let glass = s.add_material(bsdf(BaseBsdf {
         base_color: [1.0; 3],
@@ -848,10 +848,88 @@ fn dispersion_gives_each_channel_its_own_fresnel_reflection() {
         .render(32, 32, 512)
         .unwrap();
     let got = center_rgb(&img, 32, 16);
-    for (c, want) in [0.0293, 0.04, 0.0465].into_iter().enumerate() {
-        assert!((got[c] - want).abs() < 0.006, "channel {c}: {got:?}");
+    for (c, want) in [0.0364, 0.0409, 0.0467].into_iter().enumerate() {
+        assert!((got[c] - want).abs() < 0.005, "channel {c}: {got:?}");
     }
     assert!(got[0] < got[1] && got[1] < got[2], "{got:?}");
+}
+
+#[test]
+fn dispersive_glass_produces_continuous_rainbow_refraction() {
+    let Some(ctx) = context() else { return };
+    // A white emissive vertical slit behind a smooth glass sphere with strong dispersion splits
+    // across the curved lens edge into red, yellow/green, and blue/violet pixels (not only white).
+    let mut s = Scene::new();
+    let glass = s.add_material(bsdf(BaseBsdf {
+        base_color: [1.0; 3],
+        roughness: 0.0,
+        transmission: 1.0,
+        ior: 1.6,
+        dispersion: 10.0,
+        ..BaseBsdf::default()
+    }));
+    let slit = s.add_material(bsdf(BaseBsdf {
+        base_color: [0.0; 3],
+        emission: [20.0, 20.0, 20.0],
+        ..BaseBsdf::default()
+    }));
+    let sphere_m = s.add_mesh(icosphere(0.85, 3));
+    s.add_instance(Instance {
+        mesh: sphere_m,
+        material: glass,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    let slit_m = s.add_mesh(
+        Mesh::new(
+            vec![
+                [-0.08, -2.0, -2.5],
+                [0.08, -2.0, -2.5],
+                [0.08, 2.0, -2.5],
+                [-0.08, 2.0, -2.5],
+            ],
+            None,
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap(),
+    );
+    s.add_instance(Instance {
+        mesh: slit_m,
+        material: slit,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.set_camera(camera_at_z(3.0));
+    let img = Renderer::new(&ctx, &s)
+        .unwrap()
+        .render(64, 64, 128)
+        .unwrap();
+    let mut red_dom = 0usize;
+    let mut blue_dom = 0usize;
+    let mut mid_rainbow = 0usize;
+    for p in &img {
+        let sum = p[0] + p[1] + p[2];
+        if sum < 0.2 {
+            continue;
+        }
+        if p[0] > p[2] * 1.4 {
+            red_dom += 1;
+        }
+        if p[2] > p[0] * 1.4 {
+            blue_dom += 1;
+        }
+        // Intermediate orange/yellow or cyan pixels (two adjacent channels strong, third weak)
+        if (p[0] > 0.15 && p[1] > 0.15 && p[2] < p[1] * 0.6)
+            || (p[1] > 0.15 && p[2] > 0.15 && p[0] < p[1] * 0.6)
+        {
+            mid_rainbow += 1;
+        }
+    }
+    assert!(
+        red_dom > 0 && blue_dom > 0 && mid_rainbow > 0,
+        "expected continuous spectral dispersion (red_dom={red_dom}, blue_dom={blue_dom}, mid_rainbow={mid_rainbow})"
+    );
 }
 
 #[test]

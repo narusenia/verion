@@ -19,7 +19,7 @@ RWStructuredBuffer<uint> counts;   // 24: live paths per depth (counts[d] = leng
 RWStructuredBuffer<uint> args;     // 25: indirect dispatch arguments, 3 words per depth
 
 static const uint WF_GROUP = 64;
-static const uint WF_BASE = 16;
+static const uint WF_BASE = 17;
 static const uint WF_SPLIT = 17;
 
 uint pathCount() { return params[31]; }
@@ -29,9 +29,10 @@ float getF(uint f, uint p) { return asfloat(state[f * pathCount() + p]); }
 void put3(uint f, uint p, float3 v) { putF(f, p, v.x); putF(f + 1, p, v.y); putF(f + 2, p, v.z); }
 float3 get3(uint f, uint p) { return float3(getF(f, p), getF(f + 1, p), getF(f + 2, p)); }
 
-// Words: 0 org, 3 dir, 6 throughput, 9 rng, 10 flags (cls in bits 0-1, chan + 1 in bits 2-3, misPrev
-// in bit 4, restir in bit 5, gi in bit 6, prevInst in bits 8 and up), 11 pathLen, 12 qPrev, 13 radiance total; with the lighting AOVs 16 the five parts, 31 visLit,
-// 32 visTotal. Depth 0 keeps no state: its camera path is generated again from the pixel.
+// Words: 0 org, 3 dir, 6 throughput, 9 rng, 10 flags (cls in bits 0-1, misPrev in bit 4, restir in
+// bit 5, gi in bit 6, prevInst in bits 8 and up), 11 pathLen, 12 qPrev, 13 radiance total, 16 lambda;
+// with the lighting AOVs WF_BASE the five parts, WF_BASE+15 visLit, WF_BASE+16 visTotal. Depth 0 keeps
+// no state: its camera path is generated again from the pixel.
 void storePath(PathState s, uint p)
 {
     uint n = pathCount();
@@ -39,10 +40,11 @@ void storePath(PathState s, uint p)
     put3(3, p, s.dir);
     put3(6, p, s.thr);
     state[9 * n + p] = s.rng;
-    state[10 * n + p] = s.cls | (uint(s.chan + 1) << 2) | (s.misPrev ? 16u : 0u) | (s.restir ? 32u : 0u) | (s.gi ? 64u : 0u) | (s.prevInst << 8);
+    state[10 * n + p] = s.cls | (s.misPrev ? 16u : 0u) | (s.restir ? 32u : 0u) | (s.gi ? 64u : 0u) | (s.prevInst << 8);
     putF(11, p, s.pathLen);
     putF(12, p, s.qPrev);
     put3(13, p, s.parts.total);
+    putF(16, p, s.lambda);
     if (params[28] != 0)
     {
         put3(WF_BASE, p, s.parts.directDiffuse);
@@ -67,7 +69,7 @@ PathState loadPath(uint p, uint depth)
     s.rng = state[9 * n + p];
     uint flags = state[10 * n + p];
     s.cls = flags & 3u;
-    s.chan = int((flags >> 2) & 3u) - 1;
+    s.lambda = getF(16, p);
     s.misPrev = (flags & 16u) != 0;
     s.restir = (flags & 32u) != 0;
     s.gi = (flags & 64u) != 0;

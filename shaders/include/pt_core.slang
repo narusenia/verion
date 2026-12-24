@@ -783,6 +783,34 @@ bool occluded(float3 o, float3 d, float tmax)
 }
 
 // Everything one path carries between bounces.
+// Continuous visible-spectrum dispersion (660nm -> 440nm, Fraunhofer C/e/F Cauchy law).
+// Smooth non-negative RGB sensitivity curves normalized to exact integral = 1.0 over u in [0, 1],
+// preserving exact furnace energy conservation (E[W(u)] = (1, 1, 1)) with lower Monte Carlo
+// variance (E[W^2] = 1.5..2.3) than discrete 3-channel RGB (3.0) while producing smooth continuous
+// rainbow dispersion across red -> orange -> yellow -> green -> cyan -> blue -> violet.
+float3 spectralWeight(float u)
+{
+    float lam = 660.0 - 220.0 * u;
+    float dr = (lam - 615.0) / 42.0;
+    float dv = (lam - 445.0) / 16.0;
+    float dg = (lam - 540.0) / 42.0;
+    float db = (lam - 465.0) / 40.0;
+    float r = (exp(-0.5 * dr * dr) + 0.06 * exp(-0.5 * dv * dv)) * 2.3958142;
+    float g = exp(-0.5 * dg * dg) * 2.1124516;
+    float b = exp(-0.5 * db * db) * 2.9892928;
+    return float3(r, g, b);
+}
+
+// Exact Fraunhofer C (656.3nm) / e (546.1nm) / F (486.1nm) Cauchy dispersion law calibrated to
+// KHR_materials_dispersion (`dispersion = 20 / V_d`, `n_F - n_C = (ior - 1) * 0.05 * dispersion`).
+float dispersiveIor(float ior, float dispersion, float u)
+{
+    float lam = 660.0 - 220.0 * u;
+    // 1/546.1^2 = 3.353171e-6, 1/486.1^2 - 1/656.3^2 = 1.910294e-6
+    float cauchy = (1.0 / (lam * lam) - 3.353171e-6) / 1.910294e-6;
+    return max(ior + (ior - 1.0) * 0.05 * dispersion * cauchy, 1.0);
+}
+
 struct PathState
 {
     float3 org;
@@ -790,7 +818,7 @@ struct PathState
     float3 thr;
     uint rng;
     uint cls;      // lobe class of the first bounce: 0 diffuse, 1 specular, 2 transmission
-    int chan;      // color channel this path follows after its first dispersive hit, -1 until then
+    float lambda;  // normalized continuous spectral wavelength u in [0, 1] (700nm..400nm), < 0 until first dispersive hit
     float pathLen; // distance travelled so far, widens the texture-filter cone
     bool misPrev;  // the previous bounce was a reflection that light sampling also covers
     bool gi;       // the first hit takes part in ReSTIR GI: the rest of the path is resampled when it ends
@@ -920,7 +948,7 @@ PathState generatePathFor(uint px, uint py, uint sample)
     s.thr = float3(1.0);
     s.rng = rng.state;
     s.cls = 0;
-    s.chan = -1;
+    s.lambda = -1.0;
     s.pathLen = 0.0;
     s.misPrev = false;
     s.restir = false;
@@ -1622,7 +1650,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
     float3 dir = st.dir;
     float3 thr = st.thr;
     uint cls = st.cls;
-    int chan = st.chan;
+    float lambda = st.lambda;
     bool alive = true;
     for (uint once = 0; once < 1; once++) // `break` ends the path, as in the megakernel's loop
     {
@@ -1959,14 +1987,18 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float dispersion = materials[mi + 21];
         if (dispersion > 0.0 && transmission > 0.0)
         {
-            // RGB dispersion (KHR_materials_dispersion): the path follows one channel from its first
-            // dispersive hit on, chosen at random, and carries three times that channel so the mean stays right.
-            if (chan < 0)
+            // Continuous spectral dispersion (700nm..400nm, Fraunhofer C/e/F Cauchy law):
+            // at the first dispersive hit, pick a golden-ratio stratified wavelength u in [0, 1]
+            // and lock it for all subsequent bounces (entry, TIR, exit) with energy-conserving
+            // spectral sensitivity weights E[W(u)] = (1, 1, 1).
+            if (lambda < 0.0)
             {
-                chan = min(int(rng.next() * 3.0), 2);
-                thr *= 3.0 * float3(chan == 0 ? 1.0 : 0.0, chan == 1 ? 1.0 : 0.0, chan == 2 ? 1.0 : 0.0);
+                uint wHash = pixel ^ (params[43] * 0x9E3779B9u) ^ 0x517CC1B7u;
+                float u0 = float(pcg(wHash)) * (1.0 / 4294967296.0);
+                lambda = frac(u0 + float(sampleIdx) * 0.61803398875);
+                thr *= spectralWeight(lambda);
             }
-            ior = max(ior + float(chan - 1) * (ior - 1.0) * 0.025 * dispersion, 1.0);
+            ior = dispersiveIor(ior, dispersion, lambda);
         }
         // A glass second hit cannot be reconnected to from another pixel: its outgoing direction follows
         // from the incoming one. The path stays what it is, a plain sample of this pixel's own.
@@ -2563,7 +2595,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
     st.dir = dir;
     st.thr = thr;
     st.cls = cls;
-    st.chan = chan;
+    st.lambda = lambda;
     if (depth == 0 && st.gi)
     {
         // What the first hit gathered (and later its direct sight of an emitter) and what the first bounce carries on, for `giFinish`.
@@ -2674,9 +2706,9 @@ void finishPathInto(PathState st, uint pixel, inout float3 accRad)
     float3 radiance = parts.total;
     if (restirCompiled && st.gi)
     {
-        // A path that went through dispersive glass follows one color channel, tripled: as a reused
-        // sample it would tint the neighbours and the next frames, so it is not shared either.
-        if (st.chan >= 0)
+        // A path that went through dispersive glass follows a single continuous wavelength: as a
+        // reused sample it would tint the neighbours and the next frames, so it is not shared either.
+        if (st.lambda >= 0.0)
             restir[restirScratch(pixel) + 22] = asfloat(0u);
         radiance = giFinish(radiance, pixel);
     }

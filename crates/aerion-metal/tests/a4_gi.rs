@@ -606,3 +606,129 @@ fn svgf_albedo_demodulation_preserves_high_frequency_texture_sharpness() {
         "SVGF A-Trous blurred high-frequency checkerboard texture: lo={lo:.3} hi={hi:.3}"
     );
 }
+
+#[test]
+fn dispersive_glass_splits_refraction_spectrally_in_realtime() {
+    use verion_scene::{BaseBsdf, Camera, Instance, Material, Mesh, Scene};
+    let Ok(ctx) = MetalContext::new() else {
+        return;
+    };
+    let mut scene = Scene::new();
+    let glass = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [1.0; 3],
+            roughness: 0.0,
+            transmission: 1.0,
+            ior: 1.6,
+            dispersion: 10.0,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let slit = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.0; 3],
+            emission: [12.0; 3],
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    // Tilted thick glass slab / prism wedge in front of a bright vertical white slit.
+    let wedge = scene.add_mesh(
+        Mesh::new(
+            vec![
+                // Front face (z = +0.3, tilted)
+                [-1.2, -1.2, 0.0],
+                [1.2, -1.2, 0.6],
+                [1.2, 1.2, 0.6],
+                [-1.2, 1.2, 0.0],
+                // Back face (z = -0.3, flat)
+                [-1.2, -1.2, -0.4],
+                [1.2, -1.2, -0.4],
+                [1.2, 1.2, -0.4],
+                [-1.2, 1.2, -0.4],
+            ],
+            None,
+            None,
+            vec![
+                0, 1, 2, 0, 2, 3, // front
+                5, 4, 7, 5, 7, 6, // back
+            ],
+        )
+        .unwrap(),
+    );
+    scene
+        .add_instance(Instance {
+            mesh: wedge,
+            material: glass,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        })
+        .unwrap();
+    let slit_mesh = scene.add_mesh(
+        Mesh::new(
+            vec![
+                [-0.12, -2.0, -2.2],
+                [0.12, -2.0, -2.2],
+                [0.12, 2.0, -2.2],
+                [-0.12, 2.0, -2.2],
+            ],
+            None,
+            None,
+            vec![0, 1, 2, 0, 2, 3],
+        )
+        .unwrap(),
+    );
+    scene
+        .add_instance(Instance {
+            mesh: slit_mesh,
+            material: slit,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        })
+        .unwrap();
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 2.5],
+        ],
+        ..Camera::default()
+    });
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(64, 64);
+    opts.gi.enabled = true;
+    opts.gi.specular_reflections = true;
+    opts.temporal.enabled = true;
+    opts.temporal.render_scale = 1.0;
+    opts.temporal.atrous_iterations = 0;
+    for _ in 0..6 {
+        renderer.render(&rscene, &scene, opts).expect("render");
+    }
+    let img = renderer.read_beauty();
+    let mut red_dom = 0usize;
+    let mut blue_dom = 0usize;
+    for p in &img {
+        if p[0] + p[1] + p[2] < 0.2 {
+            continue;
+        }
+        if p[0] > p[2] * 1.35 {
+            red_dom += 1;
+        }
+        if p[2] > p[0] * 1.35 {
+            blue_dom += 1;
+        }
+    }
+    assert!(
+        red_dom > 0 && blue_dom > 0,
+        "Aerion dispersive prism wedge should separate red and blue channels (red_dom={red_dom}, blue_dom={blue_dom})"
+    );
+}

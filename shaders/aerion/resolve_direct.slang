@@ -444,6 +444,7 @@ struct Surface
     float transmission;
     float ior;
     float eta;
+    float dispersion;
     float fSel;
     float coat;
     float coatAlpha;
@@ -475,8 +476,29 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
     float core = DAniso(hh, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY) / (4.0 * woL.z);
     float t = s.transmission;
     Lobes l;
-    l.specular = s.metallic * schlick(s.albedo, woh) * multiscatterFactor(s, woL.z) * core
-        + (1.0 - s.metallic) * (t * fresnelDielectric(woh, s.eta) + (1.0 - t) * fresnelDielectric(woh, s.ior)) * core;
+    float3 dielSpec;
+    if (t > 0.0 && s.dispersion > 1.0e-4)
+    {
+        float h = (s.ior - 1.0) * 0.025 * s.dispersion;
+        float iorR = max(s.ior - h, 1.0);
+        float iorG = max(s.ior, 1.0);
+        float iorB = max(s.ior + h, 1.0);
+        bool outSide = s.eta >= 1.0 || s.ior <= 1.0;
+        float3 fT = float3(
+            fresnelDielectric(woh, outSide ? iorR : 1.0 / iorR),
+            fresnelDielectric(woh, outSide ? iorG : 1.0 / iorG),
+            fresnelDielectric(woh, outSide ? iorB : 1.0 / iorB));
+        float3 fO = float3(
+            fresnelDielectric(woh, iorR),
+            fresnelDielectric(woh, iorG),
+            fresnelDielectric(woh, iorB));
+        dielSpec = (1.0 - s.metallic) * (t * fT + (1.0 - t) * fO) * core;
+    }
+    else
+    {
+        dielSpec = float3((1.0 - s.metallic) * (t * fresnelDielectric(woh, s.eta) + (1.0 - t) * fresnelDielectric(woh, s.ior)) * core);
+    }
+    l.specular = s.metallic * schlick(s.albedo, woh) * multiscatterFactor(s, woL.z) * core + dielSpec;
     l.diffuse = (1.0 - s.metallic) * (1.0 - t) * (1.0 - s.fSel) * s.albedo * (wiL.z / PI);
     if (s.sheenP > 0.0)
     {
@@ -1102,6 +1124,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     surf.transmission = transmission;
     surf.ior = ior;
     surf.eta = eta;
+    surf.dispersion = materials[mi + 21u];
     surf.fSel = fSel;
     float coatVal = materials[mi + 15u];
     if (texCoat > 0u && coatVal > 0.0)
@@ -1648,6 +1671,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             lSurf.transmission = lTrans;
             lSurf.ior = lIor;
             lSurf.eta = lEta;
+            lSurf.dispersion = materials[lMi + 21u];
             lSurf.fSel = lFSel;
             lSurf.coat = lOut ? materials[lMi + 15u] : 0.0;
             lSurf.coatAlpha = max(materials[lMi + 16u] * materials[lMi + 16u], 1.0e-3);

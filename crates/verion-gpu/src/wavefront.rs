@@ -4,7 +4,7 @@
 use crate::pack::MAX_DEPTH_CAP;
 
 /// Path-state words per path.
-pub const BASE_WORDS: usize = 16;
+pub const BASE_WORDS: usize = 17;
 /// More words per path when the lighting AOVs are on.
 pub const SPLIT_WORDS: usize = 17;
 /// Threads per group of the extend and shade kernels (`WF_GROUP`).
@@ -73,11 +73,11 @@ mod tests {
     #[test]
     fn sizes_follow_the_path_count() {
         let s = Sizes::new(100, false);
-        assert_eq!(s.state, 100 * 16 * 4);
-        assert_eq!(Sizes::new(100, true).state, 100 * 33 * 4);
+        assert_eq!(s.state, 100 * 17 * 4);
+        assert_eq!(Sizes::new(100, true).state, 100 * 34 * 4);
         assert_eq!(
             s.total(),
-            6400 + 1600 + 800 + (MAX_DEPTH_CAP as usize + 1) * 4 + MAX_DEPTH_CAP as usize * 12
+            6800 + 1600 + 800 + (MAX_DEPTH_CAP as usize + 1) * 4 + MAX_DEPTH_CAP as usize * 12
         );
     }
 

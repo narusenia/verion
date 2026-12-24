@@ -851,6 +851,28 @@ float3 traceRtBounce(
         camOrg, baseCell, useHashCache, includeEmission, seed);
 }
 
+// Continuous visible-spectrum dispersion (660nm -> 440nm, Fraunhofer C/e/F Cauchy law), matching
+// Verion PT (`shaders/include/pt_core.slang`) for physically consistent real-time prismatic glass.
+float3 spectralWeight(float u)
+{
+    float lam = 660.0 - 220.0 * u;
+    float dr = (lam - 615.0) / 42.0;
+    float dv = (lam - 445.0) / 16.0;
+    float dg = (lam - 540.0) / 42.0;
+    float db = (lam - 465.0) / 40.0;
+    float r = (exp(-0.5 * dr * dr) + 0.06 * exp(-0.5 * dv * dv)) * 2.3958142;
+    float g = exp(-0.5 * dg * dg) * 2.1124516;
+    float b = exp(-0.5 * db * db) * 2.9892928;
+    return float3(r, g, b);
+}
+
+float dispersiveIor(float ior, float dispersion, float u)
+{
+    float lam = 660.0 - 220.0 * u;
+    float cauchy = (1.0 / (lam * lam) - 3.353171e-6) / 1.910294e-6;
+    return max(ior + (ior - 1.0) * 0.05 * dispersion * cauchy, 1.001);
+}
+
 // Multi-bounce dielectric refraction (with Snell's law, exact Fresnel internal reflection & TIR)
 // and mirror chain tracer for glass transmission and glossy reflections.
 float3 traceSpecularChain(
@@ -860,7 +882,8 @@ float3 traceSpecularChain(
     float3 camOrg,
     float baseCell,
     bool useHashCache,
-    uint seed)
+    uint seed,
+    float lambda = -1.0)
 {
     bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
     float3 sky = float3(pf(14u), pf(15u), pf(16u));
@@ -969,6 +992,9 @@ float3 traceSpecularChain(
         }
         float hitTrans = materials[mi + 8u];
         float hitIor = max(materials[mi + 9u], 1.001);
+        float hitDisp = materials[mi + 21u];
+        if (lambda >= 0.0 && hitDisp > 1.0e-4)
+            hitIor = dispersiveIor(hitIor, hitDisp, lambda);
         uint bSeed = seed + bounce * 97u;
 
         // 1. Transmissive dielectric interface (glass entry / exit / TIR).
@@ -1255,6 +1281,7 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
     }
     float transmission = materials[mi + 8u];
     float ior = max(materials[mi + 9u], 1.001);
+    float dispersion = materials[mi + 21u];
     float coat = materials[mi + 15u];
     float coatRough = materials[mi + 16u];
     float volDensity = materials[mi + 31u];
@@ -1456,7 +1483,12 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
             float3 msCond = (multiscatter && metallic > 0.0 && rough >= 0.025)
                 ? (1.0 + albedo * (1.0 / max(ggxAlbedo(woN, baseAlpha), 0.05) - 1.0))
                 : float3(1.0);
-            float3 fDiel = float3(fresnelDielectric(woh, ior));
+            float3 fDiel = (transmission > 0.001 && dispersion > 1.0e-4)
+                ? float3(
+                    fresnelDielectric(woh, dispersiveIor(ior, dispersion, 0.25)),
+                    fresnelDielectric(woh, dispersiveIor(ior, dispersion, 0.50)),
+                    fresnelDielectric(woh, dispersiveIor(ior, dispersion, 0.78)))
+                : float3(fresnelDielectric(woh, ior));
             float3 fCond = schlick(albedo, woh) * msCond;
             float3 baseWeight = lerp(fDiel, fCond, metallic) * gBase * (1.0 - coatAtten);
             float coatWeight = coat * fresnelDielectric(woh, 1.5) * gCoat;
@@ -1469,7 +1501,8 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    // 3. Physical Dielectric Glass Refraction / Transmission (multi-bounce Snell + TIR + Hash GI).
+    // 3. Physical Dielectric Glass Refraction / Transmission (multi-bounce Snell + TIR + Hash GI,
+    //    with 3-band stratified continuous Cauchy spectral dispersion when `dispersion > 0`).
     if (transmission > 0.001 && metallic < 0.999)
     {
         float2 bnTr = stBlueNoise2(tid.xy, frameIdx, 4u);
@@ -1479,23 +1512,57 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
         if (dot(wo, hT) <= 0.0)
             hT = n;
         float cI = max(dot(wo, hT), 1.0e-4);
-        float fEntry = fresnelDielectric(cI, ior);
-        float r = 1.0 / ior;
-        float k = 1.0 - r * r * (1.0 - cI * cI);
-        if (k > 0.0)
+        float3 transOrg = p - n * max(baseCell * 0.02, 2.0e-3);
+
+        if (dispersion > 1.0e-4)
         {
-            float3 wiTrans = normalize(-wo * r + (r * cI - sqrt(k)) * hT);
-            if (dot(wiTrans, n) >= 0.0)
+            // 3 stratified spectral bands (Red-Orange, Yellow-Green-Cyan, Blue-Violet) jittered
+            // temporally via golden ratio so frame 1 is noise-free and SVGF resolves a continuous rainbow.
+            float jBand = frac(stBlueNoise2(tid.xy, frameIdx, 5u).x + float(frameIdx) * 0.61803398875);
+            float3 dispSum = float3(0.0);
+            for (uint band = 0u; band < 3u; band++)
             {
-                float cG = max(dot(wo, n), 1.0e-4);
-                float kG = 1.0 - r * r * (1.0 - cG * cG);
-                wiTrans = normalize(-wo * r + (r * cG - sqrt(max(kG, 0.0))) * n);
+                float uLam = (float(band) + jBand) * (1.0 / 3.0);
+                float iorL = dispersiveIor(ior, dispersion, uLam);
+                float fEntry = fresnelDielectric(cI, iorL);
+                float r = 1.0 / iorL;
+                float k = 1.0 - r * r * (1.0 - cI * cI);
+                if (k > 0.0)
+                {
+                    float3 wiTrans = normalize(-wo * r + (r * cI - sqrt(k)) * hT);
+                    if (dot(wiTrans, n) >= 0.0)
+                    {
+                        float cG = max(dot(wo, n), 1.0e-4);
+                        float kG = 1.0 - r * r * (1.0 - cG * cG);
+                        wiTrans = normalize(-wo * r + (r * cG - sqrt(max(kG, 0.0))) * n);
+                    }
+                    float3 transThr = albedo * (1.0 - metallic) * transmission * (1.0 - fEntry) * (r * r);
+                    float3 transRad = traceSpecularChain(
+                        transOrg, wiTrans, transThr, camOrg, baseCell, useCache, seed + 193u + band * 71u, uLam);
+                    dispSum += spectralWeight(uLam) * (1.0 / 3.0) * max(transRad, float3(0.0));
+                }
             }
-            float3 transOrg = p - n * max(baseCell * 0.02, 2.0e-3);
-            float3 transThr = albedo * (1.0 - metallic) * transmission * (1.0 - fEntry) * (r * r);
-            float3 transRad = traceSpecularChain(
-                transOrg, wiTrans, transThr, camOrg, baseCell, useCache, seed + 193u);
-            addedSpec += clampFirefly(max(transRad, float3(0.0)), specMaxRad);
+            addedSpec += clampFirefly(dispSum, specMaxRad);
+        }
+        else
+        {
+            float fEntry = fresnelDielectric(cI, ior);
+            float r = 1.0 / ior;
+            float k = 1.0 - r * r * (1.0 - cI * cI);
+            if (k > 0.0)
+            {
+                float3 wiTrans = normalize(-wo * r + (r * cI - sqrt(k)) * hT);
+                if (dot(wiTrans, n) >= 0.0)
+                {
+                    float cG = max(dot(wo, n), 1.0e-4);
+                    float kG = 1.0 - r * r * (1.0 - cG * cG);
+                    wiTrans = normalize(-wo * r + (r * cG - sqrt(max(kG, 0.0))) * n);
+                }
+                float3 transThr = albedo * (1.0 - metallic) * transmission * (1.0 - fEntry) * (r * r);
+                float3 transRad = traceSpecularChain(
+                    transOrg, wiTrans, transThr, camOrg, baseCell, useCache, seed + 193u, -1.0);
+                addedSpec += clampFirefly(max(transRad, float3(0.0)), specMaxRad);
+            }
         }
     }
 
