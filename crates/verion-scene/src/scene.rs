@@ -331,6 +331,7 @@ pub struct Scene {
     camera: Camera,
     stylization_world: StylizationWorld,
     transparent_background: bool,
+    env_light_group: u8,
     working_space: ColorSpace,
     frame_time: FrameTime,
     prev_frame: Option<PrevFrame>,
@@ -680,6 +681,21 @@ impl Scene {
     /// sky still lights the scene.
     pub fn transparent_background(&self) -> bool {
         self.transparent_background
+    }
+
+    /// Light group index (`0..8`) for environment/sky lighting (default `0`).
+    pub fn env_light_group(&self) -> u8 {
+        self.env_light_group
+    }
+
+    pub fn set_env_light_group(&mut self, group: u8) {
+        let g = group.min(7);
+        if self.env_light_group == g {
+            return;
+        }
+        self.revisions.lighting += 1;
+        self.changes.lights = true;
+        self.env_light_group = g;
     }
 
     pub fn set_transparent_background(&mut self, on: bool) {

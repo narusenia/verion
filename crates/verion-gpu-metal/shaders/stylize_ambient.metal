@@ -219,7 +219,7 @@ void flushMaterial_0(uint bank_0, uint matCount_0, uint matId_0, float3 ind_0, f
 
 #line 65
         }
-        uint lo_0 = i_0 * 65U;
+        uint lo_0 = i_0 * 89U;
         float3 ind_1 = float3((&kernelContext_2)->lighting_0[lo_0 + 3U], (&kernelContext_2)->lighting_0[lo_0 + 4U], (&kernelContext_2)->lighting_0[lo_0 + 5U]) * float3(invS_0) ;
         uint _S7 = 4U * i_0;
 

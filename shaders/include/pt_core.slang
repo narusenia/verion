@@ -80,7 +80,7 @@ RWStructuredBuffer<float> restir;   // used only when params[36] != 0 (ReSTIR, R
                                     // gathered at the first hit, 21 the first bounce's density, 22 the path hit a surface at depth 1 (bits)
 
 static const float PI = 3.14159265358979;
-static const uint LIGHTING_STRIDE = 65;
+static const uint LIGHTING_STRIDE = 89;
 static const uint SLOT_WORDS = 12;
 
 uint pcg(uint v)
@@ -316,9 +316,14 @@ float albedoAt(uint i) { return asfloat(lights[params[5] * 20 + i]); }
 uint recvMask(uint inst) { return lights[params[5] * 20 + ALBEDO_WORDS + 2 * inst]; }
 uint emitMask(uint inst) { return lights[params[5] * 20 + ALBEDO_WORDS + 2 * inst + 1]; }
 
+// Unpacks `(group, cosHalf)` from `emitters[e + 15]`.
+uint emitterLightGroup(float packed) { return uint(floor(max(packed, 0.0) * 0.5)) & 7u; }
+float emitterSpreadCos(float packed) { return packed - float(emitterLightGroup(packed) * 2u); }
+
 // Energy-conserving directional spread falloff for area light triangles (`cosHalf <= 0` = hemisphere).
-float areaSpreadFactor(float cosOut, float cosHalf)
+float areaSpreadFactor(float cosOut, float packed)
 {
+    float cosHalf = emitterSpreadCos(packed);
     if (cosHalf <= 0.0)
         return 1.0;
     if (cosOut <= cosHalf)
@@ -326,6 +331,16 @@ float areaSpreadFactor(float cosOut, float cosHalf)
     float t = saturate((cosOut - cosHalf) / max(1.0 - cosHalf, 1.0e-4));
     float norm = 1.0 / max(1.0 - cosHalf * cosHalf, 1.0e-4);
     return t * norm;
+}
+
+void addLightGroup(uint pixel, uint group, float3 rad)
+{
+    if (any(isnan(rad)) || any(isinf(rad)))
+        return;
+    uint o = LIGHTING_STRIDE * pixel + 65u + (group & 7u) * 3u;
+    lighting[o] += rad.x;
+    lighting[o + 1u] += rad.y;
+    lighting[o + 2u] += rad.z;
 }
 
 // IES profile at word offset `po` of `lights`: nine frame floats (rows x, y, z of the light's world
@@ -1623,6 +1638,8 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             }
             // Uniform sky is reached by cosine sampling, so it needs no light sampling.
             st.parts.add(depth, cls, thr * sky);
+            if (lightingOn)
+                addLightGroup(pixel, params[110] & 7u, thr * sky);
             if (hasEnv)
             {
                 float wB = 1.0;
@@ -1633,7 +1650,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                     wB = den > 0.0 ? st.qPrev * st.qPrev / den : 1.0;
                 }
                 float3 envCol = (depth == 0) ? envRadianceBilinear(dir) : envRadiance(dir);
-                st.parts.add(depth, cls, thr * envCol * wB);
+                float3 envContrib = thr * envCol * wB;
+                st.parts.add(depth, cls, envContrib);
+                if (lightingOn)
+                    addLightGroup(pixel, params[110] & 7u, envContrib);
             }
             { alive = false; break; }
         }
@@ -1916,7 +1936,13 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 }
             }
             le *= spHit;
-            st.parts.add(depth, cls, thr * le * wB);
+            float3 emitContrib = thr * le * wB;
+            st.parts.add(depth, cls, emitContrib);
+            if (lightingOn)
+            {
+                uint eGroup = eb != 0 ? emitterLightGroup(emitters[(eb - 1 + hq.prim) * 16 + 15]) : 0u;
+                addLightGroup(pixel, eGroup, emitContrib);
+            }
             if (depth == 1 && st.gi)
             {
                 // Its weight depends on the first hit's view of the emitter, so it is not part of what
@@ -2169,6 +2195,8 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                         st.visTotal += vv;
                         st.visLit += occ ? 0.0 : vv;
                         addSlot(pixel, lights[o + 13], cd / c, cs / c, wi, occ ? 0.0 : 1.0, occ ? 0.0 : c);
+                        if (!occ && !virt)
+                            addLightGroup(pixel, lights[o + 17], cd + cs);
                     }
                 }
             }
@@ -2227,7 +2255,11 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                     float3 cd = thr * l.diffuse * g * (wl * pick.W);
                     float3 cs = thr * l.specular * g * (wl * pick.W);
                     if (!pick.occ)
+                    {
                         st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                        if (track)
+                            addLightGroup(pixel, emitterLightGroup(emitters[(pick.e - 1) * 16 + 15]), cd + cs);
+                    }
                     if (track)
                     {
                         float vv = lum(cd + cs);
@@ -2289,6 +2321,8 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                         st.visTotal += vv;
                         st.visLit += occ ? 0.0 : vv;
                         addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                        if (!occ)
+                            addLightGroup(pixel, emitterLightGroup(emitters[e + 15]), cd + cs);
                     }
                 }
             }
@@ -2330,6 +2364,8 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                         st.visLit += occ ? 0.0 : vv;
                         if (params[41] == 0) // the virtual main light stands in for the environment's slot
                             addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                        if (!occ)
+                            addLightGroup(pixel, params[110] & 7u, cd + cs);
                     }
                 }
             }

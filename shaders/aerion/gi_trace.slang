@@ -12,7 +12,7 @@
 static const float PI = 3.14159265358979323846;
 static const uint GGX_ALBEDO_N = 32u;
 static const uint ALBEDO_WORDS = 1024u + 256u + 4608u;
-static const uint LIGHTING_STRIDE = 65u;
+static const uint LIGHTING_STRIDE = 89u;
 static const uint HASH_CAPACITY = 262144u; // 2^18 cells (~4 MB keys, ~16 MB accum/radiance)
 static const uint HASH_MASK = HASH_CAPACITY - 1u;
 static const float FIXED_SCALE = 1024.0;

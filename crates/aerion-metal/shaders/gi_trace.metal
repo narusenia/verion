@@ -6102,7 +6102,7 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
         *_S386 = *_S386 + (giW_0 * indirectDiffuse_1.z + _S387);
         if((&kernelContext_22)->params_0[12U] != 0U)
         {
-            uint lo_1 = 65U * pixel_0;
+            uint lo_1 = 89U * pixel_0;
             *((&kernelContext_22)->lightingOut_0+(lo_1 + 3U)) = finalInd_0.x;
             *((&kernelContext_22)->lightingOut_0+(lo_1 + 4U)) = finalInd_0.y;
             *((&kernelContext_22)->lightingOut_0+(lo_1 + 5U)) = finalInd_0.z;

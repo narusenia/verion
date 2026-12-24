@@ -36,11 +36,46 @@ fn aerion_available() -> bool {
     true
 }
 
+/// Cryptomatte v1.2 float32 ID for `name` (MurmurHash3_32 with finite exponent clamping).
+#[pyfunction]
+fn cryptomatte_hash(name: &str) -> f32 {
+    verion_render_io::cryptomatte::hash_float(name)
+}
+
+/// Builds an `(H, W, 4)` float32 Cryptomatte rank-0 layer from 1-based `ids` (`0` = background).
+#[pyfunction]
+fn cryptomatte_layer<'py>(
+    py: Python<'py>,
+    ids: numpy::PyReadonlyArrayDyn<u32>,
+    names: Vec<String>,
+) -> PyResult<Bound<'py, numpy::PyArrayDyn<f32>>> {
+    let a = ids.as_array();
+    let shape: Vec<usize> = a.shape().iter().copied().chain([4]).collect();
+    let raw: Vec<u32> = a.iter().copied().collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let rgba = verion_render_io::cryptomatte::build_layer(&raw, &refs);
+    let flat: Vec<f32> = rgba.iter().flatten().copied().collect();
+    Ok(numpy::PyArray1::from_vec(py, flat)
+        .reshape(shape)?
+        .to_dyn()
+        .clone())
+}
+
+/// Compact JSON Cryptomatte manifest for `names`.
+#[pyfunction]
+fn cryptomatte_manifest(names: Vec<String>) -> String {
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    verion_render_io::cryptomatte::manifest_json(&refs)
+}
+
 #[pymodule]
 fn verion(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(set_oidn_library, m)?)?;
     m.add_function(wrap_pyfunction!(read_image, m)?)?;
     m.add_function(wrap_pyfunction!(aerion_available, m)?)?;
+    m.add_function(wrap_pyfunction!(cryptomatte_hash, m)?)?;
+    m.add_function(wrap_pyfunction!(cryptomatte_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(cryptomatte_manifest, m)?)?;
     m.add_class::<scene::Scene>()?;
     m.add_class::<engine::Engine>()?;
     m.add_class::<engine::Job>()?;

@@ -2534,7 +2534,7 @@ float3 evalStylizePixel_0(uint2 tid_0, uint w_2, uint h_3, uint pixel_0, uint ma
 
 #line 32
     uint pixel_1 = tid_1.y * w_3 + _S105;
-    uint lo_0 = pixel_1 * 65U;
+    uint lo_0 = pixel_1 * 89U;
 
 #line 33
     float invS_0;

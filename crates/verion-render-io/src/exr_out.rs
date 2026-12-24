@@ -42,6 +42,21 @@ pub struct RenderInfo {
 }
 
 /// Optional primary-ray AOVs (all the same size as the frame).
+/// A Cryptomatte v1.2 layer (rank 0–1 RGBA channels + header metadata) to embed in an EXR file.
+#[derive(Clone, Copy, Debug)]
+pub struct ExrCryptomatte<'a> {
+    /// View-layer name prefix in EXR metadata, e.g. `"ViewLayer"`.
+    pub layer_name: &'a str,
+    /// Cryptomatte kind, e.g. `"Object"`, `"Material"`, or `"Asset"`.
+    pub kind: &'a str,
+    /// Channel prefix, e.g. `"CryptoObject00"` (produces `.R`, `.G`, `.B`, `.A`).
+    pub channel_prefix: &'a str,
+    /// Packed RGBA float32 buffer of length `width * height`, built by `cryptomatte::build_layer`.
+    pub rgba: &'a [[f32; 4]],
+    /// Distinct names mapped by `id - 1`, used to write the Cryptomatte JSON manifest.
+    pub names: &'a [&'a str],
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExrAovs<'a> {
     /// Base color in the frame's working space; converted to the output primaries like Beauty.
@@ -57,6 +72,10 @@ pub struct ExrAovs<'a> {
     /// Samples each pixel took under adaptive sampling, written as the integer channel `SampleCount`.
     pub sample_count: Option<&'a [u32]>,
     pub lighting: Option<ExrLighting<'a>>,
+    /// Per-light-group radiance AOVs (`LightGroup0..7.R/G/B`), converted to output primaries.
+    pub light_groups: Option<&'a [Vec<[f32; 3]>; 8]>,
+    /// Cryptomatte v1.2 layers (channels + standard EXR header metadata).
+    pub cryptomatte: &'a [ExrCryptomatte<'a>],
 }
 
 /// First-hit lighting split (REQ-STY-006). The radiance parts are in the frame's working space,
@@ -230,6 +249,41 @@ pub fn write_exr(
     if let Some(n) = a.sample_count {
         channels.push(AnyChannel::new("SampleCount", FlatSamples::U32(n.to_vec())));
     }
+    let pixel_count = (frame.width as usize) * (frame.height as usize);
+    if let Some(groups) = a.light_groups {
+        let primaries = OutputTransform::linear(transform.target);
+        for (g, buf) in groups.iter().enumerate() {
+            if buf.len() != pixel_count {
+                return Err(ExrError::BadFrame(format!(
+                    "light_groups[{g}] has {} pixels, expected {pixel_count}",
+                    buf.len()
+                )));
+            }
+            let converted: Vec<[f32; 3]> = buf
+                .iter()
+                .map(|&p| primaries.apply(frame.working_space, p))
+                .collect();
+            for (i, c) in ["R", "G", "B"].iter().enumerate() {
+                channels.push(channel(&format!("LightGroup{g}.{c}"), &converted, i));
+            }
+        }
+    }
+    for cm in a.cryptomatte {
+        if cm.rgba.len() != pixel_count {
+            return Err(ExrError::BadFrame(format!(
+                "cryptomatte '{}' has {} pixels, expected {pixel_count}",
+                cm.layer_name,
+                cm.rgba.len()
+            )));
+        }
+        for (i, c) in ["R", "G", "B", "A"].iter().enumerate() {
+            let cname = format!("{}.{c}", cm.channel_prefix);
+            channels.push(AnyChannel::new(
+                Text::from(cname.as_str()),
+                FlatSamples::F32(cm.rgba.iter().map(|p| p[i]).collect()),
+            ));
+        }
+    }
 
     let untouched = transform.tone_map == ToneMap::None && transform.oetf == Oetf::Linear;
     let text = |s: String| AttributeValue::Text(Text::from(s.as_str()));
@@ -297,6 +351,11 @@ pub fn write_exr(
         Text::from("verion/outputTransform"),
         text(format!("{transform:?}")),
     );
+    for cm in a.cryptomatte {
+        for (k, v) in crate::cryptomatte::metadata(cm.layer_name, cm.kind, cm.names) {
+            other.insert(Text::from(k.as_str()), text(v));
+        }
+    }
 
     let layer = Layer::new(
         (frame.width as usize, frame.height as usize),

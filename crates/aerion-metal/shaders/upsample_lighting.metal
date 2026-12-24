@@ -215,7 +215,7 @@ struct KernelContext_0
 #line 63
         if(_S2)
         {
-            uint lo_0 = 65U * hiPx_0;
+            uint lo_0 = 89U * hiPx_0;
             *((&kernelContext_0)->hiLighting_0+lo_0) = fDir_0.x;
             *((&kernelContext_0)->hiLighting_0+(lo_0 + 1U)) = fDir_0.y;
             *((&kernelContext_0)->hiLighting_0+(lo_0 + 2U)) = fDir_0.z;
@@ -360,7 +360,7 @@ struct KernelContext_0
 #line 109
         if(writeLighting_0)
         {
-            uint ho_0 = 65U * hiPx_0;
+            uint ho_0 = 89U * hiPx_0;
             *((&kernelContext_0)->hiLighting_0+(ho_0 + 12U)) = em_0.x;
             *((&kernelContext_0)->hiLighting_0+(ho_0 + 13U)) = em_0.y;
             *((&kernelContext_0)->hiLighting_0+(ho_0 + 14U)) = em_0.z;
@@ -891,9 +891,9 @@ struct KernelContext_0
 #line 258
     if(writeLighting_0)
     {
-        uint ho_1 = 65U * hiPx_0;
+        uint ho_1 = 89U * hiPx_0;
 
-        uint lo_1 = 65U * (uint(bestCoord_0.y) * lowW_0 + uint(bestCoord_0.x));
+        uint lo_1 = 89U * (uint(bestCoord_0.y) * lowW_0 + uint(bestCoord_0.x));
         *((&kernelContext_0)->hiLighting_0+ho_1) = fDir_1.x;
         *((&kernelContext_0)->hiLighting_0+(ho_1 + 1U)) = fDir_1.y;
         *((&kernelContext_0)->hiLighting_0+(ho_1 + 2U)) = fDir_1.z;

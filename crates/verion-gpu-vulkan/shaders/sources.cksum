@@ -10,7 +10,7 @@ shaders/nrc_validate.slang 2932669522 2592
 shaders/pathtrace.slang 35564450 1375
 shaders/postprocess.slang 3208054739 26072
 shaders/restir_reproject.slang 788603052 3063
-shaders/stylize_ambient.slang 4073715753 2524
+shaders/stylize_ambient.slang 1084414754 2524
 shaders/stylize.slang 3947364431 4048
 shaders/wf_args.slang 4231570597 886
 shaders/wf_extend.slang 636433197 779
@@ -21,9 +21,9 @@ shaders/include/ggx_albedo.slang 3601325883 275
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 1028981552 6915
-shaders/include/pt_core.slang 2260460702 116966
+shaders/include/pt_core.slang 3731758116 118587
 shaders/include/sheen_albedo.slang 2304031180 281
-shaders/include/stylize_core.slang 3956882423 26064
+shaders/include/stylize_core.slang 1022715111 26064
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
 shaders/include/wf_state.slang 2095008147 4130

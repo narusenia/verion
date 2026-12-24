@@ -1,5 +1,6 @@
 //! Scene input and image output. glTF types stay inside this crate (ADR-0003).
 
+pub mod cryptomatte;
 mod exr_out;
 mod gltf_anim;
 mod gltf_import;

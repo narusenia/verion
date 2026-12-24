@@ -5,7 +5,7 @@
 //   ambientSums, instances, normals, albedoDepth, objectIds, uvSdf, tangents.
 
 static const float STY_PI = 3.14159265358979323846;
-static const uint LIGHTING_STRIDE = 65u;
+static const uint LIGHTING_STRIDE = 89u;
 static const uint SLOT_WORDS = 12u;
 static const uint LIGHT_SLOTS = 4u;
 static const uint HEADER_WORDS = 20u;

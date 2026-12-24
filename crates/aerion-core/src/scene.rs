@@ -11,7 +11,7 @@ pub struct RenderOptions {
     pub height: u32,
     pub near: f32,
     pub far: f32,
-    /// When true, populates the 65-float-per-pixel Verion `LightingAovs` buffer. Automatically
+    /// When true, populates the 89-float-per-pixel Verion `LightingAovs` buffer. Automatically
     /// enabled whenever `stylized` is true.
     pub write_lighting: bool,
     /// When true, runs Verion's GPU Stylization (`stylize.slang`) and PostProcess (`postprocess.slang`,

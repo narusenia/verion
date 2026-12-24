@@ -73,6 +73,8 @@ pub struct SceneInfo {
     pub virtual_light: bool,
     /// Camera rays that miss return black (`Scene::transparent_background`).
     pub transparent_background: bool,
+    /// Light group (`0..8`) receiving environment/sky radiance.
+    pub env_light_group: u8,
     /// Any material in the scene has `opacity < 1` or an opacity texture (skips `opacityAt` when false).
     pub has_translucent: bool,
 }
@@ -556,13 +558,15 @@ pub fn pack_emitters(scene: &Scene) -> Emitters {
             } else {
                 0.0
             };
+            let group = u32::from(scene.instance_light_group(instance).min(7));
+            let packed_spread_group = cos_half + (group * 2) as f32;
             // Degenerate triangles keep their slot (area 0) so primitive index maps to a record.
             words.extend(a.into_iter().chain(b).chain(c).chain(le));
             words.extend([
                 area,
                 0.0,
                 f32::from_bits(scene.instance_emit_mask(instance)),
-                cos_half,
+                packed_spread_group,
             ]);
         }
     }
@@ -748,6 +752,7 @@ pub struct LightTable {
     pub sky: [f32; 3],
     pub virtual_light: bool,
     pub transparent_background: bool,
+    pub env_light_group: u8,
 }
 
 /// Kind word of the virtual main light in the table: a directional light for the Stylization slot only.
@@ -959,6 +964,7 @@ pub fn pack_lights(scene: &Scene) -> LightTable {
         sky,
         virtual_light: virtual_light.is_some(),
         transparent_background: scene.transparent_background(),
+        env_light_group: scene.env_light_group().min(7),
     }
 }
 
@@ -978,6 +984,7 @@ pub fn scene_info(
         sky: light_table.sky,
         virtual_light: light_table.virtual_light,
         transparent_background: light_table.transparent_background,
+        env_light_group: light_table.env_light_group,
         has_translucent,
     }
 }
@@ -1149,6 +1156,7 @@ pub fn base_params(
     params[107] = 0; // region_y
     params[108] = width; // full_width
     params[109] = height; // full_height
+    params[110] = u32::from(info.env_light_group.min(7));
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();
@@ -1354,6 +1362,7 @@ mod tests {
             virtual_light: false,
             transparent_background: false,
             has_translucent: false,
+            env_light_group: 0,
         };
         let view = View::new(&Camera::default());
         let p = base_params(

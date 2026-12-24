@@ -662,6 +662,15 @@ impl Scene {
         self.lock().set_transparent_background(on);
     }
 
+    /// Assign the environment map / sky to light group `group` (`0..8`, clamped to 7).
+    fn set_env_light_group(&self, group: u8) -> PyResult<()> {
+        if group >= 8 {
+            return Err(value_err("light group must be in 0..8"));
+        }
+        self.lock().set_env_light_group(group);
+        Ok(())
+    }
+
     /// The virtual main light that Toon bands take from the environment map (ADR-0020).
     /// `direction` points toward the light in world space (Y up); `strength` scales the estimate.
     #[pyo3(signature = (virtual_light = true, direction = None, strength = 1.0))]

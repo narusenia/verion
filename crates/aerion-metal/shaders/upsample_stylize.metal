@@ -3294,7 +3294,7 @@ float3 evalStylizePixel_0(uint2 tid_0, uint w_2, uint h_3, uint pixel_0, uint ma
     {
 
 #line 243
-        loadLowSlots_0(loIdx_0 * 65U, fDir_0.w, slotMask_2, &sl_2, &kernelContext_4);
+        loadLowSlots_0(loIdx_0 * 89U, fDir_0.w, slotMask_2, &sl_2, &kernelContext_4);
 
 #line 243
     }

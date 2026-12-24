@@ -3,8 +3,10 @@
 
 use crate::{Adaptive, LightingAovs};
 
+/// Number of per-group radiance AOVs stored after the 4 stylization slots.
+pub const LIGHT_GROUP_COUNT: usize = 8;
 /// Floats per pixel in the lighting buffer; must match `shaders/include/pt_core.slang`.
-pub const LIGHTING_STRIDE: usize = 65;
+pub const LIGHTING_STRIDE: usize = 65 + LIGHT_GROUP_COUNT * 3;
 /// Floats per light slot after the first 17.
 pub const SLOT_WORDS: usize = 12;
 
@@ -133,6 +135,14 @@ pub fn lighting(data: &[f32], inverse: &[f32]) -> LightingAovs {
             .iter()
             .map(|r| if r[16] > 0.0 { r[15] / r[16] } else { 1.0 })
             .collect(),
+        light_groups: std::array::from_fn(|g| {
+            let base = 65 + g * 3;
+            records
+                .iter()
+                .zip(inverse)
+                .map(|(r, inv)| [r[base] * inv, r[base + 1] * inv, r[base + 2] * inv])
+                .collect()
+        }),
     }
 }
 

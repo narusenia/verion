@@ -648,6 +648,7 @@ mod tests {
             light_s: vec![[[0.0; 3]; LIGHT_SLOTS]; 16],
             light_dir: vec![[[0.0; 3]; LIGHT_SLOTS]; 16],
             light_lit: vec![[0.0; LIGHT_SLOTS]; 16],
+            light_groups: std::array::from_fn(|_| vec![[0.0; 3]; 16]),
         };
         l0.direct_diffuse[5] = [1.0, 1.0, 1.0];
         acc.apply_lighting(

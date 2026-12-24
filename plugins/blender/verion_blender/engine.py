@@ -80,6 +80,8 @@ class VerionRenderEngine(bpy.types.RenderEngine):
         for name, chan, n, _key, flag in PASSES:
             if getattr(renderlayer, flag, False):
                 self.register_pass(scene, renderlayer, name, n, chan, "VALUE" if n == 1 else "VECTOR" if chan == "XYZ" else "COLOR")
+        for lg in list(getattr(renderlayer, "lightgroups", ()))[:8]:
+            self.register_pass(scene, renderlayer, f"Combined_{lg.name}", 3, "RGB", "COLOR")
 
     # -- viewport ----------------------------------------------------------------------------------
 
@@ -234,6 +236,8 @@ class VerionRenderEngine(bpy.types.RenderEngine):
                 cfg["lighting_aovs"] = any(p[3] in {"direct_diffuse", "indirect_diffuse", "emission"} for p in need)
             if transparent and sync.catcher_ids():
                 cfg["lighting_aovs"] = True  # the shadow catcher reads the visibility
+            if getattr(layer, "lightgroups", ()):
+                cfg["lighting_aovs"] = True
             job = engine.start(cfg)
             total = cfg["spp"]
             while not job.wait(0.1):
@@ -384,6 +388,13 @@ class VerionRenderEngine(bpy.types.RenderEngine):
                     crypto[f"Crypto{kind}00"] = (4, cryptomatte.layer_pass(ids, names), kind, names)
         arrays = pass_arrays(result, set(passes.keys()), transparent, sync.catcher_ids() if sync else ())
         arrays.update({k: v[:2] for k, v in crypto.items()})
+        if "light_groups" in result:
+            lgs = list(getattr(layer, "lightgroups", ()))[:8]
+            lg_arr = np.asarray(result["light_groups"], dtype=np.float32)
+            for i, lg in enumerate(lgs):
+                pname = f"Combined_{lg.name}"
+                if pname in passes and i < lg_arr.shape[0]:
+                    arrays[pname] = (3, lg_arr[i])
         for name, (_n, arr) in arrays.items():
             if arr.shape[0] == rh and arr.shape[1] == rw:
                 crop = arr

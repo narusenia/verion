@@ -8,7 +8,7 @@ StructuredBuffer<float> albedoDepth;
 StructuredBuffer<uint> materialIds;
 RWStructuredBuffer<uint> ambientSums;
 
-static const uint LIGHTING_STRIDE = 65;
+static const uint LIGHTING_STRIDE = 89;
 
 void atomicAddF32(uint idx, float val)
 {

@@ -55,6 +55,7 @@ struct LightingBuffers {
     transmission: Vec<f32>,
     emission: Vec<f32>,
     visibility: Vec<f32>,
+    light_groups: [Vec<f32>; verion_gpu::readback::LIGHT_GROUP_COUNT],
 }
 
 pub struct VerionFrame {
@@ -90,6 +91,7 @@ impl VerionFrame {
             transmission: flat3(&l.transmission),
             emission: flat3(&l.emission),
             visibility: l.visibility,
+            light_groups: std::array::from_fn(|g| flat3(&l.light_groups[g])),
         });
         Self {
             width: f.width,
@@ -1242,4 +1244,74 @@ pub unsafe extern "C" fn verion_frame_visibility(frame: *const VerionFrame) -> *
             .as_ref()
             .map_or(ptr::null(), |l| l.visibility.as_ptr())
     }
+}
+
+/// Returns RGB `(height, width, 3)` radiance for light group `group` (`0..8`), or `NULL`.
+///
+/// # Safety
+/// `frame` must be `NULL` or a valid `VerionFrame` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_frame_light_group(
+    frame: *const VerionFrame,
+    group: u32,
+) -> *const f32 {
+    if frame.is_null() || group as usize >= verion_gpu::readback::LIGHT_GROUP_COUNT {
+        ptr::null()
+    } else {
+        // SAFETY: `frame` is non-null and `group` is in bounds.
+        unsafe { &*frame }
+            .lighting
+            .as_ref()
+            .map_or(ptr::null(), |l| l.light_groups[group as usize].as_ptr())
+    }
+}
+
+/// Computes the Cryptomatte v1.2 float32 ID hash for a NUL-terminated UTF-8 `name`.
+///
+/// # Safety
+/// `name` must be a valid NUL-terminated UTF-8 string (returns `0.0` if `NULL`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_cryptomatte_hash(name: *const c_char) -> f32 {
+    if name.is_null() {
+        return 0.0;
+    }
+    match unsafe { cstr_to_str(name, "name") } {
+        Ok(s) => verion_render_io::cryptomatte::hash_float(s),
+        Err(_) => 0.0,
+    }
+}
+
+/// Builds a 4-channel float32 Cryptomatte rank-0 buffer (`pixel_count * 4` floats) from 1-based
+/// `ids` and `names`.
+///
+/// # Safety
+/// `ids` (`pixel_count`), `names` (`name_count` valid UTF-8 strings), and `out_rgba` (`pixel_count * 4`)
+/// must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_cryptomatte_layer(
+    ids: *const u32,
+    pixel_count: usize,
+    names: *const *const c_char,
+    name_count: usize,
+    out_rgba: *mut f32,
+) -> VerionStatus {
+    run_ffi(|| {
+        if out_rgba.is_null() && pixel_count > 0 {
+            return Err(ApiError::null("out_rgba"));
+        }
+        let id_slice = unsafe { crate::types::slice_from_raw(ids, pixel_count, "ids") }?;
+        let name_ptrs = unsafe { crate::types::slice_from_raw(names, name_count, "names") }?;
+        let mut owned = Vec::with_capacity(name_count);
+        for &p in name_ptrs {
+            owned.push(unsafe { cstr_to_str(p, "name") }?);
+        }
+        let layer = verion_render_io::cryptomatte::build_layer(id_slice, &owned);
+        if pixel_count > 0 {
+            let dst = unsafe { std::slice::from_raw_parts_mut(out_rgba, pixel_count * 4) };
+            for (i, px) in layer.iter().enumerate() {
+                dst[4 * i..4 * i + 4].copy_from_slice(px);
+            }
+        }
+        Ok(())
+    })
 }

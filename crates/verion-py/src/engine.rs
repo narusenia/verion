@@ -737,6 +737,12 @@ impl Job {
             put(py, &d, "transmission", flat3(&l.transmission), &[h, w, 3])?;
             put(py, &d, "emission", flat3(&l.emission), &[h, w, 3])?;
             put(py, &d, "visibility", l.visibility.clone(), &[h, w])?;
+            let lg_flat: Vec<f32> = l
+                .light_groups
+                .iter()
+                .flat_map(|g| g.iter().flatten().copied())
+                .collect();
+            put(py, &d, "light_groups", lg_flat, &[8, h, w, 3])?;
         }
         let info = PyDict::new(py);
         info.set_item("samples", f.samples)?;

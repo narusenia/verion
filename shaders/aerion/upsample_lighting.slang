@@ -3,7 +3,7 @@
 // resolution, bilaterally lifts them onto native resolution using native G-Buffer guides, and
 // writes native beauty + (when stylized) Verion-compatible 65-float LightingAovs.
 
-static const uint LIGHTING_STRIDE = 65u;
+static const uint LIGHTING_STRIDE = 89u;
 
 // Params (8 words):
 // 0 outW, 1 outH, 2 lowW, 3 lowH, 4 write_lighting, 5 active_slot_mask, 6 skip_beauty,

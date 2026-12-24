@@ -721,6 +721,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                             for s in &mut acc_l.light_s {
                                 scale3(s);
                             }
+                            for g in &mut acc_l.light_groups {
+                                scale3(g);
+                            }
                             lighting_sum = Some(acc_l);
                         }
                         Some(acc_l) => {
@@ -740,6 +743,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                                 add3(d, s);
                             }
                             for (d, s) in acc_l.light_s.iter_mut().zip(&sub_l.light_s) {
+                                add3(d, s);
+                            }
+                            for (d, s) in acc_l.light_groups.iter_mut().zip(&sub_l.light_groups) {
                                 add3(d, s);
                             }
                         }
@@ -771,6 +777,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                 }
                 for s in &mut acc_l.light_s {
                     scale3(s);
+                }
+                for g in &mut acc_l.light_groups {
+                    scale3(g);
                 }
             }
             // Restore scene to the shutter-center time `time_s` for center-aligned AOVs & next frame.
@@ -915,6 +924,8 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
                     emission: &l.emission,
                     visibility: &l.visibility,
                 }),
+                light_groups: lighting.as_ref().map(|l| &l.light_groups),
+                cryptomatte: &[],
             },
             info: RenderInfo {
                 physical: args.mode.physical(),

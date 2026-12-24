@@ -321,6 +321,8 @@ pub struct LightingAovs {
     /// Per light slot: share of the slot's contribution that is not shadowed, 0 to 1 (0 where the
     /// slot's light never reaches the pixel). The visibility that goes with `light_s`.
     pub light_lit: Vec<[f32; LIGHT_SLOTS]>,
+    /// Per-light-group radiance AOVs (`0..8`) for compositing light relighting.
+    pub light_groups: [Vec<[f32; 3]>; readback::LIGHT_GROUP_COUNT],
 }
 
 impl LightingAovs {

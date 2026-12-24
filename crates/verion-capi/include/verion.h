@@ -572,6 +572,36 @@ const float *verion_frame_emission(const struct VerionFrame *frame);
 const float *verion_frame_visibility(const struct VerionFrame *frame);
 
 /**
+ * Returns RGB `(height, width, 3)` radiance for light group `group` (`0..8`), or `NULL`.
+ *
+ * # Safety
+ * `frame` must be `NULL` or a valid `VerionFrame` pointer.
+ */
+const float *verion_frame_light_group(const struct VerionFrame *frame, uint32_t group);
+
+/**
+ * Computes the Cryptomatte v1.2 float32 ID hash for a NUL-terminated UTF-8 `name`.
+ *
+ * # Safety
+ * `name` must be a valid NUL-terminated UTF-8 string (returns `0.0` if `NULL`).
+ */
+float verion_cryptomatte_hash(const char *name);
+
+/**
+ * Builds a 4-channel float32 Cryptomatte rank-0 buffer (`pixel_count * 4` floats) from 1-based
+ * `ids` and `names`.
+ *
+ * # Safety
+ * `ids` (`pixel_count`), `names` (`name_count` valid UTF-8 strings), and `out_rgba` (`pixel_count * 4`)
+ * must be valid pointers.
+ */
+enum VerionStatus verion_cryptomatte_layer(const uint32_t *ids,
+                                           size_t pixel_count,
+                                           const char *const *names,
+                                           size_t name_count,
+                                           float *out_rgba);
+
+/**
  * Creates an empty `VerionScene`.
  *
  * # Safety
@@ -858,6 +888,14 @@ enum VerionStatus verion_scene_set_light_radius_and_group(struct VerionScene *sc
  * `scene` must be a valid `VerionScene` pointer.
  */
 enum VerionStatus verion_scene_set_transparent_background(struct VerionScene *scene, bool on);
+
+/**
+ * Assigns environment / sky lighting to light group `group` (`0..8`).
+ *
+ * # Safety
+ * `scene` must be a valid `VerionScene` pointer.
+ */
+enum VerionStatus verion_scene_set_env_light_group(struct VerionScene *scene, uint8_t group);
 
 /**
  * Configures the virtual main light used by Toon stylization.

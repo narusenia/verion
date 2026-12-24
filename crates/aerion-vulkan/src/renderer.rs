@@ -34,7 +34,7 @@ const CULL_PARAM_WORDS: usize = 48;
 const RESOLVE_PARAM_WORDS: usize = 60;
 const GI_PARAM_WORDS: usize = 60;
 const GI_HASH_CAPACITY: u32 = 262_144;
-const LIGHTING_STRIDE: usize = 65;
+const LIGHTING_STRIDE: usize = 89;
 
 const SSBO_RW: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(
     vk::BufferUsageFlags::STORAGE_BUFFER.as_raw()

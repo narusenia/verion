@@ -12,7 +12,7 @@
 static const float PI = 3.14159265358979323846;
 static const uint SHEEN_ALBEDO_BASE = GGX_ALBEDO_N * GGX_ALBEDO_N;
 static const uint ALBEDO_WORDS = 1024u + 256u + 4608u;
-static const uint LIGHTING_STRIDE = 65u;
+static const uint LIGHTING_STRIDE = 89u;
 static const uint SLOT_WORDS = 12u;
 static const uint INVALID_VIS = 0xFFFFFFFFu;
 
@@ -232,8 +232,12 @@ float2 clampBary(float2 b)
 float albedoAt(uint i) { return asfloat(lights[params[5u] * 20u + i]); }
 uint recvMask(uint inst) { return lights[params[5u] * 20u + ALBEDO_WORDS + 2u * inst]; }
 
-float areaSpreadFactor(float cosOut, float cosHalf)
+uint emitterLightGroup(float packed) { return uint(floor(max(packed, 0.0) * 0.5)) & 7u; }
+float emitterSpreadCos(float packed) { return packed - float(emitterLightGroup(packed) * 2u); }
+
+float areaSpreadFactor(float cosOut, float packed)
 {
+    float cosHalf = emitterSpreadCos(packed);
     if (cosHalf <= 0.0)
         return 1.0;
     if (cosOut <= cosHalf)
@@ -598,7 +602,8 @@ void writeLightingFull(
     float visLit,
     float visTotal,
     SlotAccum slots[4],
-    uint slotMask)
+    uint slotMask,
+    float3 lightGroups[8])
 {
     uint lo = LIGHTING_STRIDE * pixel;
     lightingOut[lo] = directDiffuse.x;
@@ -635,6 +640,13 @@ void writeLightingFull(
         lightingOut[o + 9u] = slots[slot].wdWi.y;
         lightingOut[o + 10u] = slots[slot].wdWi.z;
         lightingOut[o + 11u] = slots[slot].wdLit;
+    }
+    for (uint g = 0u; g < 8u; g++)
+    {
+        uint go = lo + 65u + g * 3u;
+        lightingOut[go] = lightGroups[g].x;
+        lightingOut[go + 1u] = lightGroups[g].y;
+        lightingOut[go + 2u] = lightGroups[g].z;
     }
 }
 
@@ -1140,6 +1152,9 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float visLit = 0.0;
     float visTotal = 0.0;
     SlotAccum slots[4];
+    float3 lightGroups[8];
+    for (uint g = 0u; g < 8u; g++)
+        lightGroups[g] = float3(0.0);
     if (writeLightingCompiled)
     {
         for (uint k = 0u; k < 4u; k++)
@@ -1249,6 +1264,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             {
                 directDiffuse += cd * tr;
                 specular += cs * tr;
+                if (writeLightingCompiled && writeLighting)
+                    lightGroups[lights[o + 17u] & 7u] += (cd + cs) * tr;
             }
             if (writeLightingCompiled && writeLighting && c > 0.0)
             {
@@ -1308,6 +1325,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                         {
                             directDiffuse += cd * tr;
                             specular += cs * tr;
+                            if (writeLightingCompiled && writeLighting)
+                                lightGroups[emitterLightGroup(emitters[e + 15u])] += (cd + cs) * tr;
                         }
                         if (writeLightingCompiled && writeLighting)
                         {
@@ -1364,6 +1383,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                     {
                         directDiffuse += cd * tr;
                         specular += cs * tr;
+                        if (writeLightingCompiled && writeLighting)
+                            lightGroups[emitterLightGroup(emitters[e + 15u])] += (cd + cs) * tr;
                     }
                     if (writeLightingCompiled && writeLighting)
                     {
@@ -1391,6 +1412,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         float3 kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSel);
         indirectDiffuse += envScale * kD * albedo * envDiff;
         specular += envScale * kS * envSpec;
+        if (writeLightingCompiled && writeLighting)
+            lightGroups[0u] += envScale * (kD * albedo * envDiff + kS * envSpec);
     }
 
     // 4. Noise-free multi-layer alpha compositing + Beer-Lambert water depth absorption via hardware
@@ -1430,7 +1453,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         {
             for (uint sli = 0u; sli < lightCount; sli++)
             {
-                uint so = sli * 16u;
+                uint so = sli * 20u;
                 if (lights[so] == 1u)
                 {
                     float3 sWi = -normalize(float3(asfloat(lights[so + 5u]), asfloat(lights[so + 6u]), asfloat(lights[so + 7u])));
@@ -1787,6 +1810,6 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     if (writeLightingCompiled && writeLighting)
     {
         uint slotMask = (params[47u] >> 8u) & 0xFu;
-        writeLightingFull(pixel, directDiffuse, indirectDiffuse, specular, emission, visLit, visTotal, slots, slotMask);
+        writeLightingFull(pixel, directDiffuse, indirectDiffuse, specular, emission, visLit, visTotal, slots, slotMask, lightGroups);
     }
 }

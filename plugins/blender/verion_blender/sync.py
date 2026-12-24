@@ -247,7 +247,7 @@ class Sync:
         self.world_desc = world_mod.describe(scene.world, self.warn)
         self.world_light = world_mod.apply(self.scene, self.world_desc, self.warn, {})
         stylization.apply_world(self.scene, scene.world)
-        self.apply_light_extras()
+        self.apply_light_extras(depsgraph)
         cam_ob = cam_ob or scene.camera
         if not with_camera:
             pass  # the viewport sets the camera from the 3D view
@@ -295,13 +295,24 @@ class Sync:
         walk(collection, None)
         return inc, exc
 
-    def apply_light_extras(self):
-        """Light linking (receivers, up to 31 linked lights) and IES profiles of the punctual lights.
+    def apply_light_extras(self, depsgraph=None):
+        """Light linking (receivers, up to 31 linked lights), light groups (up to 8), and IES profiles.
 
         A linked light gets one group bit; an instance carries the bits of the lights that shine on
         it. Unlinked lights use bit 31, which every instance has. An area light emits as its own bit.
         Blocker collections are not supported."""
         UNLINKED = 0x80000000
+        group_map = {}
+        if depsgraph is not None:
+            lgs = getattr(depsgraph.view_layer, "lightgroups", ())
+            for i, lg in enumerate(lgs):
+                if i < 8:
+                    group_map[lg.name] = i
+                elif i == 8:
+                    self.warn("Light groups support up to 8 groups; additional groups map to group 0")
+            world = getattr(depsgraph.scene, "world", None)
+            wlg = getattr(world, "lightgroup", "") if world is not None else ""
+            self.scene.set_env_light_group(group_map.get(wlg, 0))
         masks = {}
         bit = 0
         for key, rec in self.lights.items():
@@ -325,19 +336,28 @@ class Sync:
                     if (name in inc) if inc else (name not in exc):
                         m |= lbit
                 inst_mask[idx] = m
+                olg = getattr(ob.original, "lightgroup", "")
+                if olg:
+                    self.scene.set_instance_light_group(idx, group_map.get(olg, 0))
         for idx, m in inst_mask.items():
             self.scene.set_instance_light_mask(idx, m)
         for key, rec in self.lights.items():
-            if rec[0] == "area" and key in masks:
-                self.scene.set_instance_emit_mask(rec[2][2], masks[key][0])
+            if rec[0] == "area":
+                if key in masks:
+                    self.scene.set_instance_emit_mask(rec[2][2], masks[key][0])
+                ob = self.light_obs[key]
+                olg = getattr(ob.original, "lightgroup", "")
+                self.scene.set_instance_light_group(rec[2][2], group_map.get(olg, 0))
         for key, rec in self.lights.items():
             if rec[0] != "punctual":
                 continue
             ob = self.light_obs[key]
             extra = lights.ies(ob, self.warn)
+            olg = getattr(ob.original, "lightgroup", "")
             kw = dict(
                 link_mask=masks[key][0] if key in masks else UNLINKED,
                 radius=lights.light_radius(ob),
+                light_group=group_map.get(olg, 0),
             )
             if extra is not None:
                 kw["ies"], kw["frame"] = extra
@@ -417,7 +437,7 @@ class Sync:
                 for idx, mesh, slot, _ in self.instances[key]:
                     self.scene.set_instance(idx, mesh, self.slot_material(ob, slot), mat)
                     self.scene.set_instance_flags(idx, flags)
-        self.apply_light_extras()
+        self.apply_light_extras(depsgraph)
         if self.camera is not None:
             cam_ob, w, h = self.camera
             self.set_camera(depsgraph, cam_ob, w, h)

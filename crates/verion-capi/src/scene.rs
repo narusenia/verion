@@ -979,6 +979,23 @@ pub unsafe extern "C" fn verion_scene_set_transparent_background(
     })
 }
 
+/// Assigns environment / sky lighting to light group `group` (`0..8`).
+///
+/// # Safety
+/// `scene` must be a valid `VerionScene` pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_scene_set_env_light_group(
+    scene: *mut VerionScene,
+    group: u8,
+) -> VerionStatus {
+    run_ffi(|| {
+        // SAFETY: `scene` is checked.
+        let s_ref = unsafe { scene_ref(scene) }?;
+        s_ref.lock().set_env_light_group(group);
+        Ok(())
+    })
+}
+
 /// Configures the virtual main light used by Toon stylization.
 ///
 /// # Safety
