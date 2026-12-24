@@ -1954,3 +1954,86 @@ fn camera_motion_blur_averages_across_the_shutter_interval() {
         "center pixel should blur to ~0.5 across x=[-0.5, +0.5], got {center}"
     );
 }
+
+#[test]
+fn rough_transmission_receives_direct_delta_light_nee() {
+    let Some(ctx) = context() else { return };
+    // Frosted glass plane at z = 0, directional light behind it shining toward +z, camera at z = 3.
+    // Without delta-light transmission NEE, a point/directional light has zero probability of being
+    // hit by BSDF refraction sampling and renders completely black.
+    let mut s = Scene::new();
+    let mesh = s.add_mesh(plane(5.0, 0.0));
+    let mat = s.add_material(bsdf(BaseBsdf {
+        base_color: [1.0; 3],
+        roughness: 0.4,
+        transmission: 1.0,
+        ior: 1.5,
+        ..BaseBsdf::default()
+    }));
+    s.add_instance(Instance {
+        mesh,
+        material: mat,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_light(Light::Directional {
+        direction: [0.0, 0.0, 1.0],
+        color: [1.0; 3],
+        intensity: 4.0,
+    });
+    s.set_camera(camera_at_z(3.0));
+    let img = Renderer::new(&ctx, &s).unwrap().render(33, 33, 16).unwrap();
+    let center = img[16 * 33 + 16][0];
+    assert!(
+        center > 0.25 && center.is_finite(),
+        "expected backlit rough glass to transmit directional light via NEE, got {center}"
+    );
+}
+
+#[test]
+fn opaque_dielectric_multiscatter_conserves_white_furnace() {
+    let Some(ctx) = context() else { return };
+    let base = BaseBsdf {
+        base_color: [1.0; 3],
+        roughness: 1.0,
+        ior: 1.5,
+        ..BaseBsdf::default()
+    };
+    let on = sphere_furnace_with(&ctx, base.clone(), true);
+    let off = sphere_furnace_with(&ctx, base, false);
+    assert!(
+        on > 0.99 && on < 1.01,
+        "opaque dielectric multiscatter furnace expected ~1.0, got {on} (off={off})"
+    );
+    assert!(
+        on > off + 0.015,
+        "expected multiscatter to restore rough dielectric energy loss: on={on} off={off}"
+    );
+}
+
+#[test]
+fn scale_invariant_ray_offset_handles_macro_and_landscape_scales() {
+    let Some(ctx) = context() else { return };
+    for scale in [1.0e-3f32, 1.0e3f32] {
+        let mut s = Scene::new();
+        let floor = s.add_mesh(plane(5.0 * scale, 0.0));
+        let mat = s.add_material(material([1.0; 3], [0.0; 3]));
+        s.add_instance(Instance {
+            mesh: floor,
+            material: mat,
+            transform: IDENTITY,
+        })
+        .unwrap();
+        s.add_light(Light::Directional {
+            direction: [0.0, 0.0, -1.0],
+            color: [1.0; 3],
+            intensity: std::f32::consts::PI,
+        });
+        s.set_camera(camera_at_z(3.0 * scale));
+        let got = center_pixel(&ctx, &s);
+        assert!(
+            (got - 1.0).abs() < 0.02,
+            "scale {scale}: expected 1.0 with zero self-intersection, got {got}"
+        );
+    }
+}

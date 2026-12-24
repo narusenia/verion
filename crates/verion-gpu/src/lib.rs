@@ -257,7 +257,7 @@ impl Adaptive {
     /// Whether a pixel with `n` samples, luminance sum `s` and square sum `s2` takes more samples.
     /// Mirrors `pixelActive` in `shaders/include/pt_core.slang`.
     pub fn active(&self, n: f32, s: f32, s2: f32) -> bool {
-        if n < self.min_spp as f32 {
+        if self.threshold <= 0.0 || n < self.min_spp as f32 {
             return true;
         }
         let mean = s / n;

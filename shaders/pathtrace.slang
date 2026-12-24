@@ -18,10 +18,11 @@ void pathtrace(uint3 tid : SV_DispatchThreadID)
     {
         if (params[32] != 0 && !pixelActive(pixel))
             break; // adaptive sampling: converged
-        PathState st = generatePathFor(tid.x, tid.y, params[6] + k);
+        uint sampleIdx = params[6] + k;
+        PathState st = generatePathFor(tid.x, tid.y, sampleIdx);
         for (uint depth = 0; depth < params[7]; depth++)
         {
-            if (!shadePath(st, traceClosest(st.org, st.dir), depth, pixel))
+            if (!shadePath(st, traceClosest(st.org, st.dir), depth, pixel, sampleIdx))
                 break;
         }
         finishPathInto(st, pixel, accRad);

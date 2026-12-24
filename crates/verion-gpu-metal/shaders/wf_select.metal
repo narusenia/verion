@@ -13,42 +13,54 @@ struct KernelContext_0
 };
 
 
-#line 100 "shaders/include/pt_core.slang"
+#line 124 "shaders/include/pt_core.slang"
 float pf_0(uint i_0, KernelContext_0 thread* kernelContext_0)
 {
 
-#line 100
+#line 124
     return (as_type<float>((kernelContext_0->params_0[i_0])));
 }
 
 
-#line 2174
+#line 2303
 bool pixelActive_0(uint p_0, KernelContext_0 thread* kernelContext_1)
 {
-    uint _S1 = 3U * p_0;
 
-#line 2176
-    float device* _S2 = kernelContext_1->pixelStats_0+_S1;
+#line 2303
+    float _S1 = pf_0(33U, kernelContext_1);
 
-#line 2176
-    float n_0 = *_S2;
-    if((*_S2) < float(kernelContext_1->params_0[int(34)]))
+    if(_S1 <= 0.0f)
     {
 
-#line 2178
+#line 2306
         return true;
     }
 
-#line 2179
-    float mean_0 = *(kernelContext_1->pixelStats_0+(_S1 + 1U)) / n_0;
+#line 2307
+    uint _S2 = 3U * p_0;
 
-    float _S3 = sqrt(max(*(kernelContext_1->pixelStats_0+(_S1 + 2U)) / n_0 - mean_0 * mean_0, 0.0f) * n_0 / (n_0 - 1.0f) / n_0);
+#line 2307
+    float device* _S3 = kernelContext_1->pixelStats_0+_S2;
 
-#line 2181
-    float _S4 = pf_0(33U, kernelContext_1);
+#line 2307
+    float n_0 = *_S3;
+    if((*_S3) < float(kernelContext_1->params_0[int(34)]))
+    {
 
-#line 2181
-    return _S3 > (_S4 * max(mean_0, 0.05000000074505806f));
+#line 2309
+        return true;
+    }
+
+#line 2310
+    float mean_0 = *(kernelContext_1->pixelStats_0+(_S2 + 1U)) / n_0;
+
+    float _S4 = sqrt(max(*(kernelContext_1->pixelStats_0+(_S2 + 2U)) / n_0 - mean_0 * mean_0, 0.0f) * n_0 / (n_0 - 1.0f) / n_0);
+
+#line 2312
+    float _S5 = pf_0(33U, kernelContext_1);
+
+#line 2312
+    return _S4 > (_S5 * max(mean_0, 0.05000000074505806f));
 }
 
 
@@ -71,17 +83,17 @@ bool pixelActive_0(uint p_0, KernelContext_0 thread* kernelContext_1)
 #line 7
     (&kernelContext_2)->queueOut_0 = queueOut_1;
 
-    uint _S5 = tid_0.x;
+    uint _S6 = tid_0.x;
 
 #line 9
-    bool _S6;
+    bool _S7;
 
 #line 9
-    if(_S5 >= params_1[int(0)])
+    if(_S6 >= params_1[int(0)])
     {
 
 #line 9
-        _S6 = true;
+        _S7 = true;
 
 #line 9
     }
@@ -89,13 +101,13 @@ bool pixelActive_0(uint p_0, KernelContext_0 thread* kernelContext_1)
     {
 
 #line 9
-        _S6 = (tid_0.y) >= ((&kernelContext_2)->params_0)[int(1)];
+        _S7 = (tid_0.y) >= ((&kernelContext_2)->params_0)[int(1)];
 
 #line 9
     }
 
 #line 9
-    if(_S6)
+    if(_S7)
     {
 
 #line 10
@@ -103,11 +115,11 @@ bool pixelActive_0(uint p_0, KernelContext_0 thread* kernelContext_1)
     }
 
 #line 11
-    uint p_1 = tid_0.y * (&kernelContext_2)->params_0[int(0)] + _S5;
+    uint p_1 = tid_0.y * (&kernelContext_2)->params_0[int(0)] + _S6;
 
 #line 11
-    bool _S7 = pixelActive_0(p_1, &kernelContext_2);
-    if(_S7)
+    bool _S8 = pixelActive_0(p_1, &kernelContext_2);
+    if(_S8)
     {
 
         uint slot_0 = atomic_fetch_add_explicit(((atomic_uint device*)((&kernelContext_2)->counts_0+int(0))), 1U, memory_order_relaxed);
