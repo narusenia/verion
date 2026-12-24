@@ -81,6 +81,7 @@ pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
         }
         let width_alpha = eff_w.clamp(0.0, 1.0);
         let search_w = eff_w.max(1.0);
+        let search_w2 = search_w * search_w;
         let sm = style.smoothness;
         let max_d = search_w + sm;
         let max_d2 = max_d * max_d;
@@ -114,36 +115,56 @@ pub fn outline(materials: &[Material], f: &PostFrame, beauty: &mut [[f32; 3]]) {
                 if nx < 0 || (nx as usize) >= f.width {
                     continue;
                 }
-                let d = d2.sqrt();
-                let w_rad = if sm > 0.0 {
-                    ((max_d - d) / sm).clamp(0.0, 1.0)
-                } else {
-                    (d <= search_w) as u8 as f32
-                };
-                if w_rad <= 0.0 {
-                    continue;
-                }
-                let j = ny as usize * f.width + nx as usize;
-                let e_sil = (f.material_id[j] == 0) as u8 as f32;
-                let rel = (f.depth[j] - my_depth) / my_depth.max(1.0e-6);
-                let e_depth = if sm > 0.0 {
-                    let band = (style.depth_threshold * sm).max(1.0e-4);
-                    super::smoothstep(style.depth_threshold, style.depth_threshold + band, rel)
-                } else {
-                    (rel > style.depth_threshold) as u8 as f32
-                };
-                let e_crease = if f.object_id[j] == f.object_id[i] {
-                    let cos = (0..3).map(|c| f.normal[i][c] * f.normal[j][c]).sum::<f32>();
-                    if sm > 0.0 {
-                        let band = 0.15 * sm;
-                        super::smoothstep(min_cos, min_cos - band, cos)
-                    } else {
-                        (cos < min_cos) as u8 as f32
+                let w_rad = if d2 <= search_w2 {
+                    1.0
+                } else if sm > 0.0 {
+                    let w = ((max_d - d2.sqrt()) / sm).clamp(0.0, 1.0);
+                    if w <= 0.0 {
+                        continue;
                     }
+                    w
                 } else {
-                    0.0
+                    continue;
                 };
-                let e = e_sil.max(e_depth).max(e_crease) * w_rad;
+                let j = ny as usize * f.width + nx as usize;
+                let n_mat = f.material_id[j];
+                let e = if n_mat == 0 {
+                    w_rad
+                } else {
+                    let rel = (f.depth[j] - my_depth) / my_depth.max(1.0e-6);
+                    let e_depth = if sm > 0.0 {
+                        let band = (style.depth_threshold * sm).max(1.0e-4);
+                        super::smoothstep(style.depth_threshold, style.depth_threshold + band, rel)
+                    } else {
+                        (rel > style.depth_threshold) as u8 as f32
+                    };
+                    let e_mat = if style.material_boundary && n_mat != id && e_depth < 1.0 {
+                        let n_has_outline = mat_styles
+                            .get(n_mat as usize - 1)
+                            .and_then(|o| *o)
+                            .is_some();
+                        if rel > 0.005 || (rel.abs() <= 0.005 && (id > n_mat || !n_has_outline)) {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    };
+                    let e_max = e_depth.max(e_mat);
+                    let e_crease = if e_max < 1.0 && f.object_id[j] == f.object_id[i] {
+                        let cos = (0..3).map(|c| f.normal[i][c] * f.normal[j][c]).sum::<f32>();
+                        if sm > 0.0 {
+                            let band = 0.15 * sm;
+                            super::smoothstep(min_cos, min_cos - band, cos)
+                        } else {
+                            (cos < min_cos) as u8 as f32
+                        }
+                    } else {
+                        0.0
+                    };
+                    e_max.max(e_crease) * w_rad
+                };
                 edge_alpha = edge_alpha.max(e);
                 if edge_alpha >= 1.0 {
                     break 'scan;
@@ -963,5 +984,21 @@ mod tests {
             max_err < 1e-5,
             "separable bloom diverged from 2D Gaussian: max_err={max_err}"
         );
+    }
+
+    #[test]
+    fn material_boundary_outline_draws_single_sided_seam_at_equal_depth() {
+        let mut st = style(1.0);
+        st.smoothness = 0.0;
+        let off = [material(1.0, st), material(1.0, st)];
+        let m1 = (1.0, 1, 0.0, 1);
+        let m2 = (1.0, 1, 0.0, 2);
+        // With material_boundary = false, coplanar different materials have no seam line.
+        assert_eq!(run(&off, &[m1, m1, m2, m2], 1.0), [1.0; 4]);
+
+        st.material_boundary = true;
+        let on = [material(1.0, st), material(1.0, st)];
+        // With material_boundary = true, single-sided tie-breaker draws a 1px crisp line on id=2 (index 2).
+        assert_eq!(run(&on, &[m1, m1, m2, m2], 1.0), [1.0, 1.0, 0.0, 1.0]);
     }
 }

@@ -502,6 +502,7 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
             float sm = asfloat(stylizeHeaders[ho + 15]);
             float distFade = asfloat(stylizeHeaders[ho + 16]);
             uint maskSlot = stylizeHeaders[ho + 17];
+            bool matBoundary = stylizeHeaders[ho + 19] != 0u;
             float myDepth = albedoDepth[4 * pixel + 3];
             float effW = lineW;
             if (distFade > 0.0 && myDepth > 0.0)
@@ -516,6 +517,7 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
             {
                 float widthAlpha = clamp(effW, 0.0, 1.0);
                 float searchW = max(effW, 1.0);
+                float searchW2 = searchW * searchW;
                 float maxD = searchW + sm;
                 float maxD2 = maxD * maxD;
                 int r = int(ceil(maxD));
@@ -543,10 +545,21 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
                         int nx = int(tid.x) + dx;
                         if (nx < 0 || nx >= int(w))
                             continue;
-                        float d = sqrt(d2);
-                        float wRad = sm > 0.0 ? clamp((maxD - d) / sm, 0.0, 1.0) : (d <= searchW ? 1.0 : 0.0);
-                        if (wRad <= 0.0)
+                        float wRad;
+                        if (d2 <= searchW2)
+                        {
+                            wRad = 1.0;
+                        }
+                        else if (sm > 0.0)
+                        {
+                            wRad = clamp((maxD - sqrt(d2)) / sm, 0.0, 1.0);
+                            if (wRad <= 0.0)
+                                continue;
+                        }
+                        else
+                        {
                             continue;
+                        }
                         uint j = uint(ny) * w + uint(nx);
                         uint nMat = materialIds[j];
                         float e;
@@ -561,8 +574,17 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
                             float eDepth = sm > 0.0
                                 ? smoothstepRust(depthThresh, depthThresh + max(depthThresh * sm, 1.0e-4), rel)
                                 : (rel > depthThresh ? 1.0 : 0.0);
+                            float eMat = 0.0;
+                            if (matBoundary && nMat != id && eDepth < 1.0)
+                            {
+                                bool nHasOutline = nMat <= stylizeParams[21]
+                                    && stylizeHeaders[(nMat - 1u) * HEADER_WORDS + 8] != 0u;
+                                if (rel > 0.005 || (abs(rel) <= 0.005 && (id > nMat || !nHasOutline)))
+                                    eMat = 1.0;
+                            }
+                            float eMax = max(eDepth, eMat);
                             float eCrease = 0.0;
-                            if (eDepth < 1.0 && objectIds[j] == myObj)
+                            if (eMax < 1.0 && objectIds[j] == myObj)
                             {
                                 float3 nN = float3(normals[3 * j], normals[3 * j + 1], normals[3 * j + 2]);
                                 float ndot = dot(myN, nN);
@@ -570,7 +592,7 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
                                     ? smoothstepRust(minCos, minCos - 0.15 * sm, ndot)
                                     : (ndot < minCos ? 1.0 : 0.0);
                             }
-                            e = max(eDepth, eCrease) * wRad;
+                            e = max(eMax, eCrease) * wRad;
                         }
                         edgeAlpha = max(edgeAlpha, e);
                         if (edgeAlpha >= 1.0)

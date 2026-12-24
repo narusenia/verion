@@ -212,6 +212,8 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
                     rec[5] = rim.feather.to_bits();
                     rec[6] = rim.follow_light.to_bits();
                     rec[7] = rim.strength.to_bits();
+                    rec[8] = rim.depth_width.to_bits();
+                    rec[9] = rim.depth_threshold.to_bits();
                     layer_flags |= (1 << 0) | (1 << 1) | (1 << 3) | (1 << 5);
                 }
                 StylizationLayer::MatCap(mc) => {
@@ -325,6 +327,7 @@ pub fn pack_stylize(scene: &Scene) -> PackedStylize {
             h[15] = st.smoothness.to_bits();
             h[16] = st.distance_fade.to_bits();
             h[17] = st.width_mask.map_or(0, &mut add_image);
+            h[19] = u32::from(st.material_boundary);
         }
         h[18] = layer_flags;
         headers.extend_from_slice(&h);

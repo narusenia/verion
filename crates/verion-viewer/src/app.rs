@@ -1142,6 +1142,7 @@ impl App {
                             light_lit: &l.light_lit,
                             normal: &self.normals,
                             albedo: &self.aov.albedo,
+                            depth: &self.aov.depth,
                             material_id: &self.aov.material_id,
                             uv: &self.aov.uv,
                             face_sdf: &self.aov.face_sdf,

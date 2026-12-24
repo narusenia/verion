@@ -122,6 +122,7 @@ pub fn finish(
                 light_lit: &l.light_lit,
                 normal: normals,
                 albedo: &aov.albedo,
+                depth: &aov.depth,
                 material_id: &aov.material_id,
                 uv: &aov.uv,
                 face_sdf: &aov.face_sdf,

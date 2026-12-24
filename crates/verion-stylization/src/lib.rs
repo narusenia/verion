@@ -180,6 +180,15 @@ pub fn stylize(layers: &[StylizationLayer], p: &PixelInput) -> [f32; 3] {
 /// `stylize` with the scene's images (`Scene::images`) for the layers that sample one; a layer
 /// whose image is not in `images` is skipped.
 pub fn stylize_with(layers: &[StylizationLayer], p: &PixelInput, images: &[Image]) -> [f32; 3] {
+    stylize_with_depth(layers, p, images, None)
+}
+
+fn stylize_with_depth(
+    layers: &[StylizationLayer],
+    p: &PixelInput,
+    images: &[Image],
+    depth_ctx: Option<(&[f32], usize, usize, usize)>,
+) -> [f32; 3] {
     let hybrid = hybrid_of(layers);
     let mut diffuse = p.direct_diffuse;
     // `gi` flattens the indirect diffuse toward a uniform ambient fill before the layers grade it.
@@ -238,7 +247,7 @@ pub fn stylize_with(layers: &[StylizationLayer], p: &PixelInput, images: &[Image
                 indirect = mix(indirect, ind);
             }
             StylizationLayer::RimLight(rim) => {
-                let r = rim_light(rim, p);
+                let r = rim_light_with_depth(rim, p, depth_ctx);
                 added = std::array::from_fn(|i| added[i] + r[i]);
             }
             StylizationLayer::MatCap(mc) => {
@@ -424,17 +433,64 @@ pub fn stylized_specular_with(sp: &StylizedSpecular, p: &PixelInput, images: &[I
 /// camera, weighted per light slot by its share of the contribution, how much it faces the light
 /// and how much of it is unshadowed. Independent of the light's strength.
 pub fn rim_light(rim: &RimLight, p: &PixelInput) -> [f32; 3] {
+    rim_light_with_depth(rim, p, None)
+}
+
+fn rim_light_with_depth(
+    rim: &RimLight,
+    p: &PixelInput,
+    depth_ctx: Option<(&[f32], usize, usize, usize)>,
+) -> [f32; 3] {
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     if rim.strength == 0.0 || dot(p.normal, p.normal) < 0.5 {
         return [0.0; 3]; // off, or no surface (a zero normal)
     }
-    let x = 1.0 - dot(p.normal, p.view).max(0.0);
-    let edge = 1.0 - rim.width;
-    let band = if rim.feather > 0.0 {
-        smoothstep(edge - 0.5 * rim.feather, edge + 0.5 * rim.feather, x)
+    let fresnel_band = if rim.width > 0.0 {
+        let x = 1.0 - dot(p.normal, p.view).max(0.0);
+        let edge = 1.0 - rim.width;
+        if rim.feather > 0.0 {
+            smoothstep(edge - 0.5 * rim.feather, edge + 0.5 * rim.feather, x)
+        } else {
+            (x >= edge) as u8 as f32
+        }
     } else {
-        (x >= edge) as u8 as f32
+        0.0
     };
+    let mut depth_band = 0.0f32;
+    if rim.depth_width > 0.0
+        && let Some((depth, w, h, idx)) = depth_ctx
+        && depth.len() == w * h
+    {
+        let my_depth = depth[idx];
+        let dir2 = [p.normal_view[0], -p.normal_view[1]];
+        let len2 = dir2[0] * dir2[0] + dir2[1] * dir2[1];
+        if my_depth > 0.0 && len2 > 1.0e-6 {
+            let inv_l = rim.depth_width / len2.sqrt();
+            let px = (idx % w) as f32;
+            let py = (idx / w) as f32;
+            let nx = (px + dir2[0] * inv_l).round().clamp(0.0, (w - 1) as f32) as usize;
+            let ny = (py + dir2[1] * inv_l).round().clamp(0.0, (h - 1) as f32) as usize;
+            let n_depth = depth[ny * w + nx];
+            if n_depth <= 0.0 {
+                depth_band = 1.0;
+            } else {
+                let rel = (n_depth - my_depth) / my_depth.max(1.0e-6);
+                depth_band = if rim.feather > 0.0 {
+                    smoothstep(
+                        rim.depth_threshold,
+                        rim.depth_threshold + (rim.depth_threshold * rim.feather).max(1.0e-4),
+                        rel,
+                    )
+                } else {
+                    (rel > rim.depth_threshold) as u8 as f32
+                };
+            }
+        }
+    }
+    let band = fresnel_band.max(depth_band);
+    if band <= 0.0 {
+        return [0.0; 3];
+    }
     let weight = |k: usize| lum(p.light_u[k]) + lum(p.light_s[k]);
     let total: f32 = (0..LIGHT_SLOTS).map(weight).sum();
     if total <= 0.0 {
@@ -643,6 +699,8 @@ pub struct Frame<'a> {
     pub normal: &'a [[f32; 3]],
     /// Base color at the hit (the Albedo AOV).
     pub albedo: &'a [[f32; 3]],
+    /// Primary-hit linear depth along camera forward (`&[]` when unused, for `RimLight::depth_width`).
+    pub depth: &'a [f32],
     /// Material index plus one; 0 (background) is left unstylized.
     pub material_id: &'a [u32],
     /// Primary-hit UV coordinates (`&[]` when unused).
@@ -790,7 +848,8 @@ pub fn stylize_image(materials: &[Material], f: &Frame) -> Vec<[f32; 3]> {
             0 => &[],
             id => &materials[id as usize - 1].stylization,
         };
-        stylize_with(layers, &p, f.images)
+        let depth_ctx = (f.depth.len() == n).then_some((f.depth, f.width, height, i));
+        stylize_with_depth(layers, &p, f.images, depth_ctx)
     };
 
     let mut out = vec![[0.0f32; 3]; n];
@@ -1237,6 +1296,7 @@ mod tests {
                 light_lit: &resp,
                 normal: &z,
                 albedo: &alb,
+                depth: &[],
                 material_id: &[1, 1, 1, 1, 0],
                 uv: &[],
                 face_sdf: &[],
@@ -1444,6 +1504,7 @@ mod tests {
                 light_lit: &lit,
                 normal: &z,
                 albedo: &z,
+                depth: &[],
                 material_id: &[0, 1, 2],
                 uv: &[],
                 face_sdf: &[],
@@ -1458,6 +1519,40 @@ mod tests {
         assert_eq!(out[0], [0.6 / PI; 3]); // background: untouched
         assert_eq!(out[1], [0.6 / PI; 3]); // material without layers
         assert!((out[2][0] - 1.0 / PI).abs() < 1e-6); // toon material
+    }
+
+    #[test]
+    fn depth_offset_rim_lights_silhouette_uniformly() {
+        let mut p = rim_px();
+        p.normal = [0.6, 0.0, 0.8]; // facing camera (+Z) with +X tilt -> Fresnel 1 - N.V = 0.2
+        p.normal_view = [0.6, 0.0];
+        p.view = [0.0, 0.0, 1.0];
+        p.light_dir[0] = [1.0, 0.0, 0.0];
+        // Pure depth-offset rim (width = 0 disables Fresnel, depth_width = 2px).
+        let r = RimLight {
+            color: [1.0, 0.5, 0.25],
+            width: 0.0,
+            feather: 0.0,
+            follow_light: 0.0,
+            strength: 1.0,
+            depth_width: 2.0,
+            depth_threshold: 0.05,
+        };
+        // Row of 6 pixels: [obj, obj, obj, obj, bg, bg]. Stepping +2px along +X hits bg at x=2,3
+        // but stays on obj at x=0,1.
+        let depth = [1.0, 1.0, 1.0, 1.0, 0.0, 0.0];
+        assert_eq!(
+            rim_light_with_depth(&r, &p, Some((&depth, 6, 1, 1))),
+            [0.0; 3]
+        );
+        assert_eq!(
+            rim_light_with_depth(&r, &p, Some((&depth, 6, 1, 2))),
+            [1.0, 0.5, 0.25]
+        );
+        assert_eq!(
+            rim_light_with_depth(&r, &p, Some((&depth, 6, 1, 3))),
+            [1.0, 0.5, 0.25]
+        );
     }
 
     #[test]

@@ -83,6 +83,8 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
                 feather: 0.05,
                 follow_light: 0.7,
                 strength: 0.8,
+                depth_width: 2.0,
+                depth_threshold: 0.05,
             }),
             StylizationLayer::StylizedSpecular(StylizedSpecular {
                 shape: HighlightShape::Ellipse {
@@ -108,6 +110,7 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
                 smoothness: 0.5,
                 distance_fade: 3.0,
                 width_mask: Some(tex),
+                material_boundary: true,
             }),
         ],
         ..Default::default()
@@ -234,6 +237,7 @@ fn gpu_stylization_matches_cpu_across_all_layers_and_postprocess() {
             light_lit: &l.light_lit,
             normal: &normals,
             albedo: &aov.albedo,
+            depth: &aov.depth,
             material_id: &aov.material_id,
             uv: &aov.uv,
             face_sdf: &aov.face_sdf,
@@ -434,6 +438,7 @@ fn gpu_face_shadow_and_hair_highlight_match_cpu_and_stay_smooth_under_motion() {
             light_lit: &l.light_lit,
             normal: &normals,
             albedo: &aov.albedo,
+            depth: &aov.depth,
             material_id: &aov.material_id,
             uv: &aov.uv,
             face_sdf: &aov.face_sdf,
@@ -524,6 +529,7 @@ fn smooth_outline_reduces_temporal_flicker_under_subpixel_camera_motion() {
                     smoothness,
                     distance_fade: 3.0,
                     width_mask: None,
+                    material_boundary: false,
                 }),
             ],
             ..Default::default()

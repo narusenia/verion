@@ -305,6 +305,12 @@ pub struct RimLight {
     pub follow_light: f32,
     /// Multiplier on the added rim, `>= 0`; 0 turns it off.
     pub strength: f32,
+    /// Optional screen-space depth-offset anime rim width in pixels (`0..=16`; 0 disables).
+    /// Produces uniform-pixel-width silhouette rims along the view-projected surface normal even on
+    /// flat or concave surfaces.
+    pub depth_width: f32,
+    /// Relative depth jump required to trigger the screen-space depth rim, in `0..=1`.
+    pub depth_threshold: f32,
 }
 
 impl Default for RimLight {
@@ -315,6 +321,8 @@ impl Default for RimLight {
             feather: 0.05,
             follow_light: 1.0,
             strength: 1.0,
+            depth_width: 0.0,
+            depth_threshold: 0.05,
         }
     }
 }
@@ -327,6 +335,10 @@ impl RimLight {
         if !(self.strength.is_finite() && self.strength >= 0.0) {
             return Err(StylizationError::OutOfRange("rim.strength"));
         }
+        if !(self.depth_width.is_finite() && (0.0..=16.0).contains(&self.depth_width)) {
+            return Err(StylizationError::OutOfRange("rim.depth_width"));
+        }
+        unit_range("rim.depth_threshold", self.depth_threshold)?;
         unit_range("rim.width", self.width)?;
         unit_range("rim.feather", self.feather)?;
         unit_range("rim.follow_light", self.follow_light)
@@ -430,6 +442,9 @@ pub struct OutlineStyle {
     pub distance_fade: f32,
     /// Optional linear grayscale mask (red channel in `0..=1`) multiplying outline width by UV.
     pub width_mask: Option<ImageId>,
+    /// Draw crisp single-sided ink lines along boundaries between different materials even at
+    /// equal depth and smooth normals (e.g. clothing seams, collars, hair-over-skin).
+    pub material_boundary: bool,
 }
 
 impl Default for OutlineStyle {
@@ -442,6 +457,7 @@ impl Default for OutlineStyle {
             smoothness: 0.5,
             distance_fade: 0.0,
             width_mask: None,
+            material_boundary: false,
         }
     }
 }

@@ -17,7 +17,7 @@ shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 1567641751 6915
 shaders/include/pt_core.slang 2149054947 109666
 shaders/include/sheen_albedo.slang 2304031180 281
-shaders/include/stylize_core.slang 3388649851 24355
+shaders/include/stylize_core.slang 3956882423 26064
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
 shaders/include/wf_state.slang 2095008147 4130

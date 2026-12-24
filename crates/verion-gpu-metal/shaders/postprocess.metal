@@ -34,7 +34,7 @@ float cocPixels_0(float depth_0, float focus_0, float cocScale_0)
 }
 
 
-#line 623
+#line 645
 struct KernelContext_0
 {
     uint device* stylizeParams_0;
@@ -1650,520 +1650,673 @@ float grainNoise_0(uint idx_0)
             float sm_0 = (as_type<float>(((&kernelContext_6)->stylizeHeaders_0[ho_0 + 15U])));
             float distFade_0 = (as_type<float>(((&kernelContext_6)->stylizeHeaders_0[ho_0 + 16U])));
             uint maskSlot_0 = (&kernelContext_6)->stylizeHeaders_0[ho_0 + 17U];
+            bool _S88 = (&kernelContext_6)->stylizeHeaders_0[ho_0 + 19U] != 0U;
             float myDepth_2 = (&kernelContext_6)->albedoDepth_0[4U * pixel_2 + 3U];
 
             if(distFade_0 > 0.0f)
             {
 
-#line 507
+#line 508
                 _S66 = myDepth_2 > 0.0f;
 
-#line 507
+#line 508
             }
             else
             {
 
-#line 507
+#line 508
                 _S66 = false;
 
-#line 507
+#line 508
             }
 
-#line 507
+#line 508
             if(_S66)
             {
 
-#line 507
+#line 508
                 effW_0 = lineW_0 * clamp(distFade_0 / myDepth_2, 0.0f, 1.0f);
 
-#line 507
+#line 508
             }
             else
             {
 
-#line 507
+#line 508
                 effW_0 = lineW_0;
 
-#line 507
+#line 508
             }
 
             if(maskSlot_0 > 0U)
             {
-                uint _S88 = 3U * pixel_2;
-                uint _S89 = _S88 + 1U;
+                uint _S89 = 3U * pixel_2;
+                uint _S90 = _S89 + 1U;
 
-#line 512
-                float3 _S90 = bilinearTex_0(maskSlot_0, (&kernelContext_6)->uvSdf_0[_S88] - floor((&kernelContext_6)->uvSdf_0[_S88]), (&kernelContext_6)->uvSdf_0[_S89] - floor((&kernelContext_6)->uvSdf_0[_S89]), &kernelContext_6);
+#line 513
+                float3 _S91 = bilinearTex_0(maskSlot_0, (&kernelContext_6)->uvSdf_0[_S89] - floor((&kernelContext_6)->uvSdf_0[_S89]), (&kernelContext_6)->uvSdf_0[_S90] - floor((&kernelContext_6)->uvSdf_0[_S90]), &kernelContext_6);
 
-#line 512
-                effW_0 = effW_0 * clamp(_S90.x, 0.0f, 1.0f);
+#line 513
+                effW_0 = effW_0 * clamp(_S91.x, 0.0f, 1.0f);
 
-#line 509
+#line 510
             }
 
-#line 515
+#line 516
             if(effW_0 > 9.9999997473787516e-05f)
             {
                 float widthAlpha_0 = clamp(effW_0, 0.0f, 1.0f);
-                float _S91 = max(effW_0, 1.0f);
-                float maxD_0 = _S91 + sm_0;
-                float _S92 = maxD_0 * maxD_0;
+                float _S92 = max(effW_0, 1.0f);
+                float _S93 = _S92 * _S92;
+                float maxD_0 = _S92 + sm_0;
+                float _S94 = maxD_0 * maxD_0;
                 int r_1 = int(ceil(maxD_0));
-                uint _S93 = (&kernelContext_6)->objectIds_0[pixel_2];
-                uint _S94 = 3U * pixel_2;
-
-#line 523
-                float3 _S95 = float3((&kernelContext_6)->normals_0[_S94], (&kernelContext_6)->normals_0[_S94 + 1U], (&kernelContext_6)->normals_0[_S94 + 2U]);
-
-                bool _S96 = sm_0 > 0.0f;
+                uint _S95 = (&kernelContext_6)->objectIds_0[pixel_2];
+                uint _S96 = 3U * pixel_2;
 
 #line 525
+                float3 _S97 = float3((&kernelContext_6)->normals_0[_S96], (&kernelContext_6)->normals_0[_S96 + 1U], (&kernelContext_6)->normals_0[_S96 + 2U]);
+
+                bool _S98 = sm_0 > 0.0f;
+
+#line 527
                 float edgeAlpha_1;
 
-#line 525
-                if(_S96)
+#line 527
+                if(_S98)
                 {
                     float cov_0 = (&kernelContext_6)->coverage_0[pixel_2];
                     if(cov_0 > 0.0f)
                     {
 
-#line 528
+#line 530
                         _S66 = cov_0 < 1.0f;
 
-#line 528
+#line 530
                     }
                     else
                     {
 
-#line 528
+#line 530
                         _S66 = false;
 
-#line 528
+#line 530
                     }
 
-#line 528
+#line 530
                     if(_S66)
                     {
 
-#line 528
+#line 530
                         edgeAlpha_1 = clamp((1.0f - cov_0) * 2.0f, 0.0f, 1.0f);
 
-#line 528
+#line 530
                     }
                     else
                     {
 
-#line 528
+#line 530
                         edgeAlpha_1 = 0.0f;
 
-#line 528
+#line 530
                     }
 
-#line 525
+#line 527
                 }
                 else
                 {
 
-#line 525
+#line 527
                     edgeAlpha_1 = 0.0f;
 
-#line 525
+#line 527
                 }
 
-#line 531
-                int _S97 = - r_1;
+#line 533
+                int _S99 = - r_1;
 
-#line 531
-                dy_0 = _S97;
+#line 533
+                dy_0 = _S99;
 
-#line 531
+#line 533
                 for(;;)
                 {
 
-#line 531
+#line 533
                     if(dy_0 <= r_1)
                     {
 
-#line 531
+#line 533
                         _S66 = edgeAlpha_1 < 1.0f;
 
-#line 531
+#line 533
                     }
                     else
                     {
 
-#line 531
+#line 533
                         _S66 = false;
 
-#line 531
+#line 533
                     }
 
-#line 531
+#line 533
                     if(_S66)
                     {
                     }
                     else
                     {
 
-#line 531
+#line 533
                         break;
                     }
                     int ny_0 = int(_S67) + dy_0;
 
-#line 533
-                    bool _S98;
+#line 535
+                    bool _S100;
                     if(ny_0 < int(0))
                     {
 
-#line 534
-                        _S98 = true;
+#line 536
+                        _S100 = true;
 
-#line 534
+#line 536
                     }
                     else
                     {
 
-#line 534
-                        _S98 = ny_0 >= int(h_6);
+#line 536
+                        _S100 = ny_0 >= int(h_6);
 
-#line 534
+#line 536
                     }
 
-#line 534
-                    if(_S98)
+#line 536
+                    if(_S100)
                     {
 
-#line 535
+#line 537
                         dy_0 = dy_0 + int(1);
 
-#line 531
+#line 533
                         continue;
                     }
 
-#line 531
+#line 533
                     float edgeAlpha_2 = edgeAlpha_1;
 
-#line 531
-                    int dx_0 = _S97;
+#line 533
+                    int dx_0 = _S99;
 
-#line 536
+#line 538
                     for(;;)
                     {
 
-#line 536
+#line 538
                         if(dx_0 <= r_1)
                         {
                         }
                         else
                         {
 
-#line 536
+#line 538
                             edgeAlpha_0 = edgeAlpha_2;
 
-#line 536
+#line 538
                             break;
                         }
 
-#line 536
-                        bool _S99;
+#line 538
+                        bool _S101;
 
                         if(dx_0 == int(0))
                         {
 
-#line 538
-                            _S99 = dy_0 == int(0);
+#line 540
+                            _S101 = dy_0 == int(0);
 
-#line 538
+#line 540
                         }
                         else
                         {
 
-#line 538
-                            _S99 = false;
+#line 540
+                            _S101 = false;
 
-#line 538
+#line 540
                         }
 
-#line 538
-                        if(_S99)
+#line 540
+                        if(_S101)
                         {
 
-#line 539
+#line 541
                             dx_0 = dx_0 + int(1);
 
-#line 536
+#line 538
                             continue;
                         }
 
 
                         float d2_0 = float(dx_0 * dx_0 + dy_0 * dy_0);
-                        if(d2_0 > _S92)
+                        if(d2_0 > _S94)
                         {
 
-#line 542
+#line 544
                             dx_0 = dx_0 + int(1);
 
-#line 536
+#line 538
                             continue;
                         }
 
-#line 543
+#line 545
                         int nx_0 = int(_S65) + dx_0;
 
-#line 543
-                        bool _S100;
+#line 545
+                        bool _S102;
                         if(nx_0 < int(0))
                         {
 
-#line 544
-                            _S100 = true;
+#line 546
+                            _S102 = true;
 
-#line 544
+#line 546
                         }
                         else
                         {
 
-#line 544
-                            _S100 = nx_0 >= int(w_6);
+#line 546
+                            _S102 = nx_0 >= int(w_6);
 
-#line 544
-                        }
-
-#line 544
-                        if(_S100)
-                        {
-
-#line 545
-                            dx_0 = dx_0 + int(1);
-
-#line 536
-                            continue;
+#line 546
                         }
 
 #line 546
-                        float d_1 = sqrt(d2_0);
-                        if(_S96)
+                        if(_S102)
                         {
 
 #line 547
-                            edgeAlpha_0 = clamp((maxD_0 - d_1) / sm_0, 0.0f, 1.0f);
-
-#line 547
-                        }
-                        else
-                        {
-
-#line 547
-                            if(d_1 <= _S91)
-                            {
-
-#line 547
-                                effW_0 = 1.0f;
-
-#line 547
-                            }
-                            else
-                            {
-
-#line 547
-                                effW_0 = 0.0f;
-
-#line 547
-                            }
-
-#line 547
-                            edgeAlpha_0 = effW_0;
-
-#line 547
-                        }
-                        if(edgeAlpha_0 <= 0.0f)
-                        {
-
-#line 549
                             dx_0 = dx_0 + int(1);
 
-#line 536
+#line 538
                             continue;
                         }
 
-#line 550
-                        uint j_4 = uint(ny_0) * w_6 + uint(nx_0);
-
-#line 550
-                        float e_0;
-
-
-                        if((&kernelContext_6)->materialIds_0[j_4] == 0U)
+#line 549
+                        if(d2_0 <= _S93)
                         {
 
-#line 553
-                            e_0 = edgeAlpha_0;
+#line 549
+                            edgeAlpha_0 = 1.0f;
 
-#line 553
+#line 549
                         }
                         else
                         {
 
-#line 560
-                            float rel_0 = ((&kernelContext_6)->albedoDepth_0[4U * j_4 + 3U] - myDepth_2) / max(myDepth_2, 9.99999997475242708e-07f);
+#line 549
+                            float _S103 = 0.0f;
 
-                            if(_S96)
+
+
+                            if(_S98)
                             {
+                                float wRad_0 = clamp((maxD_0 - sqrt(d2_0)) / sm_0, 0.0f, 1.0f);
 
-#line 562
-                                e_0 = smoothstepRust_0(_S86, _S86 + max(_S86 * sm_0, 9.9999997473787516e-05f), rel_0);
+#line 555
+                                _S103 = wRad_0;
+                                if(wRad_0 <= 0.0f)
+                                {
 
-#line 562
+#line 557
+                                    dx_0 = dx_0 + int(1);
+
+#line 538
+                                    continue;
+                                }
+
+#line 553
                             }
                             else
                             {
 
+#line 561
+                                dx_0 = dx_0 + int(1);
+
+#line 538
+                                continue;
+                            }
+
+#line 538
+                            edgeAlpha_0 = _S103;
+
+#line 549
+                        }
+
 #line 563
+                        uint j_4 = uint(ny_0) * w_6 + uint(nx_0);
+                        uint nMat_0 = (&kernelContext_6)->materialIds_0[j_4];
+
+#line 564
+                        float e_0;
+
+                        if(nMat_0 == 0U)
+                        {
+
+#line 566
+                            e_0 = edgeAlpha_0;
+
+#line 566
+                        }
+                        else
+                        {
+
+#line 573
+                            float rel_0 = ((&kernelContext_6)->albedoDepth_0[4U * j_4 + 3U] - myDepth_2) / max(myDepth_2, 9.99999997475242708e-07f);
+
+                            if(_S98)
+                            {
+
+#line 575
+                                e_0 = smoothstepRust_0(_S86, _S86 + max(_S86 * sm_0, 9.9999997473787516e-05f), rel_0);
+
+#line 575
+                            }
+                            else
+                            {
+
+#line 576
                                 if(rel_0 > _S86)
                                 {
 
-#line 563
+#line 576
                                     effW_0 = 1.0f;
 
-#line 563
+#line 576
                                 }
                                 else
                                 {
 
-#line 563
+#line 576
                                     effW_0 = 0.0f;
 
-#line 563
+#line 576
                                 }
 
-#line 563
+#line 576
                                 e_0 = effW_0;
 
-#line 562
+#line 575
                             }
 
-#line 562
-                            bool _S101;
+#line 575
+                            bool _S104;
 
 
-                            if(e_0 < 1.0f)
+                            if(_S88)
                             {
 
-#line 565
-                                _S101 = (&kernelContext_6)->objectIds_0[j_4] == _S93;
+#line 578
+                                _S104 = nMat_0 != id_0;
 
-#line 565
+#line 578
                             }
                             else
                             {
 
-#line 565
-                                _S101 = false;
+#line 578
+                                _S104 = false;
 
-#line 565
+#line 578
                             }
 
-#line 565
-                            float eCrease_0;
+#line 578
+                            bool _S105;
 
-#line 565
-                            if(_S101)
+#line 578
+                            if(_S104)
                             {
-                                uint _S102 = 3U * j_4;
-                                float ndot_0 = dot(_S95, float3((&kernelContext_6)->normals_0[_S102], (&kernelContext_6)->normals_0[_S102 + 1U], (&kernelContext_6)->normals_0[_S102 + 2U]));
 
-                                if(_S96)
+#line 578
+                                _S105 = e_0 < 1.0f;
+
+#line 578
+                            }
+                            else
+                            {
+
+#line 578
+                                _S105 = false;
+
+#line 578
+                            }
+
+#line 578
+                            bool nHasOutline_0;
+
+#line 578
+                            float eMat_0;
+
+#line 578
+                            if(_S105)
+                            {
+
+                                if(nMat_0 <= ((&kernelContext_6)->stylizeParams_0)[int(21)])
                                 {
 
-#line 570
-                                    effW_0 = smoothstepRust_0(_S87, _S87 - 0.15000000596046448f * sm_0, ndot_0);
+#line 581
+                                    nHasOutline_0 = (&kernelContext_6)->stylizeHeaders_0[(nMat_0 - 1U) * 20U + 8U] != 0U;
 
-#line 570
+#line 581
                                 }
                                 else
                                 {
 
-#line 571
-                                    if(ndot_0 < _S87)
+#line 581
+                                    nHasOutline_0 = false;
+
+#line 581
+                                }
+
+#line 581
+                                bool _S106;
+                                if(rel_0 > 0.004999999888241291f)
+                                {
+
+#line 582
+                                    _S106 = true;
+
+#line 582
+                                }
+                                else
+                                {
+
+#line 582
+                                    if((abs(rel_0)) <= 0.004999999888241291f)
                                     {
 
-#line 571
-                                        effW_0 = 1.0f;
+#line 582
+                                        if(id_0 > nMat_0)
+                                        {
 
-#line 571
+#line 582
+                                            _S106 = true;
+
+#line 582
+                                        }
+                                        else
+                                        {
+
+#line 582
+                                            _S106 = !nHasOutline_0;
+
+#line 582
+                                        }
+
+#line 582
                                     }
                                     else
                                     {
 
-#line 571
-                                        effW_0 = 0.0f;
+#line 582
+                                        _S106 = false;
 
-#line 571
+#line 582
                                     }
 
-#line 570
+#line 582
                                 }
 
-#line 570
-                                eCrease_0 = effW_0;
+#line 582
+                                if(_S106)
+                                {
 
-#line 565
+#line 582
+                                    eMat_0 = 1.0f;
+
+#line 582
+                                }
+                                else
+                                {
+
+#line 582
+                                    eMat_0 = 0.0f;
+
+#line 582
+                                }
+
+#line 578
                             }
                             else
                             {
 
-#line 565
-                                eCrease_0 = 0.0f;
+#line 578
+                                eMat_0 = 0.0f;
 
-#line 565
+#line 578
                             }
 
-#line 565
-                            e_0 = max(e_0, eCrease_0) * edgeAlpha_0;
+#line 585
+                            float _S107 = max(e_0, eMat_0);
 
-#line 553
+                            if(_S107 < 1.0f)
+                            {
+
+#line 587
+                                nHasOutline_0 = (&kernelContext_6)->objectIds_0[j_4] == _S95;
+
+#line 587
+                            }
+                            else
+                            {
+
+#line 587
+                                nHasOutline_0 = false;
+
+#line 587
+                            }
+
+#line 587
+                            float eCrease_0;
+
+#line 587
+                            if(nHasOutline_0)
+                            {
+                                uint _S108 = 3U * j_4;
+                                float ndot_0 = dot(_S97, float3((&kernelContext_6)->normals_0[_S108], (&kernelContext_6)->normals_0[_S108 + 1U], (&kernelContext_6)->normals_0[_S108 + 2U]));
+
+                                if(_S98)
+                                {
+
+#line 592
+                                    effW_0 = smoothstepRust_0(_S87, _S87 - 0.15000000596046448f * sm_0, ndot_0);
+
+#line 592
+                                }
+                                else
+                                {
+
+#line 593
+                                    if(ndot_0 < _S87)
+                                    {
+
+#line 593
+                                        effW_0 = 1.0f;
+
+#line 593
+                                    }
+                                    else
+                                    {
+
+#line 593
+                                        effW_0 = 0.0f;
+
+#line 593
+                                    }
+
+#line 592
+                                }
+
+#line 592
+                                eCrease_0 = effW_0;
+
+#line 587
+                            }
+                            else
+                            {
+
+#line 587
+                                eCrease_0 = 0.0f;
+
+#line 587
+                            }
+
+#line 587
+                            e_0 = max(_S107, eCrease_0) * edgeAlpha_0;
+
+#line 566
                         }
 
-#line 575
-                        float _S103 = max(edgeAlpha_2, e_0);
-                        if(_S103 >= 1.0f)
+#line 597
+                        float _S109 = max(edgeAlpha_2, e_0);
+                        if(_S109 >= 1.0f)
                         {
 
-#line 576
-                            edgeAlpha_0 = _S103;
+#line 598
+                            edgeAlpha_0 = _S109;
                             break;
                         }
 
-#line 577
-                        edgeAlpha_2 = _S103;
+#line 599
+                        edgeAlpha_2 = _S109;
 
-#line 536
+#line 538
                         dx_0 = dx_0 + int(1);
 
-#line 536
+#line 538
                     }
 
-#line 536
+#line 538
                     edgeAlpha_1 = edgeAlpha_0;
 
-#line 531
+#line 533
                     dy_0 = dy_0 + int(1);
 
-#line 531
+#line 533
                 }
 
-#line 580
+#line 602
                 float alpha_0 = clamp(opacity_0 * widthAlpha_0 * edgeAlpha_1, 0.0f, 1.0f);
                 if(alpha_0 > 0.0f)
                 {
 
-#line 581
+#line 603
                     col_0 = mix(col_0, lineCol_0, float3(alpha_0) );
 
-#line 581
+#line 603
                 }
 
-#line 515
+#line 516
             }
 
 #line 491
@@ -2172,7 +2325,7 @@ float grainNoise_0(uint idx_0)
 #line 488
     }
 
-#line 587
+#line 609
     if((&kernelContext_6)->stylizeParams_0[int(23)] != 0U)
     {
 
@@ -2183,33 +2336,33 @@ float grainNoise_0(uint idx_0)
         if((abs(contrast_0 - 1.0f)) > 9.9999997473787516e-06f)
         {
 
-#line 594
-            float3 _S104 = float3(0.18000000715255737f) ;
+#line 616
+            float3 _S110 = float3(0.18000000715255737f) ;
 
-#line 594
-            c_2 = _S104 * pow(max(c_3 / _S104, float3(0.0f) ), float3(contrast_0) );
+#line 616
+            c_2 = _S110 * pow(max(c_3 / _S110, float3(0.0f) ), float3(contrast_0) );
 
-#line 594
+#line 616
         }
         else
         {
 
-#line 594
+#line 616
             c_2 = c_3;
 
-#line 594
+#line 616
         }
 
-#line 594
-        float3 _S105 = float3(lum_0(c_2)) ;
+#line 616
+        float3 _S111 = float3(lum_0(c_2)) ;
 
-#line 594
-        col_0 = max(_S105 + (c_2 - _S105) * float3(sat_0) , float3(0.0f) );
+#line 616
+        col_0 = max(_S111 + (c_2 - _S111) * float3(sat_0) , float3(0.0f) );
 
-#line 587
+#line 609
     }
 
-#line 600
+#line 622
     float vig_0 = (as_type<float>(((&kernelContext_6)->stylizeParams_0[int(29)])));
     if(vig_0 > 0.0f)
     {
@@ -2217,35 +2370,35 @@ float grainNoise_0(uint idx_0)
         float nx_1 = (float(_S65) + 0.5f) / float(w_6) * 2.0f - 1.0f;
         float ny_1 = (float(_S67) + 0.5f) / float(h_6) * 2.0f - 1.0f;
 
-        float _S106 = max(1.1499999761581421f - smooth_0, 0.0f);
+        float _S112 = max(1.1499999761581421f - smooth_0, 0.0f);
 
-#line 607
-        col_0 = col_0 * float3(max(1.0f - vig_0 * smoothstepRust_0(_S106, _S106 + max(smooth_0, 0.10000000149011612f) * 0.89999997615814209f, sqrt(nx_1 * nx_1 + ny_1 * ny_1)), 0.0f)) ;
+#line 629
+        col_0 = col_0 * float3(max(1.0f - vig_0 * smoothstepRust_0(_S112, _S112 + max(smooth_0, 0.10000000149011612f) * 0.89999997615814209f, sqrt(nx_1 * nx_1 + ny_1 * ny_1)), 0.0f)) ;
 
-#line 601
+#line 623
     }
 
-#line 613
+#line 635
     float grain_0 = (as_type<float>(((&kernelContext_6)->stylizeParams_0[int(31)])));
     if(grain_0 > 0.0f)
     {
 
-        float _S107 = max(lum_0(col_0), 0.0f);
-        float _S108 = 1.0f + _S107;
+        float _S113 = max(lum_0(col_0), 0.0f);
+        float _S114 = 1.0f + _S113;
 
-#line 618
-        col_0 = max(col_0 + float3((grainNoise_0(pixel_2 + (postFlags_0 >> 8U) * 16645251U) * grain_0 * (0.25f + 0.75f * (4.0f * _S107 / (_S108 * _S108))))) , float3(0.0f) );
+#line 640
+        col_0 = max(col_0 + float3((grainNoise_0(pixel_2 + (postFlags_0 >> 8U) * 16645251U) * grain_0 * (0.25f + 0.75f * (4.0f * _S113 / (_S114 * _S114))))) , float3(0.0f) );
 
-#line 614
+#line 636
     }
 
-#line 623
-    uint _S109 = 3U * pixel_2;
+#line 645
+    uint _S115 = 3U * pixel_2;
 
-#line 623
-    *((&kernelContext_6)->outBeauty_0+_S109) = col_0.x;
-    *((&kernelContext_6)->outBeauty_0+(_S109 + 1U)) = col_0.y;
-    *((&kernelContext_6)->outBeauty_0+(_S109 + 2U)) = col_0.z;
+#line 645
+    *((&kernelContext_6)->outBeauty_0+_S115) = col_0.x;
+    *((&kernelContext_6)->outBeauty_0+(_S115 + 1U)) = col_0.y;
+    *((&kernelContext_6)->outBeauty_0+(_S115 + 2U)) = col_0.z;
     return;
 }
 

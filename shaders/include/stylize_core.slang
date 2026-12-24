@@ -247,18 +247,53 @@ float3 evalStylizePixel(
             float rimFeather = asfloat(stylizeLayers[lo2 + 5u]);
             float followLight = asfloat(stylizeLayers[lo2 + 6u]);
             float rimStrength = asfloat(stylizeLayers[lo2 + 7u]);
+            float depthWidth = asfloat(stylizeLayers[lo2 + 8u]);
+            float depthThresh = asfloat(stylizeLayers[lo2 + 9u]);
             if (rimStrength > 0.0 && dot(n, n) >= 0.5)
             {
-                float x = 1.0 - max(dot(n, view), 0.0);
-                float edge = 1.0 - rimWidth;
-                float band = rimFeather > 0.0 ? smoothstepRust(edge - 0.5 * rimFeather, edge + 0.5 * rimFeather, x) : (x >= edge ? 1.0 : 0.0);
+                float fresnelBand = 0.0;
+                if (rimWidth > 0.0)
+                {
+                    float x = 1.0 - max(dot(n, view), 0.0);
+                    float edge = 1.0 - rimWidth;
+                    fresnelBand = rimFeather > 0.0
+                        ? smoothstepRust(edge - 0.5 * rimFeather, edge + 0.5 * rimFeather, x)
+                        : (x >= edge ? 1.0 : 0.0);
+                }
+                float depthBand = 0.0;
+                if (depthWidth > 0.0)
+                {
+                    float myDepth = albedoDepth[4u * pixel + 3u];
+                    float2 dir2 = float2(normalView.x, -normalView.y);
+                    float len2 = dot(dir2, dir2);
+                    if (myDepth > 0.0 && len2 > 1.0e-6)
+                    {
+                        float2 stepPx = dir2 * (rsqrt(len2) * depthWidth);
+                        int nx = clamp(int(round(float(tid.x) + stepPx.x)), 0, int(w) - 1);
+                        int ny = clamp(int(round(float(tid.y) + stepPx.y)), 0, int(h) - 1);
+                        uint nj = uint(ny) * w + uint(nx);
+                        float nDepth = albedoDepth[4u * nj + 3u];
+                        if (nDepth <= 0.0)
+                        {
+                            depthBand = 1.0;
+                        }
+                        else
+                        {
+                            float rel = (nDepth - myDepth) / max(myDepth, 1.0e-6);
+                            depthBand = rimFeather > 0.0
+                                ? smoothstepRust(depthThresh, depthThresh + max(depthThresh * rimFeather, 1.0e-4), rel)
+                                : (rel > depthThresh ? 1.0 : 0.0);
+                        }
+                    }
+                }
+                float band = max(fresnelBand, depthBand);
                 float totalW = 0.0;
                 for (uint s = 0u; s < LIGHT_SLOTS; s++)
                 {
                     if ((slotMask & (1u << s)) != 0u)
                         totalW += styLum(sl.u[s]) + styLum(sl.s[s]);
                 }
-                if (totalW > 0.0)
+                if (totalW > 0.0 && band > 0.0)
                 {
                     float lit = 0.0;
                     for (uint s = 0u; s < LIGHT_SLOTS; s++)

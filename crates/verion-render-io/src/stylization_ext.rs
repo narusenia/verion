@@ -102,7 +102,15 @@ pub fn parse_with(
     }
     if let Some(r) = root.get("rimLight") {
         let o = r.as_object().ok_or("rimLight must be an object")?;
-        let known = ["color", "width", "feather", "followLight", "strength"];
+        let known = [
+            "color",
+            "width",
+            "feather",
+            "followLight",
+            "strength",
+            "depthWidth",
+            "depthThreshold",
+        ];
         warn_unknown("rimLight", o.keys(), &known, &mut warnings);
         let d = RimLight::default();
         let get = |k: &str, default| number(o.get(k), default, &format!("rimLight.{k}"));
@@ -115,6 +123,8 @@ pub fn parse_with(
             feather: get("feather", d.feather)?,
             follow_light: get("followLight", d.follow_light)?,
             strength: get("strength", d.strength)?,
+            depth_width: get("depthWidth", d.depth_width)?,
+            depth_threshold: get("depthThreshold", d.depth_threshold)?,
         }));
     }
     if let Some(s) = root.get("stylizedSpecular") {
@@ -181,6 +191,7 @@ pub fn parse_with(
             "smoothness",
             "distanceFade",
             "widthMask",
+            "materialBoundary",
         ];
         warn_unknown("outlineStyle", o.keys(), &known, &mut warnings);
         let d = OutlineStyle::default();
@@ -198,6 +209,12 @@ pub fn parse_with(
                     .push("outlineStyle.widthMask ignored: its texture could not be used".into()),
             }
         }
+        let material_boundary = match o.get("materialBoundary") {
+            None => d.material_boundary,
+            Some(v) => v
+                .as_bool()
+                .ok_or("outlineStyle.materialBoundary must be a boolean")?,
+        };
         layers.push(StylizationLayer::OutlineStyle(OutlineStyle {
             color: match o.get("color") {
                 Some(c) => rgb(c, "outlineStyle.color", space)?,
@@ -209,6 +226,7 @@ pub fn parse_with(
             smoothness: get("smoothness", d.smoothness)?,
             distance_fade: get("distanceFade", d.distance_fade)?,
             width_mask,
+            material_boundary,
         }));
     }
     if let Some(v) = root.get("matcap") {
