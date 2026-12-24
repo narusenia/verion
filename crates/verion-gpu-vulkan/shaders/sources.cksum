@@ -1,5 +1,5 @@
-shaders/aov.slang 1236735157 7523
-shaders/gbuffer.slang 1833940957 13265
+shaders/aov.slang 2027935185 7523
+shaders/gbuffer.slang 2442751452 13265
 shaders/normals.slang 3106127268 4763
 shaders/nrc_adam.slang 3330883392 956
 shaders/nrc_collect.slang 2076796589 3286
@@ -19,8 +19,8 @@ shaders/include/dielectric_albedo.slang 2765503094 331
 shaders/include/ggx_albedo.slang 3601325883 275
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
-shaders/include/nrc_trace.slang 3951664046 6915
-shaders/include/pt_core.slang 183075982 106728
+shaders/include/nrc_trace.slang 1567641751 6915
+shaders/include/pt_core.slang 3783375590 109627
 shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/stylize_core.slang 3388649851 24355
 shaders/include/terminator.slang 2863405913 2850

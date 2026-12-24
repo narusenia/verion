@@ -60,6 +60,14 @@ pub struct BaseBsdf {
     /// Optical density of the interior medium (`>= 0`; 0 = none). Drives Beer-Lambert depth
     /// attenuation `exp(-sigma_a * depth)` and in-scattered body color behind translucent surfaces.
     pub volume_density: f32,
+    /// GGX microfacet anisotropy strength in `0..=1` (`KHR_materials_anisotropy`, 0 = isotropic).
+    /// Stretches tangent roughness toward `lerp(alpha, 1.0, anisotropy^2)` along the rotated UV tangent.
+    pub anisotropy: f32,
+    /// Rotation of the anisotropy tangent direction in radians (counter-clockwise in tangent space).
+    pub anisotropy_rotation: f32,
+    /// Optional tangent-space anisotropy map (`KHR_materials_anisotropy`: R/G encode direction in
+    /// `[-1, 1]`, B multiplies `anisotropy` strength). Linear data, non-color.
+    pub anisotropy_texture: Option<ImageId>,
 }
 
 impl Default for BaseBsdf {
@@ -87,6 +95,9 @@ impl Default for BaseBsdf {
             subsurface_radius: [0.05; 3],
             volume_absorption: [0.0; 3],
             volume_density: 0.0,
+            anisotropy: 0.0,
+            anisotropy_rotation: 0.0,
+            anisotropy_texture: None,
         }
     }
 }

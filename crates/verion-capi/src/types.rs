@@ -195,6 +195,8 @@ pub struct VerionMaterialDesc {
     pub subsurface_radius: [f32; 3],
     pub volume_absorption: [f32; 3],
     pub volume_density: f32,
+    pub anisotropy: f32,
+    pub anisotropy_rotation: f32,
     /// Image index, or `-1` for none.
     pub base_color_texture: i32,
     /// Image index, or `-1` for none.
@@ -205,6 +207,8 @@ pub struct VerionMaterialDesc {
     pub normal_texture: i32,
     /// Image index, or `-1` for none.
     pub opacity_texture: i32,
+    /// Image index, or `-1` for none.
+    pub anisotropy_texture: i32,
     /// Optional UTF-8 JSON string of `VERION_materials_stylization` (nullable).
     pub stylization_json: *const c_char,
     /// Optional array of image indices referenced by `stylization_json`.
@@ -633,11 +637,14 @@ pub extern "C" fn verion_material_desc_default() -> VerionMaterialDesc {
         subsurface_radius: b.subsurface_radius,
         volume_absorption: b.volume_absorption,
         volume_density: b.volume_density,
+        anisotropy: b.anisotropy,
+        anisotropy_rotation: b.anisotropy_rotation,
         base_color_texture: -1,
         metallic_roughness_texture: -1,
         emission_texture: -1,
         normal_texture: -1,
         opacity_texture: -1,
+        anisotropy_texture: -1,
         stylization_json: ptr::null(),
         stylization_images: ptr::null(),
         stylization_image_count: 0,

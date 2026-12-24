@@ -13,7 +13,7 @@ use verion_scene::{
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
-const SUPPORTED: [&str; 8] = [
+const SUPPORTED: [&str; 9] = [
     stylization_ext::NAME,
     "KHR_lights_punctual",
     "KHR_materials_transmission",
@@ -22,6 +22,7 @@ const SUPPORTED: [&str; 8] = [
     "KHR_materials_clearcoat",
     "KHR_materials_sheen",
     "KHR_materials_dispersion",
+    "KHR_materials_anisotropy",
 ];
 
 pub struct Import {
@@ -345,7 +346,8 @@ impl Importer<'_> {
         }
         let pbr = m.pbr_metallic_roughness();
         let [r, g, b, _] = pbr.base_color_factor();
-        let to_space = |c: [f32; 3]| ColorSpace::LinearRec709.convert(self.space, c);
+        let space = self.space;
+        let to_space = |c: [f32; 3]| ColorSpace::LinearRec709.convert(space, c);
         let mut emission = m.emissive_factor();
         let strength = m.emissive_strength().unwrap_or(1.0);
         emission = to_space(emission.map(|c| c * strength));
@@ -387,6 +389,24 @@ impl Importer<'_> {
                 .get("dispersion")
                 .and_then(|v| v.as_f64())
                 .map_or(0.0, |v| v.max(0.0) as f32);
+        }
+        if let Some(an) = m.extension_value("KHR_materials_anisotropy") {
+            base.anisotropy = an
+                .get("anisotropyStrength")
+                .and_then(|v| v.as_f64())
+                .map_or(0.0, |v| v.clamp(0.0, 1.0) as f32);
+            base.anisotropy_rotation = an
+                .get("anisotropyRotation")
+                .and_then(|v| v.as_f64())
+                .map_or(0.0, |v| v as f32);
+            if let Some(ti) = an.get("anisotropyTexture")
+                && let Some(tex_idx) = ti.get("index").and_then(|v| v.as_u64())
+            {
+                let tc = ti.get("texCoord").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if let Some(&src_idx) = self.texture_sources.get(tex_idx as usize) {
+                    base.anisotropy_texture = self.texture(&name, "anisotropy", tc, src_idx, false);
+                }
+            }
         }
         if let Some(sh) = m.extension_value("KHR_materials_sheen") {
             let color = sh
@@ -1264,5 +1284,28 @@ mod tests {
         assert!((scene.instances()[0].transform[0][3] - 1.0).abs() < 1e-5);
         assert!((scene.meshes()[0].positions()[2][1] - 1.5).abs() < 1e-5);
         assert!((scene.camera().transform[2][3] - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn gltf_imports_khr_materials_anisotropy() {
+        let json = textured_json(0).replace(
+            r#""normalTexture": {"index": 0}"#,
+            r#""normalTexture": {"index": 0},
+            "extensions": {
+              "KHR_materials_anisotropy": {
+                "anisotropyStrength": 0.85,
+                "anisotropyRotation": 0.7853982,
+                "anisotropyTexture": {"index": 0}
+              }
+            }"#,
+        );
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &PNG)).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let base = &scene.materials()[0].base;
+        assert!((base.anisotropy - 0.85).abs() < 1e-5);
+        assert!((base.anisotropy_rotation - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+        assert!(base.anisotropy_texture.is_some());
     }
 }

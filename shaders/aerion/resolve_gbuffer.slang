@@ -202,7 +202,7 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 32u;
+    uint mi = matIdx * 36u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;

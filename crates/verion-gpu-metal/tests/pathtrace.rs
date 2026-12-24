@@ -2037,3 +2037,88 @@ fn scale_invariant_ray_offset_handles_macro_and_landscape_scales() {
         );
     }
 }
+
+#[test]
+fn anisotropic_metal_stretches_highlight_along_tangent_axis() {
+    let Some(ctx) = context() else { return };
+    // UV-mapped plane on z = 0 with tangent along +X and bitangent along +Y.
+    // With anisotropy = 0.9 and rotation = 0, alpha_t >> alpha_b so the highlight
+    // from an overhead light stretches along +X (wide horizontally, narrow vertically).
+    // Rotating anisotropy by PI/2 swaps the axes so the highlight stretches along +Y instead.
+    let render_cross = |rotation: f32| -> (f32, f32) {
+        let mut s = Scene::new();
+        let h = 2.0;
+        let mesh = s.add_mesh(
+            Mesh::new(
+                vec![[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]],
+                Some(vec![[0.0, 0.0, 1.0]; 4]),
+                Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+                vec![0, 1, 2, 0, 2, 3],
+            )
+            .unwrap(),
+        );
+        let mat = s.add_material(bsdf(BaseBsdf {
+            base_color: [1.0; 3],
+            metallic: 1.0,
+            roughness: 0.15,
+            anisotropy: 0.9,
+            anisotropy_rotation: rotation,
+            ..BaseBsdf::default()
+        }));
+        s.add_instance(Instance {
+            mesh,
+            material: mat,
+            transform: IDENTITY,
+        })
+        .unwrap();
+        s.add_light(Light::Point {
+            position: [0.0, 0.0, 1.5],
+            color: [1.0; 3],
+            intensity: 40.0,
+        });
+        s.set_camera(camera_at_z(3.0));
+        let w = 65u32;
+        let img = Renderer::new(&ctx, &s).unwrap().render(w, w, 16).unwrap();
+        let c = (w / 2) as usize;
+        let off = 14usize;
+        let horiz = img[c * w as usize + (c + off)][0];
+        let vert = img[(c + off) * w as usize + c][0];
+        (horiz, vert)
+    };
+
+    let (h0, v0) = render_cross(0.0);
+    let (h90, v90) = render_cross(std::f32::consts::FRAC_PI_2);
+    assert!(
+        h0 > v0 * 5.0 && h0 > 0.1,
+        "rot=0 should stretch highlight along +X: horiz={h0}, vert={v0}"
+    );
+    assert!(
+        v90 > h90 * 5.0 && v90 > 0.1,
+        "rot=PI/2 should stretch highlight along +Y: horiz={h90}, vert={v90}"
+    );
+    assert!(
+        (h0 - v90).abs() / h0.max(v90).max(1e-4) < 0.1,
+        "PI/2 rotation should be symmetric: h0={h0}, v90={v90}"
+    );
+}
+
+#[test]
+fn anisotropic_metal_conserves_white_furnace() {
+    let Some(ctx) = context() else { return };
+    let on = sphere_furnace_with(
+        &ctx,
+        BaseBsdf {
+            base_color: [1.0; 3],
+            metallic: 1.0,
+            roughness: 0.4,
+            anisotropy: 0.85,
+            anisotropy_rotation: 0.5,
+            ..BaseBsdf::default()
+        },
+        true,
+    );
+    assert!(
+        (on - 1.0).abs() < 0.04,
+        "anisotropic conductor white furnace expected ~1.0, got {on}"
+    );
+}

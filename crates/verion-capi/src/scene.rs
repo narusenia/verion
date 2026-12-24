@@ -157,6 +157,8 @@ unsafe fn material_from(
         subsurface_radius: desc.subsurface_radius,
         volume_absorption: desc.volume_absorption,
         volume_density: desc.volume_density.max(0.0),
+        anisotropy: desc.anisotropy.clamp(0.0, 1.0),
+        anisotropy_rotation: desc.anisotropy_rotation,
         base_color_texture: image_id(s, desc.base_color_texture, "base_color_texture")?,
         metallic_roughness_texture: image_id(
             s,
@@ -166,6 +168,7 @@ unsafe fn material_from(
         emission_texture: image_id(s, desc.emission_texture, "emission_texture")?,
         normal_texture: image_id(s, desc.normal_texture, "normal_texture")?,
         opacity_texture: image_id(s, desc.opacity_texture, "opacity_texture")?,
+        anisotropy_texture: image_id(s, desc.anisotropy_texture, "anisotropy_texture")?,
     };
     // SAFETY: `stylization_json` and `stylization_images` are validated if non-null.
     let json = unsafe { opt_cstr_to_str(desc.stylization_json, "stylization_json") }?;

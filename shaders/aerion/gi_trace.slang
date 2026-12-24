@@ -330,7 +330,7 @@ void hashDeposit(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad
 float opacityAtGi(uint instIdx, uint prim, float2 bary)
 {
     uint inst = instIdx * 16u;
-    uint mi = instances[inst + 2u] * 32u;
+    uint mi = instances[inst + 2u] * 36u;
     float op = materials[mi + 22u];
     uint tex = uint(materials[mi + 23u]);
     if (tex > 0u && op > 0.0)
@@ -607,7 +607,7 @@ float3 traceRtBounce(
     uint inst = instIdx * 16u;
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
-    uint mi = instances[inst + 2u] * 32u;
+    uint mi = instances[inst + 2u] * 36u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -707,7 +707,7 @@ float3 traceSpecularChain(
         uint inst = instIdx * 16u;
         uint vo = instances[inst];
         uint tri = instances[inst + 1u] + 3u * prim;
-        uint mi = instances[inst + 2u] * 32u;
+        uint mi = instances[inst + 2u] * 36u;
 
         uint i0 = indices[tri] + vo;
         uint i1 = indices[tri + 1u] + vo;
@@ -1018,7 +1018,7 @@ void gi_trace(uint3 tid : SV_DispatchThreadID)
 
     float3 albedo = float3(albedoDepth[4u * pixel], albedoDepth[4u * pixel + 1u], albedoDepth[4u * pixel + 2u]);
     uint matIdx = hid.y - 1u;
-    uint mi = matIdx * 32u;
+    uint mi = matIdx * 36u;
     float metallic = materials[mi + 6u];
     float rough = materials[mi + 7u];
     float transmission = materials[mi + 8u];

@@ -182,6 +182,8 @@ typedef struct VerionMaterialDesc {
     float subsurface_radius[3];
     float volume_absorption[3];
     float volume_density;
+    float anisotropy;
+    float anisotropy_rotation;
     /**
      * Image index, or `-1` for none.
      */
@@ -202,6 +204,10 @@ typedef struct VerionMaterialDesc {
      * Image index, or `-1` for none.
      */
     int32_t opacity_texture;
+    /**
+     * Image index, or `-1` for none.
+     */
+    int32_t anisotropy_texture;
     /**
      * Optional UTF-8 JSON string of `VERION_materials_stylization` (nullable).
      */

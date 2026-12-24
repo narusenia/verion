@@ -282,11 +282,25 @@ float G1(float cosT, float alpha)
     return 2.0 * cosT / (cosT + sqrt(a2 + (1.0 - a2) * c2));
 }
 
+float G1Aniso(float3 v, float ax, float ay)
+{
+    float vz = max(abs(v.z), 1.0e-5);
+    return 2.0 * vz / (vz + sqrt(ax * ax * v.x * v.x + ay * ay * v.y * v.y + vz * vz));
+}
+
 float D(float hz, float alpha)
 {
     float a2 = alpha * alpha;
     float d = hz * hz * (a2 - 1.0) + 1.0;
     return a2 / (PI * d * d);
+}
+
+float DAniso(float3 h, float ax, float ay)
+{
+    float hx = h.x / ax;
+    float hy = h.y / ay;
+    float d = hx * hx + hy * hy + h.z * h.z;
+    return 1.0 / (PI * ax * ay * d * d);
 }
 
 float3 schlick(float3 f0, float c)
@@ -358,6 +372,8 @@ struct Surface
     float3 albedo;
     float metallic;
     float alpha;
+    float alphaX;
+    float alphaY;
     float transmission;
     float ior;
     float eta;
@@ -380,7 +396,8 @@ float3 multiscatterFactor(Surface s, float cosO)
 {
     if (params[10u] == 0u)
         return float3(1.0);
-    float e = max(ggxAlbedo(cosO, s.alpha), 0.1);
+    float aEff = sqrt(0.5 * (s.alphaX * s.alphaX + s.alphaY * s.alphaY));
+    float e = max(ggxAlbedo(cosO, aEff), 0.1);
     return 1.0 + s.albedo * ((1.0 - e) / e);
 }
 
@@ -388,7 +405,7 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
 {
     float3 hh = normalize(woL + wiL);
     float woh = max(dot(woL, hh), 0.0);
-    float core = D(hh.z, s.alpha) * G1(woL.z, s.alpha) * G1(wiL.z, s.alpha) / (4.0 * woL.z);
+    float core = DAniso(hh, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY) / (4.0 * woL.z);
     float t = s.transmission;
     Lobes l;
     l.specular = s.metallic * schlick(s.albedo, woh) * multiscatterFactor(s, woL.z) * core
@@ -410,7 +427,7 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16u + 2u] * 32u;
+    uint mi = instances[instIdx * 16u + 2u] * 36u;
     float op = materials[mi + 22u];
     uint tex = uint(materials[mi + 23u]);
     if (tex > 0u && op > 0.0)
@@ -635,7 +652,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 32u;
+    uint mi = matIdx * 36u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -871,7 +888,51 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     float eta = outside ? ior : 1.0 / ior;
 
     float3 T, B;
-    basis(n, T, B);
+    float aniso = clamp(materials[mi + 32u], 0.0, 1.0);
+    float alphaX = alpha;
+    float alphaY = alpha;
+    if (aniso > 1.0e-4)
+    {
+        float detA = d1.x * d2.y - d2.x * d1.y;
+        float3 tgA = abs(detA) > 1.0e-20 ? ((e1 * d2.y - e2 * d1.y) / detA) : float3(0.0);
+        tgA = tgA - n * dot(n, tgA);
+        if (dot(tgA, tgA) > 1.0e-12)
+        {
+            T = normalize(tgA);
+            B = cross(n, T);
+        }
+        else
+        {
+            basis(n, T, B);
+        }
+        float anisoRot = materials[mi + 33u];
+        float cs = cos(anisoRot);
+        float sn = sin(anisoRot);
+        float2 dir2 = float2(cs, sn);
+        uint texAniso = uint(materials[mi + 34u]);
+        if (texAniso > 0u)
+        {
+            float3 aTex = texHeap.textures[NonUniformResourceIndex(texAniso - 1u)]
+                .SampleGrad(texHeap.linearSampler, uv, dUVdx, dUVdy)
+                .rgb;
+            float2 mapDir = aTex.xy * 2.0 - 1.0;
+            float mLen = length(mapDir);
+            if (mLen > 1.0e-4)
+            {
+                mapDir /= mLen;
+                dir2 = float2(cs * mapDir.x - sn * mapDir.y, sn * mapDir.x + cs * mapDir.y);
+            }
+            aniso = clamp(aniso * aTex.z, 0.0, 1.0);
+        }
+        T = normalize(dir2.x * T + dir2.y * B);
+        B = cross(n, T);
+        alphaX = max(lerp(alpha, 1.0, aniso * aniso), 1.0e-3);
+        alphaY = alpha;
+    }
+    else
+    {
+        basis(n, T, B);
+    }
     float3 woL = float3(dot(wo, T), dot(wo, B), max(dot(wo, n), 1.0e-4));
     float fSel = fresnelDielectric(woL.z, ior);
 
@@ -879,6 +940,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     surf.albedo = albedo;
     surf.metallic = metallic;
     surf.alpha = alpha;
+    surf.alphaX = alphaX;
+    surf.alphaY = alphaY;
     surf.transmission = transmission;
     surf.ior = ior;
     surf.eta = eta;
@@ -1213,7 +1276,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             uint lVo = instances[lInst];
             uint lTri = instances[lInst + 1u] + 3u * lPrim;
             uint lMatIdx = instances[lInst + 2u];
-            uint lMi = lMatIdx * 32u;
+            uint lMi = lMatIdx * 36u;
             uint li0 = indices[lTri] + lVo;
             uint li1 = indices[lTri + 1u] + lVo;
             uint li2 = indices[lTri + 2u] + lVo;
@@ -1337,6 +1400,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             lSurf.albedo = lAlb;
             lSurf.metallic = lMetal;
             lSurf.alpha = max(lRough * lRough, 1.0e-3);
+            lSurf.alphaX = lSurf.alpha;
+            lSurf.alphaY = lSurf.alpha;
             lSurf.transmission = lTrans;
             lSurf.ior = lIor;
             lSurf.eta = lEta;

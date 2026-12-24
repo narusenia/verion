@@ -226,11 +226,25 @@ float G1(float cosT, float alpha)
     return 2.0 / (1.0 + sqrt(1.0 + alpha * alpha * tan2));
 }
 
+float G1Aniso(float3 v, float ax, float ay)
+{
+    float vz = max(abs(v.z), 1.0e-5);
+    return 2.0 * vz / (vz + sqrt(ax * ax * v.x * v.x + ay * ay * v.y * v.y + vz * vz));
+}
+
 float D(float hz, float alpha)
 {
     float a2 = alpha * alpha;
     float d = hz * hz * (a2 - 1.0) + 1.0;
     return a2 / (PI * d * d);
+}
+
+float DAniso(float3 h, float ax, float ay)
+{
+    float hx = h.x / ax;
+    float hy = h.y / ay;
+    float d = hx * hx + hy * hy + h.z * h.z;
+    return 1.0 / (PI * ax * ay * d * d);
 }
 
 float3 schlick(float3 f0, float c)
@@ -259,10 +273,10 @@ void basis(float3 n, out float3 t, out float3 b)
     t = cross(b, n);
 }
 
-// Visible-normal sampling of GGX (Heitz 2018) in the local frame (z = normal), wo.z > 0.
-float3 sampleVndf(float3 wo, float alpha, float u1, float u2)
+// Visible-normal sampling of Anisotropic GGX (Heitz 2018) in the local frame (z = normal), wo.z > 0.
+float3 sampleVndfAniso(float3 wo, float ax, float ay, float u1, float u2)
 {
-    float3 vh = normalize(float3(alpha * wo.x, alpha * wo.y, wo.z));
+    float3 vh = normalize(float3(ax * wo.x, ay * wo.y, wo.z));
     float lensq = vh.x * vh.x + vh.y * vh.y;
     float3 t1 = lensq > 0.0 ? float3(-vh.y, vh.x, 0.0) * rsqrt(lensq) : float3(1, 0, 0);
     float3 t2 = cross(vh, t1);
@@ -273,7 +287,12 @@ float3 sampleVndf(float3 wo, float alpha, float u1, float u2)
     float s = 0.5 * (1.0 + vh.z);
     b = (1.0 - s) * sqrt(1.0 - a * a) + s * b;
     float3 nh = a * t1 + b * t2 + sqrt(max(0.0, 1.0 - a * a - b * b)) * vh;
-    return normalize(float3(alpha * nh.x, alpha * nh.y, max(0.0, nh.z)));
+    return normalize(float3(ax * nh.x, ay * nh.y, max(0.0, nh.z)));
+}
+
+float3 sampleVndf(float3 wo, float alpha, float u1, float u2)
+{
+    return sampleVndfAniso(wo, alpha, alpha, u1, u2);
 }
 
 
@@ -435,6 +454,8 @@ struct Surface
     float3 albedo;
     float metallic;
     float alpha;
+    float alphaX;
+    float alphaY;
     float transmission;
     float ior;
     float eta;  // relative index n_transmitted / n_incident on the viewer's side
@@ -479,7 +500,8 @@ float3 multiscatterFactor(Surface s, float cosO)
 {
     if (params[29] == 0)
         return float3(1.0);
-    return 1.0 + s.albedo * (1.0 / max(ggxAlbedo(cosO, s.alpha), 0.05) - 1.0);
+    float aEff = sqrt(0.5 * (s.alphaX * s.alphaX + s.alphaY * s.alphaY));
+    return 1.0 + s.albedo * (1.0 / max(ggxAlbedo(cosO, aEff), 0.05) - 1.0);
 }
 
 // Single-scattering albedo of a rough dielectric interface (reflection plus transmission), trilinear in
@@ -538,7 +560,7 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
     float3 hh = normalize(woL + wiL);
     float woh = max(dot(woL, hh), 0.0);
     // The cosine cancels against the 1 / (4 cos wi cos wo) of the microfacet BRDF.
-    float core = D(hh.z, s.alpha) * G1(woL.z, s.alpha) * G1(wiL.z, s.alpha) / (4.0 * woL.z);
+    float core = DAniso(hh, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY) / (4.0 * woL.z);
     float t = s.transmission;
     Lobes l;
     l.specular = s.metallic * schlick(s.albedo, woh) * multiscatterFactor(s, woL.z) * core
@@ -585,7 +607,7 @@ float3 evalTransmissive(Surface s, float3 woL, float3 wiL)
         return float3(0.0);
     float F = fresnelDielectric(vh, s.eta);
     float btdfCos = (vh * abs(lh) / max(woL.z, 1.0e-4))
-        * ((1.0 - F) * D(ht.z, s.alpha) * G1(woL.z, s.alpha) * G1(abs(wiL.z), s.alpha)) / denom2;
+        * ((1.0 - F) * DAniso(ht, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY)) / denom2;
     float layerAtten = (1.0 - s.metallic) * s.transmission * (1.0 - s.sheenP) * (1.0 - s.coatAtten);
     return s.albedo * (layerAtten * s.tComp * btdfCos);
 }
@@ -656,7 +678,7 @@ float reflectivePdf(Surface s, float3 woL, float3 wiL)
 {
     float3 hh = normalize(woL + wiL);
     float woh = max(dot(woL, hh), 0.0);
-    float spec = G1(woL.z, s.alpha) * D(hh.z, s.alpha) / (4.0 * woL.z); // visible-normal reflection pdf
+    float spec = G1Aniso(woL, s.alphaX, s.alphaY) * DAniso(hh, s.alphaX, s.alphaY) / (4.0 * woL.z); // visible-normal reflection pdf
     float t = s.transmission;
     float pSpec = s.metallic + (1.0 - s.metallic) * (t * fresnelDielectric(woh, s.eta) + (1.0 - t) * s.fSel);
     float pDiff = (1.0 - s.metallic) * (1.0 - t) * (1.0 - s.fSel) * wiL.z / PI;
@@ -675,7 +697,7 @@ float reflectivePdf(Surface s, float3 woL, float3 wiL)
 // material factor times the opacity texture's red channel at the hit's UV (finest level, so a cutout stays sharp).
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 32;
+    uint mi = instances[instIdx * 16 + 2] * 36;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
@@ -954,7 +976,7 @@ float3 sssExitShadingNormal(uint instIdx, uint primIdx, float2 bary, float3 ngOu
         if (dot(ns, ngOut) < 0.0)
             ns = -ns;
     }
-    uint mi = instances[inst + 2] * 32;
+    uint mi = instances[inst + 2] * 36;
     uint texNm = uint(materials[mi + 13]);
     if (texNm > 0 && bumpWeight > 0.01)
     {
@@ -1579,7 +1601,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
             if (opacity < 1.0 && rng.next() >= opacity)
             {
-                uint miPass = instances[inst + 2] * 32;
+                uint miPass = instances[inst + 2] * 36;
                 float volDens = materials[miPass + 31];
                 if (sssCompiled && volDens > 0.0 && outside)
                 {
@@ -1677,16 +1699,22 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float3 n = outside ? ns : -ns;
         float3 nPreBump = n;
 
-        uint mi = instances[inst + 2] * 32;
+        uint mi = instances[inst + 2] * 36;
         float3 albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
         // Textures multiply the material factors. The filter footprint comes from the ray cone.
         uint texBase = uint(materials[mi + 10]);
         uint texMR = uint(materials[mi + 11]);
         uint texEm = uint(materials[mi + 12]);
         uint texNm = uint(materials[mi + 13]);
+        float aniso = clamp(materials[mi + 32], 0.0, 1.0);
+        float anisoRot = materials[mi + 33];
+        uint texAniso = uint(materials[mi + 34]);
         float2 texRM = float2(1.0); // x = roughness (green), y = metallic (blue)
         float3 texEmission = float3(1.0);
-        if (texBase + texMR + texEm + texNm > 0)
+        float3 anisoTexVal = float3(1.0, 0.5, 1.0); // RG=(1,0) -> (1.0, 0.5), B=1.0
+        float3 uvTg = float3(0.0);
+        bool hasUvTg = false;
+        if (texBase + texMR + texEm + texNm + texAniso > 0 || aniso > 1.0e-4)
         {
             float2 uv0 = float2(uvs[2 * i0], uvs[2 * i0 + 1]);
             float2 uv1 = float2(uvs[2 * i1], uvs[2 * i1 + 1]);
@@ -1702,7 +1730,9 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 texRM = sampleTexture(texMR - 1, uv, footprint).yz;
             if (texEm > 0)
                 texEmission = sampleTexture(texEm - 1, uv, footprint);
-            if (texNm > 0)
+            if (texAniso > 0)
+                anisoTexVal = sampleTexture(texAniso - 1, uv, footprint);
+            if (texNm > 0 || aniso > 1.0e-4)
             {
                 // Tangent frame from the UV derivatives of this triangle; green points up the image (-v).
                 float det = d1.x * d2.y - d2.x * d1.y;
@@ -1712,12 +1742,17 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 if (abs(det) > 1.0e-20 && dot(tg, tg) > 1.0e-20)
                 {
                     tg = normalize(tg);
-                    float3 bt = cross(ns, tg);
-                    if (dot(bt, dPdv) > 0.0)
-                        bt = -bt;
-                    float3 nt = sampleTexture(texNm - 1, uv, footprint) * 2.0 - 1.0;
-                    ns = normalize(nt.x * materials[mi + 14] * tg + nt.y * materials[mi + 14] * bt + nt.z * ns);
-                    n = outside ? ns : -ns;
+                    uvTg = tg;
+                    hasUvTg = true;
+                    if (texNm > 0)
+                    {
+                        float3 bt = cross(ns, tg);
+                        if (dot(bt, dPdv) > 0.0)
+                            bt = -bt;
+                        float3 nt = sampleTexture(texNm - 1, uv, footprint) * 2.0 - 1.0;
+                        ns = normalize(nt.x * materials[mi + 14] * tg + nt.y * materials[mi + 14] * bt + nt.z * ns);
+                        n = outside ? ns : -ns;
+                    }
                 }
             }
         }
@@ -1782,19 +1817,66 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float sssEff = useRwSss ? clamp(sss, 0.0, 1.0) : 0.0;
 
         float3 T, B;
-        basis(n, T, B);
+        float alphaX = alpha;
+        float alphaY = alpha;
+        if (aniso > 1.0e-4)
+        {
+            if (hasUvTg)
+            {
+                float3 tg = uvTg - n * dot(n, uvTg);
+                if (dot(tg, tg) > 1.0e-12)
+                {
+                    T = normalize(tg);
+                    B = cross(n, T);
+                }
+                else
+                {
+                    basis(n, T, B);
+                }
+            }
+            else
+            {
+                basis(n, T, B);
+            }
+            float cs = cos(anisoRot);
+            float sn = sin(anisoRot);
+            float2 dir2 = float2(cs, sn);
+            if (texAniso > 0)
+            {
+                float2 mapDir = anisoTexVal.xy * 2.0 - 1.0;
+                float mLen = length(mapDir);
+                if (mLen > 1.0e-4)
+                {
+                    mapDir /= mLen;
+                    dir2 = float2(cs * mapDir.x - sn * mapDir.y, sn * mapDir.x + cs * mapDir.y);
+                }
+                aniso = clamp(aniso * anisoTexVal.z, 0.0, 1.0);
+            }
+            float3 tRot = normalize(dir2.x * T + dir2.y * B);
+            T = tRot;
+            B = cross(n, T);
+            alphaX = max(lerp(alpha, 1.0, aniso * aniso), 1.0e-3);
+            alphaY = alpha;
+        }
+        else
+        {
+            basis(n, T, B);
+        }
         float3 woL = float3(dot(wo, T), dot(wo, B), max(dot(wo, n), 1.0e-4));
         float fSel = fresnelDielectric(woL.z, ior); // chance the dielectric base lobe reflects specularly
         Surface surf;
         surf.albedo = albedo;
         surf.metallic = metallic;
         surf.alpha = alpha;
+        surf.alphaX = alphaX;
+        surf.alphaY = alphaY;
         surf.transmission = transmission;
         surf.ior = ior;
         surf.eta = eta;
         surf.fSel = fSel;
+        float alphaEff = sqrt(0.5 * (alphaX * alphaX + alphaY * alphaY));
         surf.fSelEval = (params[29] != 0 && transmission < 1.0)
-            ? (fSel * ggxAlbedo(woL.z, alpha))
+            ? (fSel * ggxAlbedo(woL.z, alphaEff))
             : fSel;
         // Rough transmission loses the energy that would scatter a second time on the microsurface;
         // scaling reflection and transmission by 1 / E gives it back and keeps their ratio.
@@ -2141,21 +2223,21 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             }
             else if (uLobe < pCoat + pSheen + pMetal)
             {
-                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
-                w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1(max(wiL.z, 0.0), alpha) * coatBaseScale;
+                w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale;
             }
             else if (uLobe < pCoat + pSheen + pMetal + pTrans)
             {
-                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
                 float woh = dot(woL, h);
                 if (u3 < fresnelDielectric(woh, eta))
                 {
                     wiL = 2.0 * woh * h - woL;
                     ok = wiL.z > 0.0;
-                    w = float3(G1(max(wiL.z, 0.0), alpha) * surf.tComp * coatBaseScale);
+                    w = float3(G1Aniso(wiL, alphaX, alphaY) * surf.tComp * coatBaseScale);
                 }
                 else
                 {
@@ -2165,16 +2247,16 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                     ok = wiL.z < 0.0 && k > 0.0;
                     refracted = true;
                     lobeCls = 2;
-                    w = albedo * G1(max(-wiL.z, 0.0), alpha) * r * r * surf.tComp * coatBaseScale;
+                    w = albedo * G1Aniso(wiL, alphaX, alphaY) * r * r * surf.tComp * coatBaseScale;
                 }
             }
             else if (uLobe < pCoat + pSheen + pMetal + pTrans + pSpec)
             {
-                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
-                w = float3(fresnelDielectric(woh, ior) / fSel * G1(max(wiL.z, 0.0), alpha) * coatBaseScale);
+                w = float3(fresnelDielectric(woh, ior) / fSel * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale);
             }
             else
             {
@@ -2207,21 +2289,21 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             }
             else if (lobe < metallic)
             {
-                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
-                w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1(max(wiL.z, 0.0), alpha) * coatBaseScale;
+                w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale;
             }
             else if (lobe < metallic + (1.0 - metallic) * transmission)
             {
-                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
                 float woh = dot(woL, h);
                 if (u3 < fresnelDielectric(woh, eta))
                 {
                     wiL = 2.0 * woh * h - woL;
                     ok = wiL.z > 0.0;
-                    w = float3(G1(max(wiL.z, 0.0), alpha) * surf.tComp * coatBaseScale);
+                    w = float3(G1Aniso(wiL, alphaX, alphaY) * surf.tComp * coatBaseScale);
                 }
                 else
                 {
@@ -2232,16 +2314,16 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                     refracted = true;
                     lobeCls = 2;
                     // Radiance scales by (n_incident / n_transmitted)^2 across the interface.
-                    w = albedo * G1(max(-wiL.z, 0.0), alpha) * r * r * surf.tComp * coatBaseScale;
+                    w = albedo * G1Aniso(wiL, alphaX, alphaY) * r * r * surf.tComp * coatBaseScale;
                 }
             }
             else if (u3 < fSel)
             {
-                float3 h = sampleVndf(woL, alpha, u1, u2);
+                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
-                w = float3(fresnelDielectric(woh, ior) / fSel * G1(max(wiL.z, 0.0), alpha) * coatBaseScale);
+                w = float3(fresnelDielectric(woh, ior) / fSel * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale);
             }
             else
             {

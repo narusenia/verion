@@ -298,6 +298,7 @@ class Converter:
         keys = {
             "metallic", "roughness", "transmission", "ior",
             "clearcoat", "clearcoat_roughness", "sheen_roughness", "subsurface",
+            "anisotropy", "anisotropy_rotation",
         }
         vec_keys = {"base_color", "emission", "sheen_color", "subsurface_radius"}
         out = {}
@@ -329,6 +330,10 @@ class Converter:
             clearcoat=v("Coat Weight", "Clearcoat"),
             clearcoat_roughness=v("Coat Roughness", "Clearcoat Roughness"),
         )
+        aniso = v("Anisotropic")
+        if aniso > 0.0:
+            p["anisotropy"] = float(np.clip(aniso, 0.0, 1.0))
+            p["anisotropy_rotation"] = float(v("Anisotropic Rotation") * (2.0 * np.pi))
         sheen = v("Sheen Weight", "Sheen")
         if sheen > 0:
             tint = self.color(get("Sheen Tint"), material, False) if get("Sheen Tint") is not None else [1.0] * 3
