@@ -13,31 +13,28 @@ Defined in `crates/verion-scene/src/scene.rs`. Right-handed coordinate system wi
 | Field | Type | Units / Convention | Default | Description |
 |---|---|---|---|---|
 | `transform` | `Transform` (`[[f32; 4]; 3]`) | Row-major 3×4 affine matrix | `IDENTITY` | Camera-to-world transform. Columns 0, 1, 2 are right (`+X`), up (`+Y`), and backward (`+Z`); column 3 is camera world origin. |
-| `vertical_fov` | `f32` | Radians | `0.8` ($\approx 45.84^\circ$) | Full vertical field of view. Shaders consume $\tan(\text{vertical\_fov} / 2)$. |
+| `vertical_fov` | `f32` | Radians | `0.8` ($\approx 45.84^\circ$) | Full vertical field of view (perspective mode). Shaders consume $\tan(\text{vertical\_fov} / 2)$. |
+| `orthographic` | `bool` | Flag | `false` | Enables native orthographic projection (parallel rays across `ortho_scale`) across Verion PT, G-Buffer, and Aerion. |
+| `ortho_scale` | `f32` | Scene meters (`> 0`) | `2.0` | Full vertical world height of the orthographic frustum. |
+| `clip_near` | `f32` | Scene meters (`>= 0`) | `0.0` | Camera ray `TMin` / near clip distance. |
+| `clip_far` | `f32` | Scene meters (`> clip_near`) | `1e30` | Camera ray `TMax` / far clip distance. |
 | `focus_distance` | `f32` | Scene meters (`> 0`) | `1.0` | Distance from camera origin to the focal plane along `-Z`. |
 | `aperture_radius` | `f32` | Scene meters (`>= 0`) | `0.0` | Thin-lens entrance pupil radius. `0.0` produces a sharp pinhole camera. |
+| `aperture_blades` | `u32` | Blade count (`0` or `>= 3`) | `0` | Polygonal diaphragm blade count (`0` = circular disk; `>= 3` = exact area-uniform regular N-gon bokeh). |
+| `aperture_rotation` | `f32` | Radians | `0.0` | Rotation angle of the polygonal aperture diaphragm. |
 | `shift` | `[f32; 2]` | Half-image extents (`+x` right, `+y` up) | `[0.0, 0.0]` | Off-axis lens shift. NDC `(x, y)` traces through `(x + shift[0], y + shift[1])`. Blender's Shift X/Y (fraction of longer side) equals `2 * shift`. |
+| `pixel_aspect` | `f32` | Ratio (`> 0`) | `1.0` | Non-square pixel aspect ratio (`pixel_width / pixel_height`) applied consistently across Verion PT, G-Buffer, and Aerion. |
 
-#### Clipping Planes (`near` / `far`)
+#### Clipping Planes & True Render Region
 
-`verion_scene::Camera` itself carries no clipping planes because ray tracing uses unbounded intervals (`TMin = 0.0`, `TMax = 1.0e30` in `pt_core.slang` and `gbuffer.slang`). When rasterizing in **Aerion**, `aerion_metal::RenderOptions` supplies projection clip distances to `aerion_core::CameraMatrices::from_camera_jittered`:
-
-| Aerion Field | Type | Default | Description |
-|---|---:|---:|---|
-| `near` | `f32` | `0.01` | Near clipping plane distance (meters) for `[0, 1]` Z-depth Metal/Vulkan NDC. |
-| `far` | `f32` | `1000.0` | Far clipping plane distance (meters). |
-
-Aerion's temporal pipeline optionally offsets the projection matrix by a 16-sample Halton(2, 3) sub-pixel jitter (`halton_jitter(frame_index)` in `[-0.5, +0.5]` pixels), shifting NDC column 2 by `(shift[0] - 2*jx/w, shift[1] + 2*jy/h)`.
+`verion_scene::Camera::clip_near` and `clip_far` drive primary-ray `[TMin, TMax]` in Verion PT / G-Buffer and projection clip planes in Aerion (`aerion_core::CameraMatrices::from_camera_jittered`). True GPU Render Region (`Settings::region = Some([x0, y0, x1, y1])`) crops dispatch, accumulation, and readback to `[x0..x1, y0..y1]` while preserving full-frame projection via `params[106..110]` (`regionX`, `regionY`, `fullW`, `fullH`).
 
 ### 1.2 GPU Camera Packing (`verion_gpu::pack::View`)
 
-- **Path tracer (`params` buffer in `pt_core.slang`)**: `0`=`width`, `1`=`height`, `2`=`tan(fov/2)`, `3`=`aperture_radius`, `4`=`focus_distance`, `8..19`=`camera_to_world` (row-major 3×4), `27`=`pixel_cone_angle` (`2 * tan(fov/2) / height`), `39..40`=`shift.xy`, `86..97`=`prev_camera_to_world` (row-major 3×4), `98`=`shutter_fraction`.
-- **G-Buffer (`gbuffer_camera_record`, 34 floats in `gbuffer.slang`)**:
-  - `0..18`: `[width, height, tan(fov/2), has_translucent, c2w[0..12], shift.x, shift.y]`
-  - `18`: `has_prev` (`1.0` if `Scene::prev_frame()` exists, else `0.0`)
-  - `19`: `prev_tan_half_fov`
-  - `20..32`: inverted previous-frame `world_to_camera` 3×4 affine matrix
-  - `32..34`: `prev_shift.xy`
+- **Path tracer (`params` buffer, `PARAM_WORDS = 112` in `pt_core.slang`)**: `0`=`width`, `1`=`height`, `2`=`tan(fov/2)` (or `ortho_scale / 2`), `3`=`aperture_radius`, `4`=`focus_distance`, `8..19`=`camera_to_world`, `27`=`pixel_cone_angle`, `39..40`=`shift.xy`, `86..97`=`prev_camera_to_world`, `98`=`shutter_fraction`, `100`=`camFlags` (bit 0 = orthographic), `101`=`clipNear`, `102`=`clipFar`, `103`=`apertureBlades`, `104`=`apertureRotation`, `105`=`pixelAspect`, `106..109`=`regionX, regionY, fullW, fullH`, `110`=`envLightGroup`.
+- **G-Buffer (`gbuffer_camera_record_region`, 43 floats in `gbuffer.slang`)**: carries full camera basis, orthographic flag, clip near/far, pixel aspect, render region `[regionX, regionY, fullW, fullH]`, and previous-frame projection for exact motion vectors.
+- **2-Keyframe Rigid + Camera Motion Blur (`verion_render::motion`)**: `Session::step` detects moving rigid instances between `prev_frame` and the current frame and automatically stratifies samples across SLERP TRS-interpolated TLAS sub-steps (zero BLAS rebuild) while keeping GPU per-ray camera blur active inside each slice.
+- **3D LUT & OCIO View Transforms (`verion_stylization::lut`)**: Pure-Rust `.cube` (1D/3D) parser with exact Sakamoto tetrahedral interpolation, optional ACEScct log2 shaper, and `.ocio` v1/v2 config discovery (`OcioConfig`). Applied after color grading in non-physical modes; strictly rejected in Reference mode.
 
 ---
 

@@ -47,7 +47,14 @@ Each `BaseBsdf` packs into `MATERIAL_WORDS = 36` consecutive `f32` words (`144` 
 | `anisotropy` | `f32` | `[0, 1]` | `0.0` | Brushed-metal / directional microfacet anisotropy strength (`KHR_materials_anisotropy`); stretches $\alpha_x$ toward `1.0` along the tangent axis | `32` |
 | `anisotropy_rotation` | `f32` | `(-∞, ∞)` (radians) | `0.0` | Counter-clockwise rotation of the anisotropy tangent direction around the shading normal | `33` |
 | `anisotropy_texture` | `Option<ImageId>` | `0..1024` slots | `None` | glTF packed anisotropy map: RG encodes tangent-space direction (`2*rg - 1`), B multiplies `anisotropy` strength | `34` (`slot + 1`, `0` = none) |
-| *(padding)* | `f32` | `0.0` | `0.0` | 16-byte alignment padding | `35` |
+| `use_vertex_color` / `base_color_uv_set` | `bool` / `u8` | Bitmask (`matFlags`) | `false` / `0` | Packed in word `35`: bit `0` multiplies `base_color` by mesh `COLOR_0`; bit `1` samples `base_color_texture` from `UV1` (`TEXCOORD_1`) | `35` (`asfloat(flags)`) |
+| `clearcoat_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Red channel (`x`) multiplies `clearcoat` (`KHR_materials_clearcoat`) | `36` (`slot + 1`, `0` = none) |
+| `clearcoat_roughness_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Green channel (`y`) multiplies `clearcoat_roughness` | `37` (`slot + 1`, `0` = none) |
+| `sheen_color_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Linear RGB multiplies `sheen_color` (`KHR_materials_sheen`) | `38` (`slot + 1`, `0` = none) |
+| `sheen_roughness_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Alpha/red channel multiplies `sheen_roughness` | `39` (`slot + 1`, `0` = none) |
+| `transmission_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Red channel (`x`) multiplies `transmission` (`KHR_materials_transmission`) | `40` (`slot + 1`, `0` = none) |
+| `subsurface_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Red channel (`x`) multiplies `subsurface` weight | `41` (`slot + 1`, `0` = none) |
+| *(padding)* | `f32[2]` | `0.0` | `0.0` | 16-byte alignment padding (`MATERIAL_WORDS = 44`) | `42..=43` |
 
 ---
 
