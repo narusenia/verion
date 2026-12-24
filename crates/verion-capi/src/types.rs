@@ -330,6 +330,28 @@ pub struct VerionLatestView {
     pub pixel_count: usize,
 }
 
+/// Zero-copy GPU viewport texture handle (macOS `IOSurface` + `RGBA32Float` `MTLTexture`).
+///
+/// Pointers remain valid while the owning `VerionJob` (or `VerionLatest`) is alive and its
+/// resolution does not change. On platforms without IOSurface sharing, `iosurface_id` is `0` and
+/// the pointers are `NULL`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VerionGpuSurfaceHandle {
+    pub version: u64,
+    pub samples: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Global macOS `IOSurfaceID` for `IOSurfaceLookup` / cross-API import (`0` if unavailable).
+    pub iosurface_id: u32,
+    /// Row stride in bytes of the linear `RGBA32Float` surface (`0` if unavailable).
+    pub bytes_per_row: u32,
+    /// Raw `id<MTLTexture>` pointer (`MTLPixelFormatRGBA32Float`, `NULL` if unavailable).
+    pub mtl_texture: *const std::ffi::c_void,
+    /// Raw `IOSurfaceRef` pointer (`NULL` if unavailable).
+    pub iosurface: *const std::ffi::c_void,
+}
+
 pub(crate) struct ApiError {
     pub status: VerionStatus,
     pub message: String,

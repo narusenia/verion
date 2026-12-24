@@ -272,6 +272,11 @@ impl<B: RayTracingBackend> Session<B> {
         &self.scene
     }
 
+    /// Read-only handle to the session's underlying GPU context (for zero-copy host GPU interop).
+    pub fn context(&self) -> &B::Context {
+        &self.ctx
+    }
+
     pub fn memory(&self) -> verion_gpu::MemoryUsage {
         B::memory(&self.ctx)
     }

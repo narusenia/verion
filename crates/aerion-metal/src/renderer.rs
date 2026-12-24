@@ -1889,6 +1889,18 @@ impl AerionRenderer {
         })
     }
 
+    /// Copies the last rendered beauty GPU buffer directly into a zero-copy macOS `IOSurface`
+    /// (`SharedSurface`) with no intermediate CPU `Vec` allocation.
+    pub fn present_to_surface(
+        &self,
+        surface: &verion_gpu_metal::SharedSurface,
+    ) -> Result<(), Error> {
+        let buf = self
+            .beauty_buffer()
+            .ok_or_else(|| Error::Scene("Aerion has not rendered a frame yet".into()))?;
+        surface.copy_from_rgb_buffer(buf, 1.0)
+    }
+
     /// Reads the last rendered linear HDR beauty image (`width * height` RGB pixels).
     /// Returns the stylized + postprocessed image when `RenderOptions::stylized` was enabled.
     pub fn read_beauty(&self) -> Vec<[f32; 3]> {

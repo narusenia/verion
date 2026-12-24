@@ -2,11 +2,13 @@
 #![cfg(target_os = "macos")]
 
 mod accel;
+mod iosurface;
 mod nrc;
 mod renderer;
 mod texture;
 
 pub use accel::{Blas, Instance, Tlas};
+pub use iosurface::SharedSurface;
 pub use nrc::{NRC_SAMPLE_WORDS, NrcNet};
 pub use renderer::{Accumulation, Renderer};
 pub use texture::TextureSet;
@@ -142,5 +144,10 @@ impl MetalContext {
 
     pub fn queue(&self) -> &ProtocolObject<dyn MTLCommandQueue> {
         &self.queue
+    }
+
+    /// Allocates a zero-copy `IOSurface`-backed `RGBA32Float` `MTLTexture` on this device.
+    pub fn create_shared_surface(&self, width: u32, height: u32) -> Result<SharedSurface, Error> {
+        SharedSurface::new(self, width, height)
     }
 }

@@ -67,9 +67,18 @@ enum State {
     Taken,
 }
 
+#[cfg(target_os = "macos")]
+struct GpuSurfaceSlot {
+    surface: Arc<verion_gpu_metal::SharedSurface>,
+    version: u64,
+    samples: u32,
+}
+
 struct Shared {
     ctl: Control,
     latest: Mutex<Option<Latest>>,
+    #[cfg(target_os = "macos")]
+    gpu_surface: Mutex<Option<GpuSurfaceSlot>>,
     version: AtomicU64,
     state: Mutex<State>,
     done: Condvar,
@@ -81,11 +90,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn publish(&self, f: &Frame) {
-        self.publish_rgb(f.width, f.height, f.samples, &f.beauty);
+    fn publish(&self, f: &Frame) -> u64 {
+        self.publish_rgb(f.width, f.height, f.samples, &f.beauty)
     }
 
-    fn publish_rgb(&self, width: u32, height: u32, samples: u32, beauty: &[[f32; 3]]) {
+    fn publish_rgb(&self, width: u32, height: u32, samples: u32, beauty: &[[f32; 3]]) -> u64 {
         let mut rgba = Vec::with_capacity(beauty.len() * 4);
         for p in beauty {
             rgba.extend_from_slice(&[p[0], p[1], p[2], 1.0]);
@@ -98,6 +107,69 @@ impl Shared {
             height,
             rgba,
         });
+        version
+    }
+
+    #[cfg(target_os = "macos")]
+    fn publish_gpu_rgb(
+        &self,
+        ctx: &verion_gpu_metal::MetalContext,
+        width: u32,
+        height: u32,
+        samples: u32,
+        version: u64,
+        beauty: &[[f32; 3]],
+    ) {
+        let mut slot = lock(&self.gpu_surface);
+        let needs_new = slot
+            .as_ref()
+            .is_none_or(|s| s.surface.dimensions() != (width, height));
+        if needs_new {
+            if let Ok(surf) = ctx.create_shared_surface(width, height) {
+                *slot = Some(GpuSurfaceSlot {
+                    surface: Arc::new(surf),
+                    version,
+                    samples,
+                });
+            }
+        }
+        if let Some(s) = slot.as_mut()
+            && s.surface.write_rgb_f32(beauty).is_ok()
+        {
+            s.version = version;
+            s.samples = samples;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn publish_gpu_aerion(
+        &self,
+        ctx: &verion_gpu_metal::MetalContext,
+        renderer: &AerionRenderer,
+        width: u32,
+        height: u32,
+        samples: u32,
+        version: u64,
+    ) {
+        let mut slot = lock(&self.gpu_surface);
+        let needs_new = slot
+            .as_ref()
+            .is_none_or(|s| s.surface.dimensions() != (width, height));
+        if needs_new {
+            if let Ok(surf) = ctx.create_shared_surface(width, height) {
+                *slot = Some(GpuSurfaceSlot {
+                    surface: Arc::new(surf),
+                    version,
+                    samples,
+                });
+            }
+        }
+        if let Some(s) = slot.as_mut()
+            && renderer.present_to_surface(&s.surface).is_ok()
+        {
+            s.version = version;
+            s.samples = samples;
+        }
     }
 
     fn finish(&self, r: Result<Frame, String>) {
@@ -210,7 +282,11 @@ fn run_final(state: &mut ThreadState, js: &JobSettings, sh: &Shared) -> Result<F
             break; // adaptive sampling: every pixel converged
         }
         if last.elapsed() >= PARTIAL_EVERY {
-            sh.publish(&state.session.frame(&mut run, false, false)?);
+            let f = state.session.frame(&mut run, false, false)?;
+            let v = sh.publish(&f);
+            #[cfg(target_os = "macos")]
+            sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+            let _ = v;
             last = Instant::now();
         }
     }
@@ -250,7 +326,11 @@ fn run_interactive(
             let clean = run.samples() >= js.clean_spp && !got_clean;
             if last.elapsed() >= PUBLISH_EVERY || !got_first || clean {
                 // The GPU work is finished (`accumulate` waits), so this is the image on screen.
-                sh.publish(&state.session.frame(&mut run, false, true)?);
+                let f = state.session.frame(&mut run, false, true)?;
+                let v = sh.publish(&f);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+                let _ = v;
                 last = Instant::now();
                 dirty = false;
                 let mut st = lock(&sh.stats);
@@ -265,7 +345,11 @@ fn run_interactive(
             }
         } else {
             if dirty {
-                sh.publish(&state.session.frame(&mut run, false, true)?);
+                let f = state.session.frame(&mut run, false, true)?;
+                let v = sh.publish(&f);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+                let _ = v;
                 dirty = false;
             }
             thread::sleep(Duration::from_millis(5));
@@ -424,7 +508,10 @@ fn run_aerion_interactive(
             if last_pub.elapsed() >= PUBLISH_EVERY_AERION || !got_first || clean || done == settle {
                 let ae = state.aerion.as_ref().expect("aerion initialized");
                 let beauty = ae.renderer.read_beauty();
-                sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
+                let v = sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, js.render.width, js.render.height, done, v);
+                let _ = v;
                 last_pub = Instant::now();
                 dirty = false;
                 let mut st = lock(&sh.stats);
@@ -442,7 +529,10 @@ fn run_aerion_interactive(
             if dirty {
                 let ae = state.aerion.as_ref().expect("aerion initialized");
                 let beauty = ae.renderer.read_beauty();
-                sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
+                let v = sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, js.render.width, js.render.height, done, v);
+                let _ = v;
                 dirty = false;
             }
             thread::sleep(Duration::from_millis(4));
@@ -554,6 +644,8 @@ impl Engine {
         let shared = Arc::new(Shared {
             ctl: Control::default(),
             latest: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            gpu_surface: Mutex::new(None),
             version: AtomicU64::new(0),
             state: Mutex::new(State::Running),
             done: Condvar::new(),
@@ -669,6 +761,30 @@ impl Job {
         let shape = vec![l.height as usize, l.width as usize, 4];
         let a = l.rgba.into_pyarray(py).reshape(shape)?.to_dyn().clone();
         Ok(Some((l.version, l.samples, a)))
+    }
+
+    /// Zero-copy GPU viewport surface handle (macOS `IOSurface` + `RGBA32Float` `MTLTexture`) for
+    /// the latest published frame, or `None` when unavailable or before the first frame.
+    fn latest_gpu_surface<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        #[cfg(target_os = "macos")]
+        {
+            let guard = lock(&self.shared.gpu_surface);
+            if let Some(slot) = guard.as_ref() {
+                let (w, h) = slot.surface.dimensions();
+                let d = PyDict::new(py);
+                d.set_item("version", slot.version)?;
+                d.set_item("samples", slot.samples)?;
+                d.set_item("width", w)?;
+                d.set_item("height", h)?;
+                d.set_item("iosurface_id", slot.surface.iosurface_id())?;
+                d.set_item("bytes_per_row", slot.surface.bytes_per_row())?;
+                d.set_item("mtl_texture", slot.surface.mtl_texture_ptr() as usize)?;
+                d.set_item("iosurface", slot.surface.iosurface_ptr() as usize)?;
+                return Ok(Some(d));
+            }
+        }
+        let _ = py;
+        Ok(None)
     }
 
     /// Timing the job measured: `first_frame_s` and `clean_s` (from the last scene edit, or the

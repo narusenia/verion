@@ -166,6 +166,36 @@ typedef struct VerionLatestView {
     size_t pixel_count;
 } VerionLatestView;
 
+/**
+ * Zero-copy GPU viewport texture handle (macOS `IOSurface` + `RGBA32Float` `MTLTexture`).
+ *
+ * Pointers remain valid while the owning `VerionJob` (or `VerionLatest`) is alive and its
+ * resolution does not change. On platforms without IOSurface sharing, `iosurface_id` is `0` and
+ * the pointers are `NULL`.
+ */
+typedef struct VerionGpuSurfaceHandle {
+    uint64_t version;
+    uint32_t samples;
+    uint32_t width;
+    uint32_t height;
+    /**
+     * Global macOS `IOSurfaceID` for `IOSurfaceLookup` / cross-API import (`0` if unavailable).
+     */
+    uint32_t iosurface_id;
+    /**
+     * Row stride in bytes of the linear `RGBA32Float` surface (`0` if unavailable).
+     */
+    uint32_t bytes_per_row;
+    /**
+     * Raw `id<MTLTexture>` pointer (`MTLPixelFormatRGBA32Float`, `NULL` if unavailable).
+     */
+    const void *mtl_texture;
+    /**
+     * Raw `IOSurfaceRef` pointer (`NULL` if unavailable).
+     */
+    const void *iosurface;
+} VerionGpuSurfaceHandle;
+
 typedef struct VerionJobStats {
     bool has_first_frame_s;
     double first_frame_s;
@@ -417,6 +447,17 @@ enum VerionStatus verion_latest_info(const struct VerionLatest *latest,
  * `latest` must be `NULL` or a pointer returned by `verion_job_take_latest` not yet destroyed.
  */
 void verion_latest_destroy(struct VerionLatest *latest);
+
+/**
+ * Fills `out_handle` with the latest zero-copy GPU viewport surface (macOS `IOSurface` +
+ * `RGBA32Float` `MTLTexture`) for `job`. If no frame has been published yet or zero-copy sharing
+ * is unavailable on this platform, `iosurface_id` is set to `0` and pointers to `NULL`.
+ *
+ * # Safety
+ * `job` and `out_handle` must be valid non-null pointers.
+ */
+enum VerionStatus verion_job_latest_gpu_surface(const struct VerionJob *job,
+                                                struct VerionGpuSurfaceHandle *out_handle);
 
 /**
  * Reads timing and edit statistics for `job`.

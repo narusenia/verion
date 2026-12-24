@@ -18,8 +18,9 @@ use verion_render::{Control, Frame, Session};
 use crate::{
     scene::VerionScene,
     types::{
-        ApiError, ParsedSettings, VerionBackendEngine, VerionJobStats, VerionLatestView,
-        VerionRenderSettings, VerionStatus, convert_settings, cstr_to_str, run_ffi,
+        ApiError, ParsedSettings, VerionBackendEngine, VerionGpuSurfaceHandle, VerionJobStats,
+        VerionLatestView, VerionRenderSettings, VerionStatus, convert_settings, cstr_to_str,
+        run_ffi,
     },
 };
 
@@ -129,9 +130,18 @@ enum State {
     Taken,
 }
 
+#[cfg(target_os = "macos")]
+struct GpuSurfaceSlot {
+    surface: Arc<verion_gpu_metal::SharedSurface>,
+    version: u64,
+    samples: u32,
+}
+
 struct Shared {
     ctl: Control,
     latest: Mutex<Option<VerionLatest>>,
+    #[cfg(target_os = "macos")]
+    gpu_surface: Mutex<Option<GpuSurfaceSlot>>,
     version: AtomicU64,
     state: Mutex<State>,
     done: Condvar,
@@ -143,11 +153,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn publish(&self, f: &Frame) {
-        self.publish_rgb(f.width, f.height, f.samples, &f.beauty);
+    fn publish(&self, f: &Frame) -> u64 {
+        self.publish_rgb(f.width, f.height, f.samples, &f.beauty)
     }
 
-    fn publish_rgb(&self, width: u32, height: u32, samples: u32, beauty: &[[f32; 3]]) {
+    fn publish_rgb(&self, width: u32, height: u32, samples: u32, beauty: &[[f32; 3]]) -> u64 {
         let mut rgba = Vec::with_capacity(beauty.len() * 4);
         for p in beauty {
             rgba.extend_from_slice(&[p[0], p[1], p[2], 1.0]);
@@ -160,6 +170,69 @@ impl Shared {
             height,
             rgba,
         });
+        version
+    }
+
+    #[cfg(target_os = "macos")]
+    fn publish_gpu_rgb(
+        &self,
+        ctx: &verion_gpu_metal::MetalContext,
+        width: u32,
+        height: u32,
+        samples: u32,
+        version: u64,
+        beauty: &[[f32; 3]],
+    ) {
+        let mut slot = lock(&self.gpu_surface);
+        let needs_new = slot
+            .as_ref()
+            .is_none_or(|s| s.surface.dimensions() != (width, height));
+        if needs_new {
+            if let Ok(surf) = ctx.create_shared_surface(width, height) {
+                *slot = Some(GpuSurfaceSlot {
+                    surface: Arc::new(surf),
+                    version,
+                    samples,
+                });
+            }
+        }
+        if let Some(s) = slot.as_mut()
+            && s.surface.write_rgb_f32(beauty).is_ok()
+        {
+            s.version = version;
+            s.samples = samples;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn publish_gpu_aerion(
+        &self,
+        ctx: &verion_gpu_metal::MetalContext,
+        renderer: &AerionRenderer,
+        width: u32,
+        height: u32,
+        samples: u32,
+        version: u64,
+    ) {
+        let mut slot = lock(&self.gpu_surface);
+        let needs_new = slot
+            .as_ref()
+            .is_none_or(|s| s.surface.dimensions() != (width, height));
+        if needs_new {
+            if let Ok(surf) = ctx.create_shared_surface(width, height) {
+                *slot = Some(GpuSurfaceSlot {
+                    surface: Arc::new(surf),
+                    version,
+                    samples,
+                });
+            }
+        }
+        if let Some(s) = slot.as_mut()
+            && renderer.present_to_surface(&s.surface).is_ok()
+        {
+            s.version = version;
+            s.samples = samples;
+        }
     }
 
     fn finish(&self, r: Result<Frame, String>) {
@@ -272,7 +345,11 @@ fn run_final(state: &mut ThreadState, ps: &ParsedSettings, sh: &Shared) -> Resul
             break;
         }
         if last.elapsed() >= PARTIAL_EVERY {
-            sh.publish(&state.session.frame(&mut run, false, false)?);
+            let f = state.session.frame(&mut run, false, false)?;
+            let v = sh.publish(&f);
+            #[cfg(target_os = "macos")]
+            sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+            let _ = v;
             last = Instant::now();
         }
     }
@@ -309,7 +386,11 @@ fn run_interactive(
             dirty = true;
             let clean = run.samples() >= ps.clean_spp && !got_clean;
             if last.elapsed() >= PUBLISH_EVERY || !got_first || clean {
-                sh.publish(&state.session.frame(&mut run, false, true)?);
+                let f = state.session.frame(&mut run, false, true)?;
+                let v = sh.publish(&f);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+                let _ = v;
                 last = Instant::now();
                 dirty = false;
                 let mut st = lock(&sh.stats);
@@ -324,7 +405,11 @@ fn run_interactive(
             }
         } else {
             if dirty {
-                sh.publish(&state.session.frame(&mut run, false, true)?);
+                let f = state.session.frame(&mut run, false, true)?;
+                let v = sh.publish(&f);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+                let _ = v;
                 dirty = false;
             }
             thread::sleep(Duration::from_millis(5));
@@ -482,7 +567,10 @@ fn run_aerion_interactive(
             if last_pub.elapsed() >= PUBLISH_EVERY_AERION || !got_first || clean || done == settle {
                 let ae = state.aerion.as_ref().expect("aerion initialized");
                 let beauty = ae.renderer.read_beauty();
-                sh.publish_rgb(ps.render.width, ps.render.height, done, &beauty);
+                let v = sh.publish_rgb(ps.render.width, ps.render.height, done, &beauty);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, ps.render.width, ps.render.height, done, v);
+                let _ = v;
                 last_pub = Instant::now();
                 dirty = false;
                 let mut st = lock(&sh.stats);
@@ -500,7 +588,10 @@ fn run_aerion_interactive(
             if dirty {
                 let ae = state.aerion.as_ref().expect("aerion initialized");
                 let beauty = ae.renderer.read_beauty();
-                sh.publish_rgb(ps.render.width, ps.render.height, done, &beauty);
+                let v = sh.publish_rgb(ps.render.width, ps.render.height, done, &beauty);
+                #[cfg(target_os = "macos")]
+                sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, ps.render.width, ps.render.height, done, v);
+                let _ = v;
                 dirty = false;
             }
             thread::sleep(Duration::from_millis(4));
@@ -707,6 +798,8 @@ pub unsafe extern "C" fn verion_engine_start(
         let shared = Arc::new(Shared {
             ctl: Control::default(),
             latest: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            gpu_surface: Mutex::new(None),
             version: AtomicU64::new(0),
             state: Mutex::new(State::Running),
             done: Condvar::new(),
@@ -865,6 +958,59 @@ pub unsafe extern "C" fn verion_latest_destroy(latest: *mut VerionLatest) {
         // SAFETY: `latest` came from `Box::into_raw`.
         drop(unsafe { Box::from_raw(latest) });
     }
+}
+
+/// Fills `out_handle` with the latest zero-copy GPU viewport surface (macOS `IOSurface` +
+/// `RGBA32Float` `MTLTexture`) for `job`. If no frame has been published yet or zero-copy sharing
+/// is unavailable on this platform, `iosurface_id` is set to `0` and pointers to `NULL`.
+///
+/// # Safety
+/// `job` and `out_handle` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn verion_job_latest_gpu_surface(
+    job: *const VerionJob,
+    out_handle: *mut VerionGpuSurfaceHandle,
+) -> VerionStatus {
+    run_ffi(|| {
+        if job.is_null() {
+            return Err(ApiError::null("job"));
+        }
+        if out_handle.is_null() {
+            return Err(ApiError::null("out_handle"));
+        }
+        // SAFETY: `job` and `out_handle` are non-null.
+        let j = unsafe { &*job };
+        let mut handle = VerionGpuSurfaceHandle {
+            version: 0,
+            samples: 0,
+            width: 0,
+            height: 0,
+            iosurface_id: 0,
+            bytes_per_row: 0,
+            mtl_texture: ptr::null(),
+            iosurface: ptr::null(),
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let guard = lock(&j.shared.gpu_surface);
+            if let Some(slot) = guard.as_ref() {
+                let (w, h) = slot.surface.dimensions();
+                handle = VerionGpuSurfaceHandle {
+                    version: slot.version,
+                    samples: slot.samples,
+                    width: w,
+                    height: h,
+                    iosurface_id: slot.surface.iosurface_id(),
+                    bytes_per_row: slot.surface.bytes_per_row() as u32,
+                    mtl_texture: slot.surface.mtl_texture_ptr(),
+                    iosurface: slot.surface.iosurface_ptr(),
+                };
+            }
+        }
+        let _ = j;
+        unsafe { *out_handle = handle };
+        Ok(())
+    })
 }
 
 /// Reads timing and edit statistics for `job`.
