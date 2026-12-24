@@ -283,8 +283,8 @@ impl Importer<'_> {
         let colors: Option<Vec<[f32; 4]>> = reader.read_colors(0).map(|c| {
             c.into_rgba_f32()
                 .map(|rgba| {
-                    let rgb = ColorSpace::LinearRec709
-                        .convert(self.space, [rgba[0], rgba[1], rgba[2]]);
+                    let rgb =
+                        ColorSpace::LinearRec709.convert(self.space, [rgba[0], rgba[1], rgba[2]]);
                     [rgb[0], rgb[1], rgb[2], rgba[3]]
                 })
                 .collect()

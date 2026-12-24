@@ -293,12 +293,9 @@ impl Renderer {
     fn camera_buffer(&self, width: u32, height: u32) -> Result<Buffer, Error> {
         let mut up = Upload::new(&self.ctx);
         let camera = up.buffer(
-            &self.view.camera_record_region(
-                width,
-                height,
-                self.info.has_translucent,
-                self.region,
-            ),
+            &self
+                .view
+                .camera_record_region(width, height, self.info.has_translucent, self.region),
             STORAGE,
             "camera",
         )?;

@@ -398,12 +398,14 @@ impl<B: RayTracingBackend> Session<B> {
                     .iter()
                     .map(|&i| (i, prev.instance_transforms[i], s.instances()[i].transform))
                     .collect();
-                let mut slice_changes = verion_scene::Changes::default();
-                slice_changes.instances = moving_idx
-                    .iter()
-                    .filter_map(|&i| s.instance_id(i))
-                    .collect();
-                slice_changes.camera = true;
+                let slice_changes = verion_scene::Changes {
+                    instances: moving_idx
+                        .iter()
+                        .filter_map(|&i| s.instance_id(i))
+                        .collect(),
+                    camera: true,
+                    ..Default::default()
+                };
                 let shutter_frac = verion_gpu::pack::shutter_fraction(&s).clamp(1e-4, 1.0);
                 Some(RigidMotionState {
                     steps,

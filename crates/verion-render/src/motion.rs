@@ -97,7 +97,10 @@ pub fn interpolate_camera(c0: &Camera, c1: &Camera, alpha: f32) -> Camera {
         aperture_radius: lerp(c0.aperture_radius, c1.aperture_radius),
         aperture_blades: c1.aperture_blades,
         aperture_rotation: lerp(c0.aperture_rotation, c1.aperture_rotation),
-        shift: [lerp(c0.shift[0], c1.shift[0]), lerp(c0.shift[1], c1.shift[1])],
+        shift: [
+            lerp(c0.shift[0], c1.shift[0]),
+            lerp(c0.shift[1], c1.shift[1]),
+        ],
         pixel_aspect: lerp(c0.pixel_aspect, c1.pixel_aspect),
     }
 }
@@ -298,11 +301,7 @@ mod tests {
 
     fn rot_z(angle: f32) -> Transform {
         let (s, c) = angle.sin_cos();
-        [
-            [c, -s, 0.0, 0.0],
-            [s, c, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ]
+        [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
     }
 
     #[test]

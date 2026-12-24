@@ -44,11 +44,8 @@ pub mod instance_flags {
     /// Shadow catcher: catches physical direct, HDRI and indirect shadows onto transparent film.
     pub const SHADOW_CATCHER: u8 = 1 << 6;
     /// Mask of the 5 hardware ray visibility bits (`0x1F`).
-    pub const RAY_MASK: u8 = VISIBLE_CAMERA
-        | VISIBLE_DIFFUSE
-        | VISIBLE_GLOSSY
-        | VISIBLE_TRANSMISSION
-        | VISIBLE_SHADOW;
+    pub const RAY_MASK: u8 =
+        VISIBLE_CAMERA | VISIBLE_DIFFUSE | VISIBLE_GLOSSY | VISIBLE_TRANSMISSION | VISIBLE_SHADOW;
     /// Default flags: visible to all ray types, neither holdout nor shadow catcher.
     pub const DEFAULT: u8 = RAY_MASK;
 }

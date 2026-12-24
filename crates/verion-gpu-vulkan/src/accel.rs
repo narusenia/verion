@@ -314,20 +314,22 @@ pub fn build_tlas(
     let records: Vec<vk::AccelerationStructureInstanceKHR> = instances
         .iter()
         .enumerate()
-        .map(|(i, (mesh, t, mask))| vk::AccelerationStructureInstanceKHR {
-            transform: vk::TransformMatrixKHR {
-                matrix: std::array::from_fn(|k| t[k / 4][k % 4]),
+        .map(
+            |(i, (mesh, t, mask))| vk::AccelerationStructureInstanceKHR {
+                transform: vk::TransformMatrixKHR {
+                    matrix: std::array::from_fn(|k| t[k / 4][k % 4]),
+                },
+                instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, *mask),
+                // Surfaces are double-sided, as in the Metal backend.
+                instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
+                    0,
+                    vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw() as u8,
+                ),
+                acceleration_structure_reference: vk::AccelerationStructureReferenceKHR {
+                    device_handle: blases[*mesh].address,
+                },
             },
-            instance_custom_index_and_mask: vk::Packed24_8::new(i as u32, *mask),
-            // Surfaces are double-sided, as in the Metal backend.
-            instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(
-                0,
-                vk::GeometryInstanceFlagsKHR::TRIANGLE_FACING_CULL_DISABLE.as_raw() as u8,
-            ),
-            acceleration_structure_reference: vk::AccelerationStructureReferenceKHR {
-                device_handle: blases[*mesh].address,
-            },
-        })
+        )
         .collect();
     let mut up = Upload::new(ctx);
     let buffer = up.buffer(

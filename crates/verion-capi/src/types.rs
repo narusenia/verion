@@ -582,7 +582,9 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
             if let Some(lk) = look.filter(|v| !v.is_empty()) {
                 cfg.resolve_look_lut(lk)
                     .map_err(ApiError::invalid)?
-                    .ok_or_else(|| ApiError::invalid(format!("OCIO look '{lk}' has no .cube LUT")))?
+                    .ok_or_else(|| {
+                        ApiError::invalid(format!("OCIO look '{lk}' has no .cube LUT"))
+                    })?
             } else {
                 let views = cfg.list_views();
                 let (d_name, v_name) = match (
@@ -598,9 +600,7 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
                 cfg.resolve_view_lut(&d_name, &v_name)
                     .map_err(ApiError::invalid)?
                     .ok_or_else(|| {
-                        ApiError::invalid(format!(
-                            "OCIO view '{d_name}/{v_name}' has no .cube LUT"
-                        ))
+                        ApiError::invalid(format!("OCIO view '{d_name}/{v_name}' has no .cube LUT"))
                     })?
             }
         } else {

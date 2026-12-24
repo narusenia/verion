@@ -684,8 +684,7 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         let sheen_roughness_texture = texture(b.sheen_roughness_texture)?;
         let transmission_texture = texture(b.transmission_texture)?;
         let subsurface_texture = texture(b.subsurface_texture)?;
-        let mat_flags =
-            u32::from(b.use_vertex_color) | (u32::from(b.base_color_uv_set == 1) << 1);
+        let mat_flags = u32::from(b.use_vertex_color) | (u32::from(b.base_color_uv_set == 1) << 1);
         materials.extend([
             c[0],
             c[1],

@@ -330,8 +330,7 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
         };
     }
     if let Some(l) = get_dict(d, "lut")? {
-        let path: String = get(&l, "path")?
-            .ok_or_else(|| value_err("lut.path is required"))?;
+        let path: String = get(&l, "path")?.ok_or_else(|| value_err("lut.path is required"))?;
         let strength: f32 = get(&l, "strength")?.unwrap_or(1.0);
         let log_shaper: bool = get(&l, "log_shaper")?.unwrap_or(false);
         let display: Option<String> = get(&l, "ocio_display")?;
@@ -360,8 +359,7 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
                     })?
             }
         } else {
-            verion_stylization::Lut3D::from_file(std::path::Path::new(&path))
-                .map_err(value_err)?
+            verion_stylization::Lut3D::from_file(std::path::Path::new(&path)).map_err(value_err)?
         };
         s.lut = Some(verion_stylization::LutConfig {
             lut: std::sync::Arc::new(lut3d),

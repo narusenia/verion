@@ -52,8 +52,7 @@ impl Lut3D {
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read LUT '{}': {e}", path.display()))?;
-        Self::parse_cube(&text)
-            .map_err(|e| format!("invalid .cube LUT '{}': {e}", path.display()))
+        Self::parse_cube(&text).map_err(|e| format!("invalid .cube LUT '{}': {e}", path.display()))
     }
 
     /// Parses an Adobe/Iridas `.cube` 3D (or 1D, promoted to separable 3D) LUT from text.
@@ -124,9 +123,9 @@ impl Lut3D {
                     domain_max = [hi; 3];
                 }
                 _ => {
-                    let r: f32 = first
-                        .parse()
-                        .map_err(|_| format!("line {}: unexpected token '{first}'", line_idx + 1))?;
+                    let r: f32 = first.parse().map_err(|_| {
+                        format!("line {}: unexpected token '{first}'", line_idx + 1)
+                    })?;
                     let g: f32 = parts
                         .next()
                         .ok_or_else(|| format!("line {}: expected 3 floats", line_idx + 1))?
@@ -243,23 +242,59 @@ impl Lut3D {
         let (c1, c2, w1, w2, w3) = if fr >= fg {
             if fg >= fb {
                 // fr >= fg >= fb
-                (self.at(r1, g0, b0), self.at(r1, g1, b0), fr - fg, fg - fb, fb)
+                (
+                    self.at(r1, g0, b0),
+                    self.at(r1, g1, b0),
+                    fr - fg,
+                    fg - fb,
+                    fb,
+                )
             } else if fr >= fb {
                 // fr >= fb > fg
-                (self.at(r1, g0, b0), self.at(r1, g0, b1), fr - fb, fb - fg, fg)
+                (
+                    self.at(r1, g0, b0),
+                    self.at(r1, g0, b1),
+                    fr - fb,
+                    fb - fg,
+                    fg,
+                )
             } else {
                 // fb > fr >= fg
-                (self.at(r0, g0, b1), self.at(r1, g0, b1), fb - fr, fr - fg, fg)
+                (
+                    self.at(r0, g0, b1),
+                    self.at(r1, g0, b1),
+                    fb - fr,
+                    fr - fg,
+                    fg,
+                )
             }
         } else if fb > fg {
             // fb > fg > fr
-            (self.at(r0, g0, b1), self.at(r0, g1, b1), fb - fg, fg - fr, fr)
+            (
+                self.at(r0, g0, b1),
+                self.at(r0, g1, b1),
+                fb - fg,
+                fg - fr,
+                fr,
+            )
         } else if fb > fr {
             // fg >= fb > fr
-            (self.at(r0, g1, b0), self.at(r0, g1, b1), fg - fb, fb - fr, fr)
+            (
+                self.at(r0, g1, b0),
+                self.at(r0, g1, b1),
+                fg - fb,
+                fb - fr,
+                fr,
+            )
         } else {
             // fg > fr >= fb
-            (self.at(r0, g1, b0), self.at(r1, g1, b0), fg - fr, fr - fb, fb)
+            (
+                self.at(r0, g1, b0),
+                self.at(r1, g1, b0),
+                fg - fr,
+                fr - fb,
+                fb,
+            )
         };
         let w0 = 1.0 - w1 - w2 - w3;
 
@@ -280,7 +315,11 @@ impl Lut3D {
         let inv = 1.0 - s;
         for p in pixels {
             let inp = if log_shaper {
-                [acescct_encode(p[0]), acescct_encode(p[1]), acescct_encode(p[2])]
+                [
+                    acescct_encode(p[0]),
+                    acescct_encode(p[1]),
+                    acescct_encode(p[2]),
+                ]
             } else {
                 *p
             };
@@ -337,7 +376,10 @@ impl OcioConfig {
     pub fn from_file(path: &Path) -> Result<Self, String> {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("failed to read OCIO config '{}': {e}", path.display()))?;
-        let root_dir = path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        let root_dir = path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
         Self::parse(&text, root_dir)
     }
 

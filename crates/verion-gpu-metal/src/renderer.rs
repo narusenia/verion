@@ -1120,12 +1120,9 @@ impl RayTracingBackend for Renderer {
         }
         let camera = upload(
             &self.ctx,
-            &self.view.camera_record_region(
-                width,
-                height,
-                self.info.has_translucent,
-                self.region,
-            ),
+            &self
+                .view
+                .camera_record_region(width, height, self.info.has_translucent, self.region),
         )?;
 
         let pixels = width as usize * height as usize;

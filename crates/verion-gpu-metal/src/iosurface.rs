@@ -82,7 +82,9 @@ impl SharedSurface {
     /// to it on `ctx.device()`.
     pub fn new(ctx: &MetalContext, width: u32, height: u32) -> Result<Self, Error> {
         if width == 0 || height == 0 {
-            return Err(Error::Resource("shared surface dimensions must be non-zero"));
+            return Err(Error::Resource(
+                "shared surface dimensions must be non-zero",
+            ));
         }
         let bytes_per_element: usize = 16; // 4 * sizeof(f32)
         // Metal requires linear IOSurface rows to be at least 16-byte aligned; 64-byte alignment
@@ -246,9 +248,12 @@ impl SharedSurface {
                 let row_off = y * w * 3;
                 for x in 0..w {
                     let i = row_off + x * 3;
-                    row_dst
-                        .add(x)
-                        .write([src[i] * scale, src[i + 1] * scale, src[i + 2] * scale, 1.0]);
+                    row_dst.add(x).write([
+                        src[i] * scale,
+                        src[i + 1] * scale,
+                        src[i + 2] * scale,
+                        1.0,
+                    ]);
                 }
             }
             IOSurfaceUnlock(self.surface, 0, std::ptr::null_mut());

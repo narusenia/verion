@@ -124,14 +124,12 @@ impl Shared {
         let needs_new = slot
             .as_ref()
             .is_none_or(|s| s.surface.dimensions() != (width, height));
-        if needs_new {
-            if let Ok(surf) = ctx.create_shared_surface(width, height) {
-                *slot = Some(GpuSurfaceSlot {
-                    surface: Arc::new(surf),
-                    version,
-                    samples,
-                });
-            }
+        if needs_new && let Ok(surf) = ctx.create_shared_surface(width, height) {
+            *slot = Some(GpuSurfaceSlot {
+                surface: Arc::new(surf),
+                version,
+                samples,
+            });
         }
         if let Some(s) = slot.as_mut()
             && s.surface.write_rgb_f32(beauty).is_ok()
@@ -155,14 +153,12 @@ impl Shared {
         let needs_new = slot
             .as_ref()
             .is_none_or(|s| s.surface.dimensions() != (width, height));
-        if needs_new {
-            if let Ok(surf) = ctx.create_shared_surface(width, height) {
-                *slot = Some(GpuSurfaceSlot {
-                    surface: Arc::new(surf),
-                    version,
-                    samples,
-                });
-            }
+        if needs_new && let Ok(surf) = ctx.create_shared_surface(width, height) {
+            *slot = Some(GpuSurfaceSlot {
+                surface: Arc::new(surf),
+                version,
+                samples,
+            });
         }
         if let Some(s) = slot.as_mut()
             && renderer.present_to_surface(&s.surface).is_ok()
@@ -285,7 +281,14 @@ fn run_final(state: &mut ThreadState, js: &JobSettings, sh: &Shared) -> Result<F
             let f = state.session.frame(&mut run, false, false)?;
             let v = sh.publish(&f);
             #[cfg(target_os = "macos")]
-            sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+            sh.publish_gpu_rgb(
+                state.session.context(),
+                f.width,
+                f.height,
+                f.samples,
+                v,
+                &f.beauty,
+            );
             let _ = v;
             last = Instant::now();
         }
@@ -329,7 +332,14 @@ fn run_interactive(
                 let f = state.session.frame(&mut run, false, true)?;
                 let v = sh.publish(&f);
                 #[cfg(target_os = "macos")]
-                sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+                sh.publish_gpu_rgb(
+                    state.session.context(),
+                    f.width,
+                    f.height,
+                    f.samples,
+                    v,
+                    &f.beauty,
+                );
                 let _ = v;
                 last = Instant::now();
                 dirty = false;
@@ -348,7 +358,14 @@ fn run_interactive(
                 let f = state.session.frame(&mut run, false, true)?;
                 let v = sh.publish(&f);
                 #[cfg(target_os = "macos")]
-                sh.publish_gpu_rgb(state.session.context(), f.width, f.height, f.samples, v, &f.beauty);
+                sh.publish_gpu_rgb(
+                    state.session.context(),
+                    f.width,
+                    f.height,
+                    f.samples,
+                    v,
+                    &f.beauty,
+                );
                 let _ = v;
                 dirty = false;
             }
@@ -524,9 +541,23 @@ fn run_aerion_interactive(
                 let v = sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
                 #[cfg(target_os = "macos")]
                 if js.render.lut.is_some() {
-                    sh.publish_gpu_rgb(&ae.ctx, js.render.width, js.render.height, done, v, &beauty);
+                    sh.publish_gpu_rgb(
+                        &ae.ctx,
+                        js.render.width,
+                        js.render.height,
+                        done,
+                        v,
+                        &beauty,
+                    );
                 } else {
-                    sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, js.render.width, js.render.height, done, v);
+                    sh.publish_gpu_aerion(
+                        &ae.ctx,
+                        &ae.renderer,
+                        js.render.width,
+                        js.render.height,
+                        done,
+                        v,
+                    );
                 }
                 let _ = v;
                 last_pub = Instant::now();
@@ -552,9 +583,23 @@ fn run_aerion_interactive(
                 let v = sh.publish_rgb(js.render.width, js.render.height, done, &beauty);
                 #[cfg(target_os = "macos")]
                 if js.render.lut.is_some() {
-                    sh.publish_gpu_rgb(&ae.ctx, js.render.width, js.render.height, done, v, &beauty);
+                    sh.publish_gpu_rgb(
+                        &ae.ctx,
+                        js.render.width,
+                        js.render.height,
+                        done,
+                        v,
+                        &beauty,
+                    );
                 } else {
-                    sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, js.render.width, js.render.height, done, v);
+                    sh.publish_gpu_aerion(
+                        &ae.ctx,
+                        &ae.renderer,
+                        js.render.width,
+                        js.render.height,
+                        done,
+                        v,
+                    );
                 }
                 let _ = v;
                 dirty = false;
