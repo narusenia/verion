@@ -7,8 +7,10 @@
 //! and `StylizedSpecular` replacing the specular by per-light banded highlights.
 //! The other components pass through unchanged until their layers land.
 
+pub mod lut;
 mod postprocess;
 
+pub use lut::{Lut3D, LutConfig, OcioConfig};
 pub use postprocess::{
     ColorGrade, PostFrame, color_grade, outline, post_effects, vignette_and_grain,
 };

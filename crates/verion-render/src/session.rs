@@ -54,6 +54,11 @@ pub struct Settings {
     pub temporal: Option<TemporalSettings>,
     /// Applied last; non-physical, so only Stylized mode may use it.
     pub grade: ColorGrade,
+    /// Optional 3D LUT (`.cube` / OCIO view or look transform); non-physical (rejected in Reference mode).
+    pub lut: Option<verion_stylization::LutConfig>,
+    /// Rigid 2-keyframe motion blur sub-steps across the shutter window (`0` = auto 8 steps when
+    /// moving instances are detected, `1` = GPU camera-only blur, `2..=64` = explicit steps).
+    pub motion_steps: u32,
 }
 
 impl Settings {
@@ -75,6 +80,8 @@ impl Settings {
             denoise: None,
             temporal: None,
             grade: ColorGrade::default(),
+            lut: None,
+            motion_steps: 0,
         }
     }
 
@@ -156,6 +163,15 @@ impl Settings {
         if !self.grade.is_identity() && self.mode != Mode::Stylized {
             return Err("the color grade is non-physical; use stylized mode".into());
         }
+        if let Some(lut) = &self.lut {
+            lut.validate()?;
+            if self.mode.physical() && lut.strength > 0.0 {
+                return Err("3D LUT / OCIO transform is not allowed in reference mode".into());
+            }
+        }
+        if self.motion_steps > 64 {
+            return Err("motion_steps must be between 0 and 64".into());
+        }
         Ok(())
     }
 
@@ -168,6 +184,7 @@ impl Settings {
             && self.adaptive.is_none()
             && self.denoise.is_none()
             && self.temporal.is_none()
+            && self.lut.as_ref().is_none_or(|l| l.strength <= 0.0)
     }
 }
 
@@ -204,12 +221,26 @@ pub struct Frame {
     pub times: PostTimes,
 }
 
+/// Per-run rigid 2-keyframe motion blur state (stratified SLERP TLAS slices into one accumulation).
+struct RigidMotionState {
+    steps: u32,
+    cursor: u32,
+    shutter_frac: f32,
+    moving: Vec<(usize, verion_scene::Transform, verion_scene::Transform)>,
+    prev_cam: verion_scene::Camera,
+    cur_cam: verion_scene::Camera,
+    cur_ft: verion_scene::FrameTime,
+    slice_changes: verion_scene::Changes,
+    gpu_dirty: bool,
+}
+
 /// An accumulation in progress with the settings it was started with.
 pub struct Run<B: RayTracingBackend> {
     pub settings: Settings,
     acc: B::Accumulation,
     /// Normals and primary-hit AOVs, read once: they follow the scene and the camera, not the samples.
     aovs: Option<(Vec<[f32; 3]>, Aovs)>,
+    rigid_motion: Option<RigidMotionState>,
 }
 
 impl<B: RayTracingBackend> Run<B> {
@@ -352,9 +383,43 @@ impl<B: RayTracingBackend> Session<B> {
             ),
         };
         self.renderer.set_region(origin, full_size);
-        let has_catchers = {
+        let (has_catchers, rigid_motion) = {
             let s = lock(&self.scene);
-            s.transparent_background() && s.has_shadow_catchers()
+            let catchers = s.transparent_background() && s.has_shadow_catchers();
+            let rm = if settings.motion_steps != 1 && crate::motion::has_rigid_motion(&s) {
+                let steps = if settings.motion_steps == 0 {
+                    8
+                } else {
+                    settings.motion_steps.clamp(2, 64)
+                };
+                let prev = s.prev_frame().expect("checked by has_rigid_motion");
+                let moving_idx = crate::motion::moving_instance_indices(&s);
+                let moving: Vec<_> = moving_idx
+                    .iter()
+                    .map(|&i| (i, prev.instance_transforms[i], s.instances()[i].transform))
+                    .collect();
+                let mut slice_changes = verion_scene::Changes::default();
+                slice_changes.instances = moving_idx
+                    .iter()
+                    .filter_map(|&i| s.instance_id(i))
+                    .collect();
+                slice_changes.camera = true;
+                let shutter_frac = verion_gpu::pack::shutter_fraction(&s).clamp(1e-4, 1.0);
+                Some(RigidMotionState {
+                    steps,
+                    cursor: 0,
+                    shutter_frac,
+                    moving,
+                    prev_cam: prev.camera,
+                    cur_cam: *s.camera(),
+                    cur_ft: s.frame_time(),
+                    slice_changes,
+                    gpu_dirty: false,
+                })
+            } else {
+                None
+            };
+            (catchers, rm)
         };
         let lighting = settings.lighting_aovs || settings.mode == Mode::Stylized || has_catchers;
         let acc = self
@@ -365,6 +430,7 @@ impl<B: RayTracingBackend> Session<B> {
             settings: settings.clone(),
             acc,
             aovs: None,
+            rigid_motion,
         })
     }
 
@@ -376,11 +442,66 @@ impl<B: RayTracingBackend> Session<B> {
             .map_err(|e| format!("restir reproject: {e:?}"))
     }
 
-    /// Traces `n` more samples per pixel.
+    /// Traces `n` more samples per pixel. When the scene has 2-keyframe rigid object motion and an
+    /// open shutter, automatically stratifies samples across SLERP-interpolated TLAS sub-steps into
+    /// the same GPU accumulation buffer (zero BLAS rebuild).
     pub fn step(&mut self, run: &mut Run<B>, n: u32) -> Result<(), String> {
-        self.renderer
-            .accumulate(&mut run.acc, n)
-            .map_err(|e| format!("render: {e:?}"))
+        let Some(rm) = run.rigid_motion.as_mut() else {
+            return self
+                .renderer
+                .accumulate(&mut run.acc, n)
+                .map_err(|e| format!("render: {e:?}"));
+        };
+        if n == 0 {
+            return Ok(());
+        }
+        let slices_this_step = n.min(rm.steps);
+        let base = n / slices_this_step;
+        let rem = n % slices_this_step;
+        let mut overrides = Vec::with_capacity(rm.moving.len());
+        let inv_k = 1.0 / rm.steps as f32;
+        let sub_shutter = rm.shutter_frac * inv_k;
+
+        for i in 0..slices_this_step {
+            let slice_n = base + u32::from(i < rem);
+            if slice_n == 0 {
+                continue;
+            }
+            let k = rm.cursor % rm.steps;
+            rm.cursor = rm.cursor.wrapping_add(1);
+            let u0 = k as f32 * inv_k;
+            let u1 = (k + 1) as f32 * inv_k;
+            let u_mid = 0.5 * (u0 + u1);
+            let a0 = 1.0 - rm.shutter_frac * (1.0 - u0);
+            let a1 = 1.0 - rm.shutter_frac * (1.0 - u1);
+            let a_mid = 1.0 - rm.shutter_frac * (1.0 - u_mid);
+
+            overrides.clear();
+            for &(idx, ref t0, ref t1) in &rm.moving {
+                overrides.push((idx, crate::motion::interpolate_transform(t0, t1, a_mid)));
+            }
+            let cam_prev = crate::motion::interpolate_camera(&rm.prev_cam, &rm.cur_cam, a0);
+            let cam_cur = crate::motion::interpolate_camera(&rm.prev_cam, &rm.cur_cam, a1);
+            let sub_ft = verion_scene::FrameTime::at(rm.cur_ft.frame, rm.cur_ft.time)
+                .with_shutter(0.0, sub_shutter);
+
+            let update_res = {
+                let mut scene = lock(&self.scene);
+                scene.with_temporary_motion_state(
+                    &overrides,
+                    cam_cur,
+                    Some(cam_prev),
+                    sub_ft,
+                    |s| self.renderer.update(s, &rm.slice_changes),
+                )
+            };
+            update_res.map_err(|e| format!("motion slice update: {e:?}"))?;
+            rm.gpu_dirty = true;
+            self.renderer
+                .accumulate(&mut run.acc, slice_n)
+                .map_err(|e| format!("render: {e:?}"))?;
+        }
+        Ok(())
     }
 
     /// Reads the image so far. `aovs` also reads the primary-hit AOVs (Stylized mode and denoising
@@ -391,6 +512,16 @@ impl<B: RayTracingBackend> Session<B> {
         let stylize = post && s.mode == Mode::Stylized;
         let denoise = post.then_some(s.denoise).flatten();
         let gpu_stylize = stylize && denoise.is_none();
+
+        if let Some(rm) = run.rigid_motion.as_mut()
+            && rm.gpu_dirty
+        {
+            let scene = lock(&self.scene);
+            self.renderer
+                .update(&scene, &rm.slice_changes)
+                .map_err(|e| format!("motion restore update: {e:?}"))?;
+            rm.gpu_dirty = false;
+        }
 
         if (aovs || (!gpu_stylize && (stylize || denoise.is_some()))) && run.aovs.is_none() {
             let (normals, a) = self
@@ -469,6 +600,13 @@ impl<B: RayTracingBackend> Session<B> {
         {
             self.temporal
                 .apply(w as usize, h as usize, &mut beauty, normals, a, ts);
+        }
+        if post
+            && !s.mode.physical()
+            && let Some(lut) = &s.lut
+        {
+            lut.lut
+                .apply_image(&mut beauty, lut.strength, lut.log_shaper);
         }
         let (normal, albedo, depth, object_id, material_id, mut coverage, motion) =
             match run.aovs.as_ref() {

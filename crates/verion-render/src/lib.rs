@@ -2,6 +2,7 @@
 //! session that renders a scene to frames (`session`), and the post-processing that turns the
 //! GPU's sums into the output image (`post`). Keeps the DCC adapters thin (REQ-DCC-001).
 
+pub mod motion;
 mod post;
 mod session;
 mod temporal;

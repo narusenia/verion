@@ -230,6 +230,11 @@ class VERION_PT_postprocess(VerionPanel, bpy.types.Panel):
             col.prop(s, "post_vignette_smoothness")
         col.prop(s, "post_grain")
         col.prop(s, "post_sharpen")
+        col.separator()
+        col.prop(s, "post_lut_path")
+        if s.post_lut_path:
+            col.prop(s, "post_lut_strength")
+            col.prop(s, "post_lut_log")
 
 
 classes = (

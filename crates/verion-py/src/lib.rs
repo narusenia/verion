@@ -68,6 +68,17 @@ fn cryptomatte_manifest(names: Vec<String>) -> String {
     verion_render_io::cryptomatte::manifest_json(&refs)
 }
 
+/// Lists available `(display, view)` pairs and `looks` from an OpenColorIO `.ocio` config file.
+#[pyfunction]
+fn ocio_info<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let cfg = verion_stylization::OcioConfig::from_file(std::path::Path::new(path))
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("views", cfg.list_views())?;
+    d.set_item("looks", cfg.list_looks())?;
+    Ok(d)
+}
+
 #[pymodule]
 fn verion(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(set_oidn_library, m)?)?;
@@ -76,6 +87,7 @@ fn verion(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cryptomatte_hash, m)?)?;
     m.add_function(wrap_pyfunction!(cryptomatte_layer, m)?)?;
     m.add_function(wrap_pyfunction!(cryptomatte_manifest, m)?)?;
+    m.add_function(wrap_pyfunction!(ocio_info, m)?)?;
     m.add_class::<scene::Scene>()?;
     m.add_class::<engine::Engine>()?;
     m.add_class::<engine::Job>()?;

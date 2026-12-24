@@ -81,6 +81,8 @@ const KEYS: &[&str] = &[
     "denoise",
     "temporal",
     "grade",
+    "lut",
+    "motion_steps",
     "clean_spp",
 ];
 
@@ -327,11 +329,57 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
             sharpen: get(&g, "sharpen")?.unwrap_or(def.sharpen),
         };
     }
+    if let Some(l) = get_dict(d, "lut")? {
+        let path: String = get(&l, "path")?
+            .ok_or_else(|| value_err("lut.path is required"))?;
+        let strength: f32 = get(&l, "strength")?.unwrap_or(1.0);
+        let log_shaper: bool = get(&l, "log_shaper")?.unwrap_or(false);
+        let display: Option<String> = get(&l, "ocio_display")?;
+        let view: Option<String> = get(&l, "ocio_view")?;
+        let look: Option<String> = get(&l, "ocio_look")?;
+        let lut3d = if path.to_ascii_lowercase().ends_with(".ocio") {
+            let cfg = verion_stylization::OcioConfig::from_file(std::path::Path::new(&path))
+                .map_err(value_err)?;
+            if let Some(lk) = look.as_deref() {
+                cfg.resolve_look_lut(lk)
+                    .map_err(value_err)?
+                    .ok_or_else(|| value_err(format!("OCIO look '{lk}' has no .cube LUT")))?
+            } else {
+                let views = cfg.list_views();
+                let (d_name, v_name) = match (display.as_deref(), view.as_deref()) {
+                    (Some(dd), Some(vv)) => (dd.to_string(), vv.to_string()),
+                    _ => views
+                        .first()
+                        .cloned()
+                        .ok_or_else(|| value_err("OCIO config has no views"))?,
+                };
+                cfg.resolve_view_lut(&d_name, &v_name)
+                    .map_err(value_err)?
+                    .ok_or_else(|| {
+                        value_err(format!("OCIO view '{d_name}/{v_name}' has no .cube LUT"))
+                    })?
+            }
+        } else {
+            verion_stylization::Lut3D::from_file(std::path::Path::new(&path))
+                .map_err(value_err)?
+        };
+        s.lut = Some(verion_stylization::LutConfig {
+            lut: std::sync::Arc::new(lut3d),
+            strength,
+            log_shaper,
+        });
+    }
+    if let Some(ms) = get::<u32>(d, "motion_steps")? {
+        s.motion_steps = ms;
+    }
     if engine == BackendEngine::Aerion {
         if s.width == 0 || s.height == 0 || s.spp == 0 {
             return Err(value_err("width, height and spp must be at least 1"));
         }
         s.grade.validate().map_err(value_err)?;
+        if let Some(lut) = &s.lut {
+            lut.validate().map_err(value_err)?;
+        }
     } else {
         s.validate().map_err(value_err)?;
     }

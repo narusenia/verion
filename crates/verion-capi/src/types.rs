@@ -172,6 +172,20 @@ pub struct VerionRenderSettings {
     pub grade_vignette_smoothness: f32,
     pub grade_grain_intensity: f32,
     pub grade_sharpen: f32,
+    /// Optional path to a `.cube` 3D LUT or `.ocio` config file (`NULL` = disabled).
+    pub lut_path: *const c_char,
+    /// LUT blend strength in `0.0..=1.0` (default `1.0`).
+    pub lut_strength: f32,
+    /// When `true`, encodes linear HDR through ACEScct before 3D LUT lookup.
+    pub lut_log_shaper: bool,
+    /// Optional OCIO display name when `lut_path` points to a `.ocio` file (`NULL` = first view).
+    pub ocio_display: *const c_char,
+    /// Optional OCIO view name when `lut_path` points to a `.ocio` file (`NULL` = first view).
+    pub ocio_view: *const c_char,
+    /// Optional OCIO look name when `lut_path` points to a `.ocio` file (`NULL` = use view).
+    pub ocio_look: *const c_char,
+    /// Rigid 2-keyframe motion blur sub-steps (`0` = auto 8, `1` = camera-only, `2..=64` = explicit).
+    pub motion_steps: u32,
     pub engine: VerionBackendEngine,
     pub aerion_gi: bool,
     pub aerion_screen_space_trace: bool,
@@ -554,6 +568,51 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
         grain_intensity: s.grade_grain_intensity,
         sharpen: s.grade_sharpen,
     };
+    out.motion_steps = s.motion_steps;
+    // SAFETY: caller guarantees any non-null path/OCIO string is valid NUL-terminated UTF-8.
+    if let Some(path) = unsafe { opt_cstr_to_str(s.lut_path, "lut_path") }?
+        && !path.is_empty()
+    {
+        let display = unsafe { opt_cstr_to_str(s.ocio_display, "ocio_display") }?;
+        let view = unsafe { opt_cstr_to_str(s.ocio_view, "ocio_view") }?;
+        let look = unsafe { opt_cstr_to_str(s.ocio_look, "ocio_look") }?;
+        let lut3d = if path.to_ascii_lowercase().ends_with(".ocio") {
+            let cfg = verion_stylization::OcioConfig::from_file(std::path::Path::new(path))
+                .map_err(ApiError::invalid)?;
+            if let Some(lk) = look.filter(|v| !v.is_empty()) {
+                cfg.resolve_look_lut(lk)
+                    .map_err(ApiError::invalid)?
+                    .ok_or_else(|| ApiError::invalid(format!("OCIO look '{lk}' has no .cube LUT")))?
+            } else {
+                let views = cfg.list_views();
+                let (d_name, v_name) = match (
+                    display.filter(|v| !v.is_empty()),
+                    view.filter(|v| !v.is_empty()),
+                ) {
+                    (Some(dd), Some(vv)) => (dd.to_string(), vv.to_string()),
+                    _ => views
+                        .first()
+                        .cloned()
+                        .ok_or_else(|| ApiError::invalid("OCIO config has no views"))?,
+                };
+                cfg.resolve_view_lut(&d_name, &v_name)
+                    .map_err(ApiError::invalid)?
+                    .ok_or_else(|| {
+                        ApiError::invalid(format!(
+                            "OCIO view '{d_name}/{v_name}' has no .cube LUT"
+                        ))
+                    })?
+            }
+        } else {
+            verion_stylization::Lut3D::from_file(std::path::Path::new(path))
+                .map_err(ApiError::invalid)?
+        };
+        out.lut = Some(verion_stylization::LutConfig {
+            lut: std::sync::Arc::new(lut3d),
+            strength: s.lut_strength,
+            log_shaper: s.lut_log_shaper,
+        });
+    }
     if s.engine == VerionBackendEngine::Aerion {
         if out.width == 0 || out.height == 0 || out.spp == 0 {
             return Err(ApiError::invalid(
@@ -561,6 +620,9 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
             ));
         }
         out.grade.validate().map_err(ApiError::invalid)?;
+        if let Some(lut) = &out.lut {
+            lut.validate().map_err(ApiError::invalid)?;
+        }
     } else {
         out.validate().map_err(ApiError::invalid)?;
     }
@@ -684,6 +746,13 @@ pub extern "C" fn verion_render_settings_default(
         grade_vignette_smoothness: cg.vignette_smoothness,
         grade_grain_intensity: cg.grain_intensity,
         grade_sharpen: cg.sharpen,
+        lut_path: std::ptr::null(),
+        lut_strength: 1.0,
+        lut_log_shaper: false,
+        ocio_display: std::ptr::null(),
+        ocio_view: std::ptr::null(),
+        ocio_look: std::ptr::null(),
+        motion_steps: 0,
         engine: VerionBackendEngine::Verion,
         aerion_gi: true,
         aerion_screen_space_trace: true,

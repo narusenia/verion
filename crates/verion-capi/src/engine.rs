@@ -447,11 +447,20 @@ fn aerion_render_options(ps: &ParsedSettings) -> aerion_core::RenderOptions {
     opts
 }
 
-fn aerion_build_frame(renderer: &AerionRenderer, width: u32, height: u32, samples: u32) -> Frame {
+fn aerion_build_frame(
+    renderer: &AerionRenderer,
+    width: u32,
+    height: u32,
+    samples: u32,
+    lut: Option<&verion_stylization::LutConfig>,
+) -> Frame {
     let pixels = (width as usize) * (height as usize);
     let mut beauty = renderer.read_beauty();
     if beauty.len() != pixels {
         beauty = vec![[0.0; 3]; pixels];
+    }
+    if let Some(l) = lut {
+        l.lut.apply_image(&mut beauty, l.strength, l.log_shaper);
     }
     let (normal, albedo, depth, object_id, material_id, coverage, motion) =
         match renderer.read_aovs() {
@@ -519,6 +528,7 @@ fn run_aerion_final(
         ps.render.width,
         ps.render.height,
         done,
+        ps.render.lut.as_ref(),
     ))
 }
 
@@ -566,10 +576,17 @@ fn run_aerion_interactive(
             let clean = done >= clean_target && !got_clean;
             if last_pub.elapsed() >= PUBLISH_EVERY_AERION || !got_first || clean || done == settle {
                 let ae = state.aerion.as_ref().expect("aerion initialized");
-                let beauty = ae.renderer.read_beauty();
+                let mut beauty = ae.renderer.read_beauty();
+                if let Some(l) = &ps.render.lut {
+                    l.lut.apply_image(&mut beauty, l.strength, l.log_shaper);
+                }
                 let v = sh.publish_rgb(ps.render.width, ps.render.height, done, &beauty);
                 #[cfg(target_os = "macos")]
-                sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, ps.render.width, ps.render.height, done, v);
+                if ps.render.lut.is_some() {
+                    sh.publish_gpu_rgb(&ae.ctx, ps.render.width, ps.render.height, done, v, &beauty);
+                } else {
+                    sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, ps.render.width, ps.render.height, done, v);
+                }
                 let _ = v;
                 last_pub = Instant::now();
                 dirty = false;
@@ -587,10 +604,17 @@ fn run_aerion_interactive(
         } else {
             if dirty {
                 let ae = state.aerion.as_ref().expect("aerion initialized");
-                let beauty = ae.renderer.read_beauty();
+                let mut beauty = ae.renderer.read_beauty();
+                if let Some(l) = &ps.render.lut {
+                    l.lut.apply_image(&mut beauty, l.strength, l.log_shaper);
+                }
                 let v = sh.publish_rgb(ps.render.width, ps.render.height, done, &beauty);
                 #[cfg(target_os = "macos")]
-                sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, ps.render.width, ps.render.height, done, v);
+                if ps.render.lut.is_some() {
+                    sh.publish_gpu_rgb(&ae.ctx, ps.render.width, ps.render.height, done, v, &beauty);
+                } else {
+                    sh.publish_gpu_aerion(&ae.ctx, &ae.renderer, ps.render.width, ps.render.height, done, v);
+                }
                 let _ = v;
                 dirty = false;
             }
@@ -603,6 +627,7 @@ fn run_aerion_interactive(
         ps.render.width,
         ps.render.height,
         done,
+        ps.render.lut.as_ref(),
     ))
 }
 

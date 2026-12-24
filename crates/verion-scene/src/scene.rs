@@ -435,6 +435,53 @@ impl Scene {
         self.prev_frame = None;
     }
 
+    /// Temporarily overrides selected instance transforms, camera, previous camera, and frame time
+    /// without bumping revisions or recording dirty `Changes`, invokes `f(self)`, and restores the
+    /// exact original state. Used for multi-slice 2-keyframe rigid motion blur.
+    pub fn with_temporary_motion_state<R>(
+        &mut self,
+        instance_overrides: &[(usize, Transform)],
+        camera: Camera,
+        prev_camera: Option<Camera>,
+        frame_time: FrameTime,
+        f: impl FnOnce(&Self) -> R,
+    ) -> R {
+        let saved_cam = self.camera;
+        let saved_ft = self.frame_time;
+        let saved_prev_cam = self.prev_frame.as_ref().map(|p| p.camera);
+        let saved_prev_ft = self.prev_frame.as_ref().map(|p| p.frame_time);
+        let mut saved_xforms = Vec::with_capacity(instance_overrides.len());
+        for &(idx, xform) in instance_overrides {
+            if let Some(inst) = self.instances.get_mut(idx) {
+                saved_xforms.push((idx, inst.transform));
+                inst.transform = xform;
+            }
+        }
+        self.camera = camera;
+        self.frame_time = frame_time;
+        if let (Some(prev), Some(pc)) = (self.prev_frame.as_mut(), prev_camera) {
+            prev.camera = pc;
+            // Make prev_frame.frame_time.time exactly `frame_time.time - 1.0` so shutter_fraction
+            // on the sub-slice matches `frame_time.shutter_close - frame_time.shutter_open`.
+            prev.frame_time.time = frame_time.time - 1.0;
+        }
+        let out = f(self);
+        for (idx, xform) in saved_xforms {
+            if let Some(inst) = self.instances.get_mut(idx) {
+                inst.transform = xform;
+            }
+        }
+        self.camera = saved_cam;
+        self.frame_time = saved_ft;
+        if let (Some(prev), Some(pc), Some(pft)) =
+            (self.prev_frame.as_mut(), saved_prev_cam, saved_prev_ft)
+        {
+            prev.camera = pc;
+            prev.frame_time = pft;
+        }
+        out
+    }
+
     /// Declares the working space. It does not convert colors already added: set it before adding
     /// content, or convert the values yourself.
     pub fn set_working_space(&mut self, space: ColorSpace) {

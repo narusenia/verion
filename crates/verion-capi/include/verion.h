@@ -130,6 +130,34 @@ typedef struct VerionRenderSettings {
     float grade_vignette_smoothness;
     float grade_grain_intensity;
     float grade_sharpen;
+    /**
+     * Optional path to a `.cube` 3D LUT or `.ocio` config file (`NULL` = disabled).
+     */
+    const char *lut_path;
+    /**
+     * LUT blend strength in `0.0..=1.0` (default `1.0`).
+     */
+    float lut_strength;
+    /**
+     * When `true`, encodes linear HDR through ACEScct before 3D LUT lookup.
+     */
+    bool lut_log_shaper;
+    /**
+     * Optional OCIO display name when `lut_path` points to a `.ocio` file (`NULL` = first view).
+     */
+    const char *ocio_display;
+    /**
+     * Optional OCIO view name when `lut_path` points to a `.ocio` file (`NULL` = first view).
+     */
+    const char *ocio_view;
+    /**
+     * Optional OCIO look name when `lut_path` points to a `.ocio` file (`NULL` = use view).
+     */
+    const char *ocio_look;
+    /**
+     * Rigid 2-keyframe motion blur sub-steps (`0` = auto 8, `1` = camera-only, `2..=64` = explicit).
+     */
+    uint32_t motion_steps;
     enum VerionBackendEngine engine;
     bool aerion_gi;
     bool aerion_screen_space_trace;

@@ -272,6 +272,22 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
     post_vignette_smoothness: FloatProperty(name="Vignette Smoothness", default=0.5, min=0.05, max=1.0)
     post_grain: FloatProperty(name="Film Grain", default=0.0, min=0.0, max=0.5)
     post_sharpen: FloatProperty(name="Sharpen", default=0.0, min=0.0, max=1.0)
+    post_lut_path: StringProperty(
+        name="3D LUT / OCIO",
+        description="Optional Adobe .cube 3D LUT or OpenColorIO .ocio config path (non-physical)",
+        default="",
+        subtype="FILE_PATH",
+    )
+    post_lut_strength: FloatProperty(
+        name="LUT Strength",
+        description="Blend strength of the 3D LUT / OCIO view transform",
+        default=1.0, min=0.0, max=1.0,
+    )
+    post_lut_log: BoolProperty(
+        name="ACEScct Log Shaper",
+        description="Encode linear HDR through ACEScct before 3D LUT lookup",
+        default=False,
+    )
 
     def native_settings(self, width, height, final, engine_override=None):
         """The settings dict of `verion.Engine.start`."""
@@ -317,6 +333,8 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             or self.post_grain > 0.0
             or self.post_sharpen > 0.0
         )
+        lut_path = bpy.path.abspath(self.post_lut_path).strip() if self.post_lut_path else ""
+        has_lut = bool(lut_path) and self.post_lut_strength > 0.0
         if use_aerion:
             d["aerion"] = {
                 "gi": self.aerion_gi,
@@ -342,10 +360,24 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
             }
             if has_grade:
                 d["grade"] = grade
+            if has_lut:
+                d["lut"] = {
+                    "path": lut_path,
+                    "strength": float(self.post_lut_strength),
+                    "log_shaper": bool(self.post_lut_log),
+                }
             return d
         if has_grade and mode == "STYLIZED":
             d["grade"] = grade
+        if has_lut and mode != "REFERENCE":
+            d["lut"] = {
+                "path": lut_path,
+                "strength": float(self.post_lut_strength),
+                "log_shaper": bool(self.post_lut_log),
+            }
         blur_active = final and self.motion_blur and self.shutter > 0.0
+        if blur_active:
+            d["motion_steps"] = int(self.shutter_steps)
         if final and self.adaptive:
             d["adaptive"] = {"threshold": self.adaptive_threshold, "min_spp": self.adaptive_min_samples}
         if self.nrc and mode != "REFERENCE" and not blur_active:
