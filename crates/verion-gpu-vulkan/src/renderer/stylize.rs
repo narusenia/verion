@@ -20,6 +20,7 @@ use crate::{
 pub(super) struct Pipelines {
     ambient: Pipeline,
     stylize: Pipeline,
+    bloom_h: Pipeline,
     postprocess: Pipeline,
     restir_reproject: Pipeline,
 }
@@ -30,6 +31,7 @@ impl Pipelines {
         Ok(Self {
             ambient: make("stylize_ambient")?,
             stylize: make("stylize")?,
+            bloom_h: make("bloom_h")?,
             postprocess: make("postprocess")?,
             restir_reproject: make("restir_reproject")?,
         })
@@ -47,6 +49,7 @@ pub(super) struct GbufferBuffers {
     pub(super) uv_sdf: Buffer,
     pub(super) tangents: Buffer,
     out_color: Buffer,
+    bloom_h: Option<Buffer>,
     out_beauty: Buffer,
 }
 
@@ -66,6 +69,7 @@ impl GbufferBuffers {
             uv_sdf: buf(p * 12, RESULT, "gbuffer uv sdf")?,
             tangents: buf(p * 12, RESULT, "gbuffer tangents")?,
             out_color: buf(p * 12, STORAGE, "stylize color")?,
+            bloom_h: None,
             out_beauty: buf(p * 12, RESULT, "stylize beauty")?,
         })
     }
@@ -205,7 +209,7 @@ impl Renderer {
         }
         self.ensure_gbuffer_gpu(acc)?;
         let lighting_buf = acc.lighting.as_ref().unwrap();
-        let gb = acc.gbuffer.as_ref().unwrap();
+        let gb = acc.gbuffer.as_mut().unwrap();
 
         let rev = scene.revisions();
         {
@@ -246,8 +250,20 @@ impl Renderer {
         )?;
         params_buf.mapped()[..size_of_val(&params_words)].copy_from_slice(bytes_of(&params_words));
 
+        let bloom_on = grade.bloom_intensity > 0.0;
+        if bloom_on && gb.bloom_h.is_none() {
+            gb.bloom_h = Some(Buffer::new(
+                &self.ctx,
+                (pixels as u64) * 12,
+                STORAGE,
+                MemoryLocation::GpuOnly,
+                "bloom scratch",
+            )?);
+        }
+        let bloom_buf = gb.bloom_h.as_ref().unwrap_or(&gb.out_color);
+
         let stats_buf = acc.pixel_stats.as_ref().unwrap_or(&self.dummy);
-        let desc = Descriptors::new(&self.ctx, 3)?;
+        let desc = Descriptors::new(&self.ctx, 4)?;
         let amb_set = if tables.needs_ambient {
             Some(desc.set(
                 &pipes.ambient,
@@ -285,6 +301,18 @@ impl Renderer {
                 (16, Res::Buffer(&gb.tangents)),
             ],
         )?;
+        let bloom_set = if bloom_on {
+            Some(desc.set(
+                &pipes.bloom_h,
+                &[
+                    (0, Res::Buffer(&params_buf)),
+                    (1, Res::Buffer(&gb.out_color)),
+                    (2, Res::Buffer(bloom_buf)),
+                ],
+            )?)
+        } else {
+            None
+        };
         let post_set = desc.set(
             &pipes.postprocess,
             &[
@@ -301,6 +329,7 @@ impl Renderer {
                 (10, Res::Buffer(&tables.tex_info)),
                 (11, Res::Buffer(&tables.texels)),
                 (12, Res::Buffer(&gb.motion)),
+                (13, Res::Buffer(bloom_buf)),
             ],
         )?;
 
@@ -353,6 +382,20 @@ impl Renderer {
                 );
                 d.cmd_dispatch(cmd, groups(w, 8), groups(h, 8), 1);
                 compute_barrier();
+
+                if let Some(bset) = bloom_set {
+                    d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipes.bloom_h.raw);
+                    d.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::COMPUTE,
+                        pipes.bloom_h.layout,
+                        0,
+                        &[bset],
+                        &[],
+                    );
+                    d.cmd_dispatch(cmd, groups(w, 8), groups(h, 8), 1);
+                    compute_barrier();
+                }
 
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipes.postprocess.raw);
                 d.cmd_bind_descriptor_sets(

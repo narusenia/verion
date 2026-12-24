@@ -14,6 +14,7 @@ StructuredBuffer<float> coverage;
 StructuredBuffer<uint> stylizeTexInfo;
 StructuredBuffer<float> stylizeTexels;
 StructuredBuffer<float> motionBuf;
+StructuredBuffer<float> bloomH;
 
 static const uint HEADER_WORDS = 20;
 static const float GOLDEN_ANGLE = 2.39996323;
@@ -461,7 +462,7 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
     float bloomIntensity = asfloat(stylizeParams[24]);
     if (bloomIntensity > 0.0)
     {
-        float threshold = asfloat(stylizeParams[25]);
+        // Vertical 1D Gaussian reduction completing the separable bloom started by `bloom_h.slang`.
         float radius = clamp(asfloat(stylizeParams[26]), 0.5, 16.0);
         int r = int(ceil(radius));
         float sigma = max(radius * 0.5, 0.5);
@@ -473,17 +474,11 @@ void postprocess(uint3 tid : SV_DispatchThreadID)
             int sy = int(tid.y) + dy;
             if (sy < 0 || sy >= int(h))
                 continue;
-            for (int dx = -r; dx <= r; dx++)
-            {
-                int sx = int(tid.x) + dx;
-                if (sx < 0 || sx >= int(w))
-                    continue;
-                uint j = 3u * (uint(sy) * w + uint(sx));
-                float3 sc = float3(inColor[j], inColor[j + 1u], inColor[j + 2u]);
-                float wt = exp(-float(dx * dx + dy * dy) * inv2sig2);
-                sum += wt * softKneeBright(sc, threshold);
-                wsum += wt;
-            }
+            uint j = 3u * (uint(sy) * w + tid.x);
+            float3 bh = float3(bloomH[j], bloomH[j + 1u], bloomH[j + 2u]);
+            float wt = exp(-float(dy * dy) * inv2sig2);
+            sum += wt * bh;
+            wsum += wt;
         }
         if (wsum > 0.0)
             col += sum * (bloomIntensity / wsum);

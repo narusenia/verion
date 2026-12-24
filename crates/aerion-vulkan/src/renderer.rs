@@ -331,6 +331,7 @@ struct StylizePipelines {
     ambient_tex: ComputePipeline,
     stylize: ComputePipeline,
     upsample_stylize: ComputePipeline,
+    bloom_h: ComputePipeline,
     postprocess: ComputePipeline,
 }
 
@@ -359,6 +360,12 @@ impl StylizePipelines {
                 ctx,
                 "upsample_stylize",
                 shaders::spirv("upsample_stylize"),
+                &[],
+            )?,
+            bloom_h: ComputePipeline::new(
+                ctx,
+                "bloom_h",
+                verion_gpu_vulkan::spirv("bloom_h"),
                 &[],
             )?,
             postprocess: ComputePipeline::new(
@@ -530,6 +537,7 @@ pub struct AerionRenderer {
     last_scene_rev: u64,
     last_full_scene_rev: u64,
     stylize_tables: Option<StylizeTables>,
+    bloom_scratch: Option<(u32, u32, Buffer)>,
     dummy_stats: Buffer,
     graph: Option<FrameGraph>,
     outputs: Option<FrameOutputs>,
@@ -580,6 +588,7 @@ impl AerionRenderer {
             last_scene_rev: 0,
             last_full_scene_rev: 0,
             stylize_tables: None,
+            bloom_scratch: None,
             dummy_stats,
             graph: None,
             outputs: None,
@@ -893,6 +902,19 @@ impl AerionRenderer {
         let cull_counters = &self.cull_counters;
         let temp_pipes = self.temporal_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_pipes = self.stylize_pipes.get().and_then(|r| r.as_ref().ok());
+        let bloom_on = opts.grade.bloom_intensity > 0.0;
+        if post_on && bloom_on {
+            let need_alloc = !matches!(self.bloom_scratch, Some((bw, bh, _)) if bw == w && bh == h);
+            if need_alloc {
+                let bytes = (w as u64) * (h as u64) * 12;
+                self.bloom_scratch = Some((
+                    w,
+                    h,
+                    alloc_gpu_buf(&self.ctx, bytes, "aerion bloom_scratch")?,
+                ));
+            }
+        }
+        let bloom_scratch_ref = self.bloom_scratch.as_ref().map(|(_, _, b)| b);
         let sty_tables = self.stylize_tables.as_ref();
         let dummy_stats = &self.dummy_stats;
         let multi_draw = self.ctx.info().multi_draw_indirect;
@@ -1729,6 +1751,28 @@ impl AerionRenderer {
                     &outs.raw_beauty
                 };
                 let sbuf = pass.push_storage(&sty_params, "postprocess params")?;
+                let bloom_buf = bloom_scratch_ref.unwrap_or(post_in);
+                if bloom_on {
+                    let bset = pass.descriptors.allocate_set(
+                        &pipes.bloom_h.bindings,
+                        pipes.bloom_h.set0_layout,
+                        &[
+                            (0, Res::Buffer(sbuf)),
+                            (1, Res::Buffer(post_in.raw)),
+                            (2, Res::Buffer(bloom_buf.raw)),
+                        ],
+                    )?;
+                    dispatch_compute(
+                        d,
+                        cmd,
+                        &pipes.bloom_h,
+                        bset,
+                        None,
+                        w.div_ceil(8),
+                        h.div_ceil(8),
+                    );
+                    compute_barrier(d, cmd);
+                }
                 let set0 = pass.descriptors.allocate_set(
                     &pipes.postprocess.bindings,
                     pipes.postprocess.set0_layout,
@@ -1746,6 +1790,7 @@ impl AerionRenderer {
                         (10, Res::Buffer(tables.tex_info.raw)),
                         (11, Res::Buffer(tables.texels.raw)),
                         (12, Res::Buffer(fin_gbuf.motion.raw)),
+                        (13, Res::Buffer(bloom_buf.raw)),
                     ],
                 )?;
                 dispatch_compute(

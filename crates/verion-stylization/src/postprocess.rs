@@ -340,15 +340,79 @@ pub fn post_effects(width: usize, beauty: &mut [[f32; 3]], grade: &ColorGrade) {
     }
     let src = beauty.to_vec();
     let r = if grade.bloom_intensity > 0.0 {
-        grade.bloom_radius.ceil().clamp(1.0, 16.0) as i32
+        grade.bloom_radius.ceil().clamp(1.0, 16.0) as usize
     } else {
         0
     };
     let sigma = (grade.bloom_radius * 0.5).max(0.5);
     let inv_2sig2 = 0.5 / (sigma * sigma);
 
+    // Precompute 1D Gaussian kernel weights and separable horizontal bright-extract pass.
+    // Because the 2D Gaussian weight factors cleanly into w(dx) * w(dy) and every row shares the
+    // same horizontal border normalization, this matches the full 2D kernel identically in O(R).
+    let weights: Vec<f32> = if grade.bloom_intensity > 0.0 {
+        (0..=r)
+            .map(|d| (-((d * d) as f32) * inv_2sig2).exp())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let bloom_h: Vec<[f32; 3]> = if grade.bloom_intensity > 0.0 {
+        let bright: Vec<[f32; 3]> = src
+            .iter()
+            .map(|&c| soft_knee_bright(c, grade.bloom_threshold))
+            .collect();
+        let mut hbuf = vec![[0.0f32; 3]; beauty.len()];
+        let eval_h_row = |y: usize, dst_row: &mut [[f32; 3]]| {
+            let row = &bright[y * width..(y + 1) * width];
+            for (x, dst) in dst_row.iter_mut().enumerate() {
+                let x0 = x.saturating_sub(r);
+                let x1 = (x + r).min(width - 1);
+                let mut sum = [0.0f32; 3];
+                let mut wsum = 0.0f32;
+                for (sx, b) in row[x0..=x1].iter().enumerate() {
+                    let w = weights[x.abs_diff(x0 + sx)];
+                    sum[0] += w * b[0];
+                    sum[1] += w * b[1];
+                    sum[2] += w * b[2];
+                    wsum += w;
+                }
+                if wsum > 0.0 {
+                    let inv = 1.0 / wsum;
+                    *dst = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+                }
+            }
+        };
+        if beauty.len() >= 4096 {
+            let workers = std::thread::available_parallelism()
+                .map(|c| c.get())
+                .unwrap_or(1)
+                .min(16);
+            let rows_per = height.div_ceil(workers);
+            std::thread::scope(|s| {
+                for (ci, chunk) in hbuf.chunks_mut(rows_per * width).enumerate() {
+                    let y0 = ci * rows_per;
+                    s.spawn(move || {
+                        for (dy, row) in chunk.chunks_mut(width).enumerate() {
+                            eval_h_row(y0 + dy, row);
+                        }
+                    });
+                }
+            });
+        } else {
+            for (y, row) in hbuf.chunks_mut(width).enumerate() {
+                eval_h_row(y, row);
+            }
+        }
+        hbuf
+    } else {
+        Vec::new()
+    };
+
     let eval_row = |y: usize, row: &mut [[f32; 3]]| {
         let ny = (y as f32 + 0.5) / height as f32 * 2.0 - 1.0;
+        let y0 = y.saturating_sub(r);
+        let y1 = (y + r).min(height - 1);
         for (x, dst) in row.iter_mut().enumerate() {
             let mut col = if grade.chromatic_aberration > 0.0 {
                 let nx = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
@@ -384,27 +448,13 @@ pub fn post_effects(width: usize, beauty: &mut [[f32; 3]], grade: &ColorGrade) {
             if grade.bloom_intensity > 0.0 {
                 let mut sum = [0.0f32; 3];
                 let mut wsum = 0.0f32;
-                for dy in -r..=r {
-                    let sy = y as i32 + dy;
-                    if sy < 0 || sy >= height as i32 {
-                        continue;
-                    }
-                    for dx in -r..=r {
-                        let sx = x as i32 + dx;
-                        if sx < 0 || sx >= width as i32 {
-                            continue;
-                        }
-                        let d2 = (dx * dx + dy * dy) as f32;
-                        let w = (-d2 * inv_2sig2).exp();
-                        let b = soft_knee_bright(
-                            src[sy as usize * width + sx as usize],
-                            grade.bloom_threshold,
-                        );
-                        sum[0] += w * b[0];
-                        sum[1] += w * b[1];
-                        sum[2] += w * b[2];
-                        wsum += w;
-                    }
+                for sy in y0..=y1 {
+                    let w = weights[y.abs_diff(sy)];
+                    let bh = bloom_h[sy * width + x];
+                    sum[0] += w * bh[0];
+                    sum[1] += w * bh[1];
+                    sum[2] += w * bh[2];
+                    wsum += w;
                 }
                 if wsum > 0.0 {
                     let s = grade.bloom_intensity / wsum;
@@ -850,6 +900,68 @@ mod tests {
             smooth_out[0] > 0.1 && smooth_out[0] < 0.9,
             "smooth depth ramp should be partial, got {}",
             smooth_out[0]
+        );
+    }
+
+    #[test]
+    fn separable_bloom_matches_naive_2d_gaussian_including_borders() {
+        let (w, h) = (19usize, 15usize);
+        let mut src = vec![[0.2, 0.1, 0.05]; w * h];
+        // Bright impulses at corner, edge, and interior.
+        src[0] = [10.0, 2.0, 0.5];
+        src[w - 1] = [0.5, 8.0, 3.0];
+        src[(h / 2) * w + (w / 2)] = [12.0, 9.0, 6.0];
+        src[(h - 1) * w + 3] = [4.0, 4.0, 11.0];
+
+        let grade = ColorGrade {
+            bloom_intensity: 0.75,
+            bloom_threshold: 0.8,
+            bloom_radius: 11.5,
+            ..ColorGrade::default()
+        };
+
+        let mut sep = src.clone();
+        post_effects(w, &mut sep, &grade);
+
+        // Reference O(R^2) 2D Gaussian.
+        let r = grade.bloom_radius.ceil() as i32;
+        let sigma = (grade.bloom_radius * 0.5).max(0.5);
+        let inv = 0.5 / (sigma * sigma);
+        let mut max_err = 0.0f32;
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0.0f32; 3];
+                let mut wsum = 0.0f32;
+                for dy in -r..=r {
+                    let sy = y as i32 + dy;
+                    if sy < 0 || sy >= h as i32 {
+                        continue;
+                    }
+                    for dx in -r..=r {
+                        let sx = x as i32 + dx;
+                        if sx < 0 || sx >= w as i32 {
+                            continue;
+                        }
+                        let wt = (-((dx * dx + dy * dy) as f32) * inv).exp();
+                        let b = soft_knee_bright(
+                            src[sy as usize * w + sx as usize],
+                            grade.bloom_threshold,
+                        );
+                        for ch in 0..3 {
+                            sum[ch] += wt * b[ch];
+                        }
+                        wsum += wt;
+                    }
+                }
+                for ch in 0..3 {
+                    let expected = src[y * w + x][ch] + sum[ch] * (grade.bloom_intensity / wsum);
+                    max_err = max_err.max((sep[y * w + x][ch] - expected).abs());
+                }
+            }
+        }
+        assert!(
+            max_err < 1e-5,
+            "separable bloom diverged from 2D Gaussian: max_err={max_err}"
         );
     }
 }

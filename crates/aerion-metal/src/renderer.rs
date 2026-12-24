@@ -48,6 +48,7 @@ const STYLIZE_AMBIENT_TEX_MSL: &str = include_str!("../shaders/stylize_ambient_t
 const STYLIZE_AMBIENT_MSL: &str =
     include_str!("../../verion-gpu-metal/shaders/stylize_ambient.metal");
 const STYLIZE_MSL: &str = include_str!("../../verion-gpu-metal/shaders/stylize.metal");
+const BLOOM_H_MSL: &str = include_str!("../../verion-gpu-metal/shaders/bloom_h.metal");
 const POSTPROCESS_MSL: &str = include_str!("../../verion-gpu-metal/shaders/postprocess.metal");
 
 const CULL_PARAM_WORDS: usize = 48;
@@ -376,6 +377,7 @@ struct StylizePipelines {
     ambient_tex: Obj<dyn MTLComputePipelineState>,
     stylize: Obj<dyn MTLComputePipelineState>,
     upsample_stylize: Obj<dyn MTLComputePipelineState>,
+    bloom_h: Obj<dyn MTLComputePipelineState>,
     postprocess: Obj<dyn MTLComputePipelineState>,
 }
 
@@ -386,6 +388,7 @@ impl StylizePipelines {
             ambient_tex: compile_compute(ctx, STYLIZE_AMBIENT_TEX_MSL, "stylize_ambient_tex")?,
             stylize: compile_compute(ctx, STYLIZE_MSL, "stylize")?,
             upsample_stylize: compile_compute(ctx, UPSAMPLE_STYLIZE_MSL, "upsample_stylize")?,
+            bloom_h: compile_compute(ctx, BLOOM_H_MSL, "bloom_h")?,
             postprocess: compile_compute(ctx, POSTPROCESS_MSL, "postprocess")?,
         })
     }
@@ -551,6 +554,7 @@ pub struct AerionRenderer {
     last_scene_rev: u64,
     last_full_scene_rev: u64,
     stylize_tables: Option<StylizeTables>,
+    bloom_scratch: Option<(u32, u32, Obj<dyn MTLBuffer>)>,
     dummy_stats: Obj<dyn MTLBuffer>,
     graph: Option<FrameGraph>,
     outputs: Option<FrameOutputs>,
@@ -661,6 +665,7 @@ impl AerionRenderer {
             last_scene_rev: 0,
             last_full_scene_rev: 0,
             stylize_tables: None,
+            bloom_scratch: None,
             dummy_stats,
             graph: None,
             outputs: None,
@@ -1029,6 +1034,15 @@ impl AerionRenderer {
         let cull_counters = &self.cull_counters;
         let temp_pipes = self.temporal_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_pipes = self.stylize_pipes.get().and_then(|r| r.as_ref().ok());
+        let bloom_on = opts.grade.bloom_intensity > 0.0;
+        if post_on && bloom_on {
+            let need_alloc = !matches!(self.bloom_scratch, Some((bw, bh, _)) if bw == w && bh == h);
+            if need_alloc {
+                let bytes = (w as usize) * (h as usize) * 3 * size_of::<f32>();
+                self.bloom_scratch = Some((w, h, alloc_private(&self.ctx, bytes)?));
+            }
+        }
+        let bloom_scratch_ref = self.bloom_scratch.as_ref().map(|(_, _, b)| &**b);
         let sty_tables = self.stylize_tables.as_ref();
         let dummy_stats = &self.dummy_stats;
         let empty_ext = HashMap::new();
@@ -1753,8 +1767,36 @@ impl AerionRenderer {
                 };
 
                 let enc = pass.compute_encoder()?;
+                let bloom_buf: &ProtocolObject<dyn MTLBuffer> =
+                    bloom_scratch_ref.unwrap_or(post_in);
+                if bloom_on {
+                    enc.setComputePipelineState(&pipes.bloom_h);
+                    // SAFETY: bindings 0..2 match `shaders/bloom_h.slang`.
+                    unsafe {
+                        enc.setBytes_length_atIndex(
+                            NonNull::from(&sty_params).cast(),
+                            size_of_val(&sty_params),
+                            0,
+                        );
+                        enc.setBuffer_offset_atIndex(Some(post_in), 0, 1);
+                        enc.setBuffer_offset_atIndex(Some(bloom_buf), 0, 2);
+                    }
+                    enc.dispatchThreads_threadsPerThreadgroup(
+                        MTLSize {
+                            width: w as usize,
+                            height: h as usize,
+                            depth: 1,
+                        },
+                        MTLSize {
+                            width: 8,
+                            height: 8,
+                            depth: 1,
+                        },
+                    );
+                }
+
                 enc.setComputePipelineState(&pipes.postprocess);
-                // SAFETY: bindings 0..12 match `shaders/postprocess.slang`.
+                // SAFETY: bindings 0..13 match `shaders/postprocess.slang`.
                 unsafe {
                     enc.setBytes_length_atIndex(
                         NonNull::from(&sty_params).cast(),
@@ -1773,6 +1815,7 @@ impl AerionRenderer {
                     enc.setBuffer_offset_atIndex(Some(&tables.tex_info), 0, 10);
                     enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 11);
                     enc.setBuffer_offset_atIndex(Some(&fin_gbuf.motion), 0, 12);
+                    enc.setBuffer_offset_atIndex(Some(bloom_buf), 0, 13);
                 }
                 enc.dispatchThreads_threadsPerThreadgroup(
                     MTLSize {

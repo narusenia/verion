@@ -2,8 +2,9 @@
 //! bindings are descriptor set 0 with the same numbers as the Metal buffer indices.
 
 /// SPIR-V of each compute shader, entry point `main`, by shader name.
-pub const SHADERS: [(&str, &[u8]); 17] = [
+pub const SHADERS: [(&str, &[u8]); 18] = [
     ("aov", include_bytes!("../shaders/aov.spv")),
+    ("bloom_h", include_bytes!("../shaders/bloom_h.spv")),
     ("gbuffer", include_bytes!("../shaders/gbuffer.spv")),
     ("normals", include_bytes!("../shaders/normals.spv")),
     ("nrc_adam", include_bytes!("../shaders/nrc_adam.spv")),

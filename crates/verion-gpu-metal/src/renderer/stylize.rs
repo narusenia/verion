@@ -19,12 +19,14 @@ use crate::{Error, MetalContext};
 
 const AMBIENT_MSL: &str = include_str!("../../shaders/stylize_ambient.metal");
 const STYLIZE_MSL: &str = include_str!("../../shaders/stylize.metal");
+const BLOOM_H_MSL: &str = include_str!("../../shaders/bloom_h.metal");
 const POSTPROCESS_MSL: &str = include_str!("../../shaders/postprocess.metal");
 const RESTIR_REPROJECT_MSL: &str = include_str!("../../shaders/restir_reproject.metal");
 
 pub(super) struct Pipelines {
     ambient: Obj<dyn MTLComputePipelineState>,
     stylize: Obj<dyn MTLComputePipelineState>,
+    bloom_h: Obj<dyn MTLComputePipelineState>,
     postprocess: Obj<dyn MTLComputePipelineState>,
     restir_reproject: Obj<dyn MTLComputePipelineState>,
 }
@@ -34,6 +36,7 @@ impl Pipelines {
         Ok(Self {
             ambient: pipeline(ctx, AMBIENT_MSL, "stylize_ambient")?.state,
             stylize: pipeline(ctx, STYLIZE_MSL, "stylize")?.state,
+            bloom_h: pipeline(ctx, BLOOM_H_MSL, "bloom_h")?.state,
             postprocess: pipeline(ctx, POSTPROCESS_MSL, "postprocess")?.state,
             restir_reproject: pipeline(ctx, RESTIR_REPROJECT_MSL, "restir_reproject")?.state,
         })
@@ -52,6 +55,7 @@ pub(super) struct GbufferBuffers {
     pub(super) uv_sdf: Obj<dyn MTLBuffer>,
     pub(super) tangents: Obj<dyn MTLBuffer>,
     out_color: Obj<dyn MTLBuffer>,
+    bloom_h: Option<Obj<dyn MTLBuffer>>,
     out_beauty: Obj<dyn MTLBuffer>,
 }
 
@@ -80,6 +84,7 @@ impl GbufferBuffers {
             uv_sdf: shared(pixels * size_of::<[f32; 3]>())?,
             tangents: shared(pixels * size_of::<[f32; 3]>())?,
             out_color: priv_buf(pixels * size_of::<[f32; 3]>())?,
+            bloom_h: None,
             out_beauty: shared(pixels * size_of::<[f32; 3]>())?,
         })
     }
@@ -280,7 +285,7 @@ impl Renderer {
         }
         self.ensure_gbuffer_gpu(acc)?;
         let lighting_buf = acc.lighting.as_ref().unwrap();
-        let gb = acc.gbuffer.as_ref().unwrap();
+        let gb = acc.gbuffer.as_mut().unwrap();
 
         let rev = scene.revisions();
         {
@@ -407,8 +412,51 @@ impl Renderer {
             },
         );
 
+        let bloom_on = grade.bloom_intensity > 0.0;
+        if bloom_on && gb.bloom_h.is_none() {
+            let bytes = pixels * size_of::<[f32; 3]>();
+            self.ctx.check_fits(bytes)?;
+            gb.bloom_h = Some(
+                self.ctx
+                    .device
+                    .newBufferWithLength_options(
+                        bytes.max(4),
+                        MTLResourceOptions::StorageModePrivate,
+                    )
+                    .ok_or(Error::Resource("bloom scratch"))?,
+            );
+        }
+        let bloom_buf: &ProtocolObject<dyn MTLBuffer> =
+            gb.bloom_h.as_deref().unwrap_or(&gb.out_color);
+
+        if bloom_on {
+            enc.setComputePipelineState(&pipes.bloom_h);
+            // SAFETY: bindings 0..2 match `shaders/bloom_h.slang`.
+            unsafe {
+                enc.setBytes_length_atIndex(
+                    std::ptr::NonNull::from(&params).cast(),
+                    size_of_val(&params),
+                    0,
+                );
+                enc.setBuffer_offset_atIndex(Some(&gb.out_color), 0, 1);
+                enc.setBuffer_offset_atIndex(Some(bloom_buf), 0, 2);
+            }
+            enc.dispatchThreads_threadsPerThreadgroup(
+                MTLSize {
+                    width: acc.width as usize,
+                    height: acc.height as usize,
+                    depth: 1,
+                },
+                MTLSize {
+                    width: 8,
+                    height: 8,
+                    depth: 1,
+                },
+            );
+        }
+
         enc.setComputePipelineState(&pipes.postprocess);
-        // SAFETY: bindings 0..12 match `shaders/postprocess.slang`.
+        // SAFETY: bindings 0..13 match `shaders/postprocess.slang`.
         unsafe {
             enc.setBytes_length_atIndex(
                 std::ptr::NonNull::from(&params).cast(),
@@ -427,6 +475,7 @@ impl Renderer {
             enc.setBuffer_offset_atIndex(Some(&tables.tex_info), 0, 10);
             enc.setBuffer_offset_atIndex(Some(&tables.texels), 0, 11);
             enc.setBuffer_offset_atIndex(Some(&gb.motion), 0, 12);
+            enc.setBuffer_offset_atIndex(Some(bloom_buf), 0, 13);
         }
         enc.dispatchThreads_threadsPerThreadgroup(
             MTLSize {

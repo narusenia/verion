@@ -1,4 +1,5 @@
 shaders/aov.slang 2027935185 7523
+shaders/bloom_h.slang 4121233918 1948
 shaders/gbuffer.slang 2442751452 13265
 shaders/normals.slang 3106127268 4763
 shaders/nrc_adam.slang 3330883392 956
@@ -7,7 +8,7 @@ shaders/nrc_infer.slang 3072844272 815
 shaders/nrc_train.slang 2193531265 1455
 shaders/nrc_validate.slang 2932669522 2592
 shaders/pathtrace.slang 1115537963 1299
-shaders/postprocess.slang 647096105 25258
+shaders/postprocess.slang 3908016285 25085
 shaders/restir_reproject.slang 788603052 3063
 shaders/stylize_ambient.slang 4073715753 2524
 shaders/stylize.slang 3947364431 4048
