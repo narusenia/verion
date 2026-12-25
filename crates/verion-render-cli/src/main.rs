@@ -560,6 +560,11 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
             trust: args.nrc_trust,
         }))
         .map_err(|e| format!("nrc: {e:?}"))?;
+    if args.integrator == IntegratorArg::Vcm && args.adaptive.is_some() {
+        eprintln!(
+            "note: --adaptive is ignored by --integrator vcm (bidirectional VCM traces uniform samples per pixel)"
+        );
+    }
     renderer.set_adaptive(args.adaptive.map(|threshold| Adaptive {
         threshold,
         min_spp: args.adaptive_min_spp,

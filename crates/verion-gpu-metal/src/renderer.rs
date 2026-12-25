@@ -1397,14 +1397,21 @@ impl RayTracingBackend for Renderer {
 
     /// Traces `samples` more paths per pixel into `acc` and waits for the GPU.
     fn accumulate(&self, acc: &mut Accumulation, samples: u32) -> Result<(), Error> {
+        let is_vcm = self.integrator == Integrator::Vcm;
+        // Bidirectional VCM traces uniform samples per pixel (global t=1 light tracing and
+        // photon merging splat across the full image), so PT-only per-pixel adaptive stopping,
+        // ReSTIR, and NRC are bypassed on VCM accumulations.
+        let effective_adaptive = if is_vcm { None } else { self.adaptive };
+        let effective_restir = if is_vcm { None } else { self.restir };
+
         let mut params = pack::base_params(
             &self.info,
             &self.view,
             (acc.width, acc.height),
             acc.lighting.is_some(),
             self.multiscatter,
-            self.adaptive,
-            self.restir,
+            effective_adaptive,
+            effective_restir,
         );
         pack::apply_path_config(&mut params, self.path_config);
         pack::apply_region(
@@ -1415,8 +1422,8 @@ impl RayTracingBackend for Renderer {
         );
         pack::apply_camera_motion(&mut params, self.prev_view.as_ref(), self.shutter_fraction);
         params[43] = self.seed;
-        if let Some(s) = self.nrc {
-            if self.restir.is_some() {
+        if !is_vcm && let Some(s) = self.nrc {
+            if effective_restir.is_some() {
                 return Err(Error::Scene(
                     "the neural radiance cache and ReSTIR exclude each other".into(),
                 ));
@@ -1430,7 +1437,7 @@ impl RayTracingBackend for Renderer {
         }
 
         if acc.samples == 0 {
-            acc.adaptive = self.adaptive;
+            acc.adaptive = effective_adaptive;
         }
         if acc.pixel_stats.is_none() && acc.adaptive.is_some() {
             let len = acc.width as usize * acc.height as usize * 3 * size_of::<f32>();
@@ -1443,16 +1450,16 @@ impl RayTracingBackend for Renderer {
             );
         }
         // The stats count every sample from the first one on, or the means come out wrong.
-        if acc.adaptive.is_some() != self.adaptive.is_some() {
+        if acc.adaptive.is_some() != effective_adaptive.is_some() {
             return Err(Error::Scene(
                 "adaptive sampling was switched mid-accumulation; start a new accumulation".into(),
             ));
         }
         if acc.samples == 0 {
             // Preserve a reservoir buffer already populated by `reproject_restir` when the setting matches.
-            if acc.restir.as_ref().map(|r| r.1) != self.restir {
+            if acc.restir.as_ref().map(|r| r.1) != effective_restir {
                 // Two frames of reservoirs and the scratch; Metal zero-fills them, which marks every pixel unusable.
-                acc.restir = match self.restir {
+                acc.restir = match effective_restir {
                     Some(r) => {
                         let len = acc.width as usize
                             * acc.height as usize
@@ -1473,13 +1480,12 @@ impl RayTracingBackend for Renderer {
         }
         params[99] = u32::from(acc.restir_has_prev);
         acc.restir_has_prev = false;
-        if acc.restir.as_ref().map(|r| r.1) != self.restir {
+        if acc.restir.as_ref().map(|r| r.1) != effective_restir {
             return Err(Error::Scene(
                 "ReSTIR was switched mid-accumulation; start a new accumulation".into(),
             ));
         }
         let wavefront = self.integrator == Integrator::Wavefront;
-        let is_vcm = self.integrator == Integrator::Vcm;
 
         if wavefront && acc.wavefront.is_none() {
             let paths = acc.width as usize * acc.height as usize;

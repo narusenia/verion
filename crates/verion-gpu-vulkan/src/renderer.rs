@@ -698,14 +698,18 @@ impl RayTracingBackend for Renderer {
     }
 
     fn accumulate(&self, acc: &mut Accumulation, samples: u32) -> Result<(), Error> {
+        let is_vcm = self.integrator == Integrator::Vcm;
+        let effective_adaptive = if is_vcm { None } else { self.adaptive };
+        let effective_restir = if is_vcm { None } else { self.restir };
+
         let mut base = pack::base_params(
             &self.info,
             &self.view,
             (acc.width, acc.height),
             acc.lighting.is_some(),
             self.multiscatter,
-            self.adaptive,
-            self.restir,
+            effective_adaptive,
+            effective_restir,
         );
         pack::apply_path_config(&mut base, self.path_config);
         pack::apply_region(
@@ -717,9 +721,9 @@ impl RayTracingBackend for Renderer {
         pack::apply_camera_motion(&mut base, self.prev_view.as_ref(), self.shutter_fraction);
         base[43] = self.seed;
         if acc.samples == 0 {
-            acc.adaptive = self.adaptive;
-            if acc.restir.as_ref().map(|r| r.1) != self.restir {
-                acc.restir = match self.restir {
+            acc.adaptive = effective_adaptive;
+            if acc.restir.as_ref().map(|r| r.1) != effective_restir {
+                acc.restir = match effective_restir {
                     Some(r) => {
                         let bytes = acc.pixels() * RESTIR_FLOATS_PER_PIXEL * 4;
                         Some((
@@ -735,7 +739,7 @@ impl RayTracingBackend for Renderer {
         }
         base[99] = u32::from(acc.restir_has_prev);
         acc.restir_has_prev = false;
-        if acc.restir.as_ref().map(|r| r.1) != self.restir {
+        if acc.restir.as_ref().map(|r| r.1) != effective_restir {
             return Err(Error::Scene(
                 "ReSTIR was switched mid-accumulation; start a new accumulation".into(),
             ));
@@ -748,12 +752,12 @@ impl RayTracingBackend for Renderer {
             )?);
         }
         // The stats count every sample from the first one on, or the means come out wrong.
-        if acc.adaptive.is_some() != self.adaptive.is_some() {
+        if acc.adaptive.is_some() != effective_adaptive.is_some() {
             return Err(Error::Scene(
                 "adaptive sampling was switched mid-accumulation; start a new accumulation".into(),
             ));
         }
-        if self.integrator == Integrator::Vcm {
+        if is_vcm {
             self.run_vcm(acc, &base, samples)?;
             acc.samples += samples;
             return Ok(());

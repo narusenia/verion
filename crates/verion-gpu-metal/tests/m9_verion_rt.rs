@@ -1292,3 +1292,34 @@ fn vcm_stylized_toon_preserves_caustics_with_lighting_aovs() {
         "Stylized VCM did not preserve lighting AOVs & caustics: direct={direct_mean:.4}, aov_peak={caustic_peak_aov:.3}, stylized_peak={stylized_peak:.3}"
     );
 }
+
+#[test]
+fn vcm_with_adaptive_enabled_does_not_saturate() {
+    let Some(ctx) = context() else { return };
+    let scene = cornell_box_scene();
+    let (w, h) = (64u32, 64u32);
+
+    let mut r_ref = Renderer::new(&ctx, &scene).unwrap();
+    r_ref.set_integrator(Integrator::Vcm);
+    let img_ref = r_ref.render(w, h, 16).unwrap();
+
+    let mut r_adapt = Renderer::new(&ctx, &scene).unwrap();
+    r_adapt.set_integrator(Integrator::Vcm);
+    r_adapt.set_adaptive(Some(verion_gpu::Adaptive::default()));
+    let img_adapt = r_adapt.render(w, h, 16).unwrap();
+
+    let mean_lum = |img: &[[f32; 3]]| -> f32 {
+        img.iter()
+            .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+            .sum::<f32>()
+            / img.len() as f32
+    };
+    let m_ref = mean_lum(&img_ref);
+    let m_adapt = mean_lum(&img_adapt);
+    let rel = (m_adapt - m_ref).abs() / m_ref.max(1e-6);
+    eprintln!("vcm_adaptive_guard: ref={m_ref:.4}, adapt={m_adapt:.4}, rel={rel:.4}");
+    assert!(
+        rel < 0.05,
+        "VCM with adaptive sampling enabled drifted/saturated: ref={m_ref:.4}, adapt={m_adapt:.4}"
+    );
+}

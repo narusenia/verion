@@ -51,6 +51,9 @@ pub struct Args {
     /// Stop accumulating at this many samples per pixel
     #[arg(long, default_value_t = 1024)]
     max_spp: u32,
+    /// Start in Verion RT bidirectional VCM caustic mode instead of Verion PT
+    #[arg(long, default_value_t = false)]
+    rt: bool,
     /// Start in Aerion real-time mode instead of Verion progressive path tracing
     #[arg(long, default_value_t = false)]
     aerion: bool,
@@ -58,7 +61,8 @@ pub struct Args {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Engine {
-    Verion,
+    VerionPt,
+    VerionRt,
     Aerion,
 }
 
@@ -365,12 +369,17 @@ impl App {
         }
         resolve_hdri(&mut scene, args)?;
         let ctx = Backend::context().map_err(|e| format!("GPU ray tracing is required: {e}"))?;
-        let renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
+        let mut renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
         let engine = if args.aerion {
             Engine::Aerion
+        } else if args.rt {
+            Engine::VerionRt
         } else {
-            Engine::Verion
+            Engine::VerionPt
         };
+        if engine == Engine::VerionRt {
+            renderer.set_integrator(Integrator::Vcm);
+        }
         let aerion = AerionState {
             ctx,
             scene: None,
@@ -520,14 +529,28 @@ impl App {
         if self.engine == engine {
             return;
         }
+        let was_aerion = self.engine == Engine::Aerion;
         self.engine = engine;
         match engine {
             Engine::Aerion => {
                 self.aerion.remaining_frames = self.aerion.settle_frames();
                 self.dirty = true;
             }
-            Engine::Verion => {
-                self.refresh_aovs();
+            Engine::VerionPt => {
+                self.renderer.set_integrator(self.integrator);
+                if was_aerion {
+                    self.refresh_aovs();
+                } else {
+                    self.restart();
+                }
+            }
+            Engine::VerionRt => {
+                self.renderer.set_integrator(Integrator::Vcm);
+                if was_aerion {
+                    self.refresh_aovs();
+                } else {
+                    self.restart();
+                }
             }
         }
     }
@@ -1373,18 +1396,30 @@ impl App {
                 {
                     ui.separator();
                     if ui
-                        .selectable_label(self.engine == Engine::Verion, "Verion PT")
-                        .on_hover_text("Progressive physical path tracer")
+                        .selectable_label(self.engine == Engine::VerionPt, "Verion PT")
+                        .on_hover_text("Progressive physical path tracer (Megakernel / Wavefront)")
                         .clicked()
                     {
-                        self.set_engine(Engine::Verion);
+                        self.set_engine(Engine::VerionPt);
+                    }
+                    if ui
+                        .selectable_label(
+                            self.engine == Engine::VerionRt,
+                            (ICON_AUTO_AWESOME.rich_text(), "Verion RT"),
+                        )
+                        .on_hover_text(
+                            "Bidirectional VCM + Progressive Photon Merging + Hero Spectral caustics",
+                        )
+                        .clicked()
+                    {
+                        self.set_engine(Engine::VerionRt);
                     }
                     if ui
                         .selectable_label(
                             self.engine == Engine::Aerion,
                             (ICON_BOLT.rich_text(), "Aerion"),
                         )
-                        .on_hover_text("Real-time Visibility Buffer + RT Direct Lighting engine")
+                        .on_hover_text("Real-time Visibility Buffer + RT Direct Lighting / Aerion RC GI")
                         .clicked()
                     {
                         self.set_engine(Engine::Aerion);
@@ -1799,21 +1834,22 @@ impl App {
             self.renderer.set_multiscatter(self.multiscatter);
             self.restart();
         }
-        let mut integrator = self.integrator;
-        widgets::row(ui, "integrator", |ui| {
-            ui.radio_value(&mut integrator, Integrator::Megakernel, "Megakernel")
-                | ui.radio_value(&mut integrator, Integrator::Wavefront, "Wavefront")
-                | ui.radio_value(&mut integrator, Integrator::Vcm, "Verion RT")
-        })
-        .on_hover_text(
-            "Megakernel/Wavefront: path tracing; Verion RT: bidirectional VCM + photon merging + Hero spectral caustics",
-        );
-        if integrator != self.integrator {
-            self.integrator = integrator;
-            self.renderer.set_integrator(integrator);
-            self.restart();
+        if self.engine == Engine::VerionPt {
+            let mut integrator = self.integrator;
+            widgets::row(ui, "execution", |ui| {
+                ui.radio_value(&mut integrator, Integrator::Megakernel, "Megakernel")
+                    | ui.radio_value(&mut integrator, Integrator::Wavefront, "Wavefront")
+            })
+            .on_hover_text(
+                "Megakernel runs one thread per path; Wavefront splits each bounce into compacted GPU queues. Both give the same image",
+            );
+            if integrator != self.integrator {
+                self.integrator = integrator;
+                self.renderer.set_integrator(integrator);
+                self.restart();
+            }
         }
-        if self.integrator == Integrator::Vcm {
+        if self.engine == Engine::VerionRt {
             let mut vcm_changed = false;
             vcm_changed |= widgets::slider(
                 ui,
@@ -1860,69 +1896,72 @@ impl App {
             self.renderer.set_path_config(self.path_config);
             self.restart();
         }
-        let mut adaptive_changed = widgets::checkbox(ui, &mut self.adaptive, "Adaptive sampling");
-        ui.add_enabled_ui(self.adaptive, |ui| {
-            adaptive_changed |= widgets::log_slider(
-                ui,
-                &mut self.adaptive_threshold,
-                0.005..=0.2,
-                "noise threshold",
+        if self.engine == Engine::VerionPt {
+            let mut adaptive_changed =
+                widgets::checkbox(ui, &mut self.adaptive, "Adaptive sampling");
+            ui.add_enabled_ui(self.adaptive, |ui| {
+                adaptive_changed |= widgets::log_slider(
+                    ui,
+                    &mut self.adaptive_threshold,
+                    0.005..=0.2,
+                    "noise threshold",
+                );
+                adaptive_changed |= widgets::row(ui, "min spp", |ui| {
+                    ui.add(egui::Slider::new(&mut self.adaptive_min_spp, 4..=256))
+                })
+                .changed();
+                let pixels = self.shown_len().max(1);
+                kv(
+                    ui,
+                    "active pixels",
+                    format!("{:.1} %", 100.0 * self.active as f32 / pixels as f32),
+                );
+            })
+            .response
+            .on_hover_text(
+                "Each pixel stops once its noise is under the threshold (relative standard error); \
+                 view 5 shows the samples per pixel. Slightly biased, so not physical",
             );
-            adaptive_changed |= widgets::row(ui, "min spp", |ui| {
-                ui.add(egui::Slider::new(&mut self.adaptive_min_spp, 4..=256))
-            })
-            .changed();
-            let pixels = self.shown_len().max(1);
-            kv(
-                ui,
-                "active pixels",
-                format!("{:.1} %", 100.0 * self.active as f32 / pixels as f32),
-            );
-        })
-        .response
-        .on_hover_text(
-            "Each pixel stops once its noise is under the threshold (relative standard error); \
-             view 5 shows the samples per pixel. Slightly biased, so not physical",
-        );
-        if adaptive_changed {
-            self.renderer.set_adaptive(self.adaptive_setting());
-            self.restart();
-        }
-        let mut restir_changed = ui
-            .add_enabled_ui(!self.nrc, |ui| {
-                widgets::checkbox(ui, &mut self.restir, "ReSTIR DI (many emitters)")
-            })
-            .inner;
-        ui.add_enabled_ui(self.restir && !self.nrc, |ui| {
-            restir_changed |=
-                widgets::checkbox(ui, &mut self.restir_cfg.gi, "ReSTIR GI (indirect light)");
-            restir_changed |= widgets::row(ui, "candidates", |ui| {
-                ui.add(egui::Slider::new(&mut self.restir_cfg.candidates, 1..=16))
-            })
-            .changed();
-            restir_changed |= widgets::row(ui, "history cap", |ui| {
-                ui.add(egui::Slider::new(&mut self.restir_cfg.history, 1..=32))
-            })
-            .changed();
-            restir_changed |= widgets::row(ui, "spatial radius", |ui| {
-                ui.add(egui::Slider::new(
-                    &mut self.restir_cfg.spatial_radius,
-                    0..=32,
-                ))
-            })
-            .changed();
-            restir_changed |= widgets::row(ui, "spatial samples", |ui| {
-                ui.add(egui::Slider::new(
-                    &mut self.restir_cfg.spatial_samples,
-                    0..=8,
-                ))
-            })
-            .changed();
-        });
-        if restir_changed {
-            self.renderer
-                .set_restir(self.restir.then_some(self.restir_cfg));
-            self.restart();
+            if adaptive_changed {
+                self.renderer.set_adaptive(self.adaptive_setting());
+                self.restart();
+            }
+            let mut restir_changed = ui
+                .add_enabled_ui(!self.nrc, |ui| {
+                    widgets::checkbox(ui, &mut self.restir, "ReSTIR DI (many emitters)")
+                })
+                .inner;
+            ui.add_enabled_ui(self.restir && !self.nrc, |ui| {
+                restir_changed |=
+                    widgets::checkbox(ui, &mut self.restir_cfg.gi, "ReSTIR GI (indirect light)");
+                restir_changed |= widgets::row(ui, "candidates", |ui| {
+                    ui.add(egui::Slider::new(&mut self.restir_cfg.candidates, 1..=16))
+                })
+                .changed();
+                restir_changed |= widgets::row(ui, "history cap", |ui| {
+                    ui.add(egui::Slider::new(&mut self.restir_cfg.history, 1..=32))
+                })
+                .changed();
+                restir_changed |= widgets::row(ui, "spatial radius", |ui| {
+                    ui.add(egui::Slider::new(
+                        &mut self.restir_cfg.spatial_radius,
+                        0..=32,
+                    ))
+                })
+                .changed();
+                restir_changed |= widgets::row(ui, "spatial samples", |ui| {
+                    ui.add(egui::Slider::new(
+                        &mut self.restir_cfg.spatial_samples,
+                        0..=8,
+                    ))
+                })
+                .changed();
+            });
+            if restir_changed {
+                self.renderer
+                    .set_restir(self.restir.then_some(self.restir_cfg));
+                self.restart();
+            }
         }
         let temporal_changed = ui
             .add_enabled_ui(self.shutter <= 0.0, |ui| {
@@ -1948,32 +1987,34 @@ impl App {
             .small()
             .color(MUTED),
         );
-        let mut nrc_changed =
-            widgets::checkbox(ui, &mut self.nrc, "Neural radiance cache (indirect light)");
-        ui.add_enabled_ui(self.nrc, |ui| {
-            nrc_changed |= widgets::row(ui, "NRC batch", |ui| {
-                ui.add(egui::Slider::new(&mut self.nrc_cfg.batch, 1024..=65536))
-            })
-            .changed();
-            nrc_changed |= widgets::row(ui, "NRC warmup", |ui| {
-                ui.add(egui::Slider::new(&mut self.nrc_cfg.warmup_steps, 0..=512))
-            })
-            .changed();
-            nrc_changed |= widgets::slider(ui, &mut self.nrc_cfg.trust, 0.1..=2.0, "NRC trust");
-        });
-        if nrc_changed {
-            self.apply_nrc();
-        }
-        ui.label(
-            RichText::new(
-                "Learns the indirect light while rendering; helps long paths in indoor scenes. \
-                 Replaces ReSTIR, and is biased, so not physical",
-            )
-            .small()
-            .color(MUTED),
-        );
-        if let Some(e) = &self.nrc_error {
-            ui.colored_label(WARNING, e);
+        if self.engine == Engine::VerionPt {
+            let mut nrc_changed =
+                widgets::checkbox(ui, &mut self.nrc, "Neural radiance cache (indirect light)");
+            ui.add_enabled_ui(self.nrc, |ui| {
+                nrc_changed |= widgets::row(ui, "NRC batch", |ui| {
+                    ui.add(egui::Slider::new(&mut self.nrc_cfg.batch, 1024..=65536))
+                })
+                .changed();
+                nrc_changed |= widgets::row(ui, "NRC warmup", |ui| {
+                    ui.add(egui::Slider::new(&mut self.nrc_cfg.warmup_steps, 0..=512))
+                })
+                .changed();
+                nrc_changed |= widgets::slider(ui, &mut self.nrc_cfg.trust, 0.1..=2.0, "NRC trust");
+            });
+            if nrc_changed {
+                self.apply_nrc();
+            }
+            ui.label(
+                RichText::new(
+                    "Learns the indirect light while rendering; helps long paths in indoor scenes. \
+                     Replaces ReSTIR, and is biased, so not physical",
+                )
+                .small()
+                .color(MUTED),
+            );
+            if let Some(e) = &self.nrc_error {
+                ui.colored_label(WARNING, e);
+            }
         }
         if widgets::checkbox(ui, &mut self.denoise, "Denoise when done (OIDN)") {
             self.dirty = true;
