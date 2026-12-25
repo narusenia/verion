@@ -2,11 +2,12 @@ shaders/aerion/cull_indirect.slang 1751447014 5334
 shaders/aerion/gi_cache_resolve.slang 1408122341 2820
 shaders/aerion/gi_trace.slang 1157106538 63695
 shaders/aerion/hiz_downsample.slang 1463717020 5461
-shaders/aerion/rc_gather.slang 2652425889 43648
+shaders/aerion/rc_gather.slang 1539297904 48083
 shaders/aerion/rc_probe_filter.slang 1844635215 7627
+shaders/aerion/rc_probe_pdf.slang 757762413 6133
 shaders/aerion/rc_probe_place.slang 1527325918 7941
 shaders/aerion/rc_probe_sh.slang 957154204 4964
-shaders/aerion/rc_probe_trace.slang 652885367 32002
+shaders/aerion/rc_probe_trace.slang 4181424787 33361
 shaders/aerion/rc_sharc_resolve.slang 3858679440 5282
 shaders/aerion/rc_world_mark.slang 543919060 5481
 shaders/aerion/rc_world_trace.slang 2910576976 16121

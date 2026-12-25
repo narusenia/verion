@@ -16,6 +16,7 @@ use crate::{Error, MetalContext, MetalRenderScene, Obj, PassContext, upload_shar
 const RC_PROBE_PLACE_MSL: &str = include_str!("../shaders/rc_probe_place.metal");
 const RC_WORLD_MARK_MSL: &str = include_str!("../shaders/rc_world_mark.metal");
 const RC_WORLD_TRACE_MSL: &str = include_str!("../shaders/rc_world_trace.metal");
+const RC_PROBE_PDF_MSL: &str = include_str!("../shaders/rc_probe_pdf.metal");
 const RC_PROBE_TRACE_MSL: &str = include_str!("../shaders/rc_probe_trace.metal");
 const RC_PROBE_FILTER_MSL: &str = include_str!("../shaders/rc_probe_filter.metal");
 const RC_PROBE_SH_MSL: &str = include_str!("../shaders/rc_probe_sh.metal");
@@ -36,6 +37,7 @@ pub(crate) struct RcPipelines {
     world_mark: Obj<dyn MTLComputePipelineState>,
     world_trace: Obj<dyn MTLComputePipelineState>,
     world_trace_tex_enc: Obj<dyn MTLArgumentEncoder>,
+    probe_pdf: Obj<dyn MTLComputePipelineState>,
     trace: Obj<dyn MTLComputePipelineState>,
     trace_tex_enc: Obj<dyn MTLArgumentEncoder>,
     filter: Obj<dyn MTLComputePipelineState>,
@@ -98,6 +100,7 @@ impl RcPipelines {
         let world_mark = compile_compute(ctx, RC_WORLD_MARK_MSL, "rc_world_mark")?;
         let (world_trace, world_trace_tex_enc) =
             compile_compute_with_tex_heap(ctx, RC_WORLD_TRACE_MSL, "rc_world_trace")?;
+        let probe_pdf = compile_compute(ctx, RC_PROBE_PDF_MSL, "rc_probe_pdf")?;
         let (trace, trace_tex_enc) =
             compile_compute_with_tex_heap(ctx, RC_PROBE_TRACE_MSL, "rc_probe_trace")?;
         let filter = compile_compute(ctx, RC_PROBE_FILTER_MSL, "rc_probe_filter")?;
@@ -110,6 +113,7 @@ impl RcPipelines {
             world_mark,
             world_trace,
             world_trace_tex_enc,
+            probe_pdf,
             trace,
             trace_tex_enc,
             filter,
@@ -215,6 +219,7 @@ pub(crate) struct RcResources {
     pub headers: [Obj<dyn MTLBuffer>; 2],
     pub tile_adaptive: [Obj<dyn MTLTexture>; 2],
     pub indirect_args: Obj<dyn MTLBuffer>,
+    pub probe_pdf: Obj<dyn MTLTexture>,
     pub probe_radiance: Obj<dyn MTLTexture>,
     pub probe_filtered: [Obj<dyn MTLTexture>; 2],
     pub probe_sh: Obj<dyn MTLBuffer>,
@@ -261,6 +266,7 @@ impl RcResources {
             alloc_tex(ctx, MTLPixelFormat::R32Uint, grid_w * 2, grid_h * 2)?,
         ];
         let indirect_args = upload_shared(ctx, &[base_count, 1u32, 1u32, 0u32])?;
+        let probe_pdf = alloc_tex(ctx, MTLPixelFormat::R16Float, atlas_w, atlas_h)?;
         let probe_radiance = alloc_tex(ctx, MTLPixelFormat::RGBA16Float, atlas_w, atlas_h)?;
         let probe_filtered = [
             alloc_tex(ctx, MTLPixelFormat::RGBA16Float, atlas_w, atlas_h)?,
@@ -298,6 +304,7 @@ impl RcResources {
             headers,
             tile_adaptive,
             indirect_args,
+            probe_pdf,
             probe_radiance,
             probe_filtered,
             probe_sh,
@@ -553,6 +560,50 @@ pub(crate) fn encode_world_trace(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_probe_pdf(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    cur_motion: &ProtocolObject<dyn MTLBuffer>,
+    rc_params: &ProtocolObject<dyn MTLBuffer>,
+    wrc_params: &ProtocolObject<dyn MTLBuffer>,
+) -> Result<(), Error> {
+    let cur = rc.cur_slot();
+    let prev = rc.prev_slot();
+    let enc = pass.compute_encoder()?;
+    enc.setComputePipelineState(&pipes.probe_pdf);
+    // SAFETY: texture(0..3) and buffer(0..6) match `rc_probe_pdf.metal`.
+    unsafe {
+        enc.setTexture_atIndex(Some(&rc.tile_adaptive[prev]), 0);
+        enc.setTexture_atIndex(Some(&rc.probe_filtered[prev]), 1);
+        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas), 2);
+        enc.setTexture_atIndex(Some(&rc.probe_pdf), 3);
+
+        enc.setBuffer_offset_atIndex(Some(rc_params), 0, 0);
+        enc.setBuffer_offset_atIndex(Some(&rc.headers[cur]), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(&rc.headers[prev]), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(cur_motion), 0, 3);
+        enc.setBuffer_offset_atIndex(Some(wrc_params), 0, 4);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_clipmap), 0, 5);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_probe_meta), 0, 6);
+    }
+    // SAFETY: `indirect_args` holds `[totalProbes, 1, 1]` written by `rc_probe_place`.
+    unsafe {
+        enc.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+            &rc.indirect_args,
+            0,
+            MTLSize {
+                width: 8,
+                height: 8,
+                depth: 1,
+            },
+        );
+    }
+    enc.endEncoding();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_trace(
     pass: &PassContext<'_>,
     pipes: &RcPipelines,
@@ -573,14 +624,15 @@ pub(crate) fn encode_trace(
     let cur = rc.cur_slot();
     let enc = pass.compute_encoder()?;
     enc.setComputePipelineState(&pipes.trace);
-    // SAFETY: texture(0..5) and buffer(0..23) match `rc_probe_trace.metal`.
+    // SAFETY: texture(0..6) and buffer(0..23) match `rc_probe_trace.metal`.
     unsafe {
         enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas), 0);
         enc.setTexture_atIndex(Some(cur_guide), 1);
         enc.setTexture_atIndex(Some(cur_ids), 2);
         enc.setTexture_atIndex(Some(prev_direct), 3);
         enc.setTexture_atIndex(Some(prev_ind), 4);
-        enc.setTexture_atIndex(Some(&rc.probe_radiance), 5);
+        enc.setTexture_atIndex(Some(&rc.probe_pdf), 5);
+        enc.setTexture_atIndex(Some(&rc.probe_radiance), 6);
 
         enc.setBuffer_offset_atIndex(Some(pipes.trace_tex_arg()), 0, 0);
         enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 1);
@@ -726,6 +778,7 @@ pub(crate) fn encode_gather(
     // SAFETY: texture and buffer indices match `rc_gather.metal`.
     unsafe {
         enc.setTexture_atIndex(Some(&rc.tile_adaptive[cur]), 0);
+        enc.setTexture_atIndex(Some(&rc.probe_filtered[cur]), 1);
         enc.setTexture_atIndex(Some(cur_guide), 2);
         enc.setTexture_atIndex(Some(cur_ids), 3);
         enc.setTexture_atIndex(Some(raw_indirect), 4);

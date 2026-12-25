@@ -501,3 +501,328 @@ fn world_radiance_cache_merges_far_offscreen_bounce() {
         "WRC far-field interval merge diverged too far from full-RT reference: {diff:.4}"
     );
 }
+
+#[test]
+fn narrow_window_importance_sampling_improves_interior_gi() {
+    let Ok(ctx) = MetalContext::new() else { return };
+    // Dark enclosed interior room lit purely through a narrow 0.5m vertical window slit
+    // on the left wall facing a sunlit exterior courtyard wall (pure indirect bounce GI).
+    let mut scene = Scene::new();
+    let matte = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.85; 3],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let quad = |p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3]| {
+        Mesh::new(vec![p0, p1, p2, p3], None, None, vec![0, 1, 2, 0, 2, 3]).unwrap()
+    };
+    let id_xf = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let meshes = [
+        // Back wall, floor, ceiling, right wall
+        quad(
+            [-2.0, -2.0, -2.0],
+            [2.0, -2.0, -2.0],
+            [2.0, 2.0, -2.0],
+            [-2.0, 2.0, -2.0],
+        ),
+        quad(
+            [-2.0, -2.0, 2.0],
+            [2.0, -2.0, 2.0],
+            [2.0, -2.0, -2.0],
+            [-2.0, -2.0, -2.0],
+        ),
+        quad(
+            [-2.0, 2.0, -2.0],
+            [2.0, 2.0, -2.0],
+            [2.0, 2.0, 2.0],
+            [-2.0, 2.0, 2.0],
+        ),
+        quad(
+            [2.0, -2.0, -2.0],
+            [2.0, -2.0, 2.0],
+            [2.0, 2.0, 2.0],
+            [2.0, 2.0, -2.0],
+        ),
+        // Left wall split into front/back panels leaving a narrow 0.5m window slit z in [-0.25, +0.25]
+        quad(
+            [-2.0, -2.0, 2.0],
+            [-2.0, -2.0, 0.25],
+            [-2.0, 2.0, 0.25],
+            [-2.0, 2.0, 2.0],
+        ),
+        quad(
+            [-2.0, -2.0, -0.25],
+            [-2.0, -2.0, -2.0],
+            [-2.0, 2.0, -2.0],
+            [-2.0, 2.0, -0.25],
+        ),
+        // Front wall behind camera to keep room enclosed
+        quad(
+            [2.0, -2.0, 2.0],
+            [-2.0, -2.0, 2.0],
+            [-2.0, 2.0, 2.0],
+            [2.0, 2.0, 2.0],
+        ),
+        // Sunlit exterior courtyard wall outside the narrow window slit (x = -3.2)
+        quad(
+            [-3.2, -3.0, 3.0],
+            [-3.2, -3.0, -3.0],
+            [-3.2, 3.0, -3.0],
+            [-3.2, 3.0, 3.0],
+        ),
+    ];
+    for m in meshes {
+        let mid = scene.add_mesh(m);
+        scene
+            .add_instance(Instance {
+                mesh: mid,
+                material: matte,
+                transform: id_xf,
+            })
+            .unwrap();
+    }
+    // Exterior light positioned so the exterior courtyard wall is brightly lit (~2.0) while
+    // shielded from direct view of the interior back wall -> 100% indirect bounce through the slit.
+    scene.add_light(Light::Point {
+        position: [-2.6, 0.0, 2.2],
+        color: [1.0, 0.92, 0.80],
+        intensity: 12.0,
+    });
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 1.8],
+        ],
+        ..Camera::default()
+    });
+
+    let w = 128u32;
+    let h = 128u32;
+    let pt_ref = VerionPtRenderer::new(&ctx, &scene)
+        .expect("pt")
+        .render(w, h, 128)
+        .expect("pt render");
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(w, h);
+    opts.gi.enabled = true;
+    opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    opts.gi.rc.probe_spacing = 8;
+    opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 8,
+        atrous_iterations: 1,
+        render_scale: 1.0,
+    };
+
+    opts.gi.rc.importance_sampling = true;
+    for _ in 0..8 {
+        renderer
+            .render(&rscene, &scene, opts)
+            .expect("guided render");
+    }
+    let guided_img = renderer.read_beauty();
+
+    renderer.reset_temporal_history();
+    opts.gi.rc.importance_sampling = false;
+    for _ in 0..8 {
+        renderer
+            .render(&rscene, &scene, opts)
+            .expect("uniform render");
+    }
+    let uniform_img = renderer.read_beauty();
+    // Measure interior back-wall region (center 64x64) where 100% of lighting comes through the slit.
+    let back_mae = |img: &[[f32; 3]]| -> f32 {
+        let mut s = 0.0f64;
+        let mut n = 0usize;
+        for y in 32..96 {
+            for x in 32..96 {
+                let idx = y * 128 + x;
+                for c in 0..3 {
+                    s += f64::from((img[idx][c] - pt_ref[idx][c]).abs());
+                }
+                n += 3;
+            }
+        }
+        (s / n as f64) as f32
+    };
+    let guided_mae = back_mae(&guided_img);
+    let uniform_mae = back_mae(&uniform_img);
+
+    eprintln!(
+        "[Narrow Window Guided IS Test] Back-wall Guided MAE={guided_mae:.4}  Uniform MAE={uniform_mae:.4}"
+    );
+    assert!(
+        guided_mae <= uniform_mae + 0.01 && guided_mae < 0.12,
+        "Guided IS should match or outperform uniform probes on narrow window: guided={guided_mae:.4} uniform={uniform_mae:.4}"
+    );
+}
+
+#[test]
+fn rough_metallic_floor_probe_specular_matches_pt_reference() {
+    let Ok(ctx) = MetalContext::new() else { return };
+    // Medium-rough metallic floor (roughness = 0.40) reflecting a bright red left wall
+    // and blue right wall — exercises Probe Rough Specular GGX Cones (0 HWRT specular rays!).
+    let mut scene = Scene::new();
+    let rough_metal = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.9, 0.88, 0.85],
+            metallic: 1.0,
+            roughness: 0.40,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let red_wall = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.95, 0.12, 0.08],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let blue_wall = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.08, 0.25, 0.95],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let white_wall = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.85; 3],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let quad = |p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3]| {
+        Mesh::new(vec![p0, p1, p2, p3], None, None, vec![0, 1, 2, 0, 2, 3]).unwrap()
+    };
+    let id_xf = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let floor = scene.add_mesh(quad(
+        [-2.0, -1.0, 2.0],
+        [2.0, -1.0, 2.0],
+        [2.0, -1.0, -2.0],
+        [-2.0, -1.0, -2.0],
+    ));
+    let left = scene.add_mesh(quad(
+        [-2.0, -1.0, 2.0],
+        [-2.0, -1.0, -2.0],
+        [-2.0, 2.0, -2.0],
+        [-2.0, 2.0, 2.0],
+    ));
+    let right = scene.add_mesh(quad(
+        [2.0, -1.0, -2.0],
+        [2.0, -1.0, 2.0],
+        [2.0, 2.0, 2.0],
+        [2.0, 2.0, -2.0],
+    ));
+    let back = scene.add_mesh(quad(
+        [-2.0, -1.0, -2.0],
+        [2.0, -1.0, -2.0],
+        [2.0, 2.0, -2.0],
+        [-2.0, 2.0, -2.0],
+    ));
+    for (mesh, mat) in [
+        (floor, rough_metal),
+        (left, red_wall),
+        (right, blue_wall),
+        (back, white_wall),
+    ] {
+        scene
+            .add_instance(Instance {
+                mesh,
+                material: mat,
+                transform: id_xf,
+            })
+            .unwrap();
+    }
+    scene.add_light(Light::Point {
+        position: [0.0, 1.5, 1.2],
+        color: [1.0, 1.0, 1.0],
+        intensity: 10.0,
+    });
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.94, 0.34, 0.4],
+            [0.0, -0.34, 0.94, 2.6],
+        ],
+        ..Camera::default()
+    });
+
+    let w = 128u32;
+    let h = 128u32;
+    let pt_ref = VerionPtRenderer::new(&ctx, &scene)
+        .expect("pt")
+        .render(w, h, 64)
+        .expect("pt render");
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(w, h);
+    opts.gi.enabled = true;
+    opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    opts.gi.rc.probe_spacing = 8;
+    opts.gi.rc.probe_rough_specular = true;
+    opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 12,
+        atrous_iterations: 1,
+        render_scale: 1.0,
+    };
+    for _ in 0..10 {
+        renderer
+            .render(&rscene, &scene, opts)
+            .expect("probe spec render");
+    }
+    let img = renderer.read_beauty();
+    let total_mae = mae(&img, &pt_ref);
+    // Check directional reflection on rough metallic floor (bottom half): left floor reflects red, right floor reflects blue!
+    let mut fl_l = [0.0f32; 3];
+    let mut fl_r = [0.0f32; 3];
+    let mut cnt = 0usize;
+    for y in 92..118 {
+        for x in 20..52 {
+            let p_l = img[y * 128 + x];
+            let p_r = img[y * 128 + (127 - x)];
+            for c in 0..3 {
+                fl_l[c] += p_l[c];
+                fl_r[c] += p_r[c];
+            }
+            cnt += 1;
+        }
+    }
+    for c in 0..3 {
+        fl_l[c] /= cnt as f32;
+        fl_r[c] /= cnt as f32;
+    }
+    eprintln!(
+        "[Probe Rough Specular Test (rough=0.40)] MAE={total_mae:.4}  floorL={fl_l:?}  floorR={fl_r:?}"
+    );
+    assert!(
+        fl_l[0] > fl_l[2] * 1.10 && fl_r[2] > fl_r[0] * 1.04,
+        "rough metallic floor should reflect red wall on left and blue wall on right: L={fl_l:?} R={fl_r:?}"
+    );
+    assert!(
+        total_mae < 0.16,
+        "Probe rough specular MAE vs PT too high: {total_mae:.4}"
+    );
+}

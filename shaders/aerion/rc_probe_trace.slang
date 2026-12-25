@@ -38,6 +38,7 @@ Texture2D<float4> curGuide;
 Texture2D<uint2> curIds;
 Texture2D<float4> prevDirect;
 Texture2D<float4> prevIndirect;
+Texture2D<float> rcProbePdf;
 StructuredBuffer<float> curMotion;
 
 RWStructuredBuffer<uint> hashKeys;
@@ -768,76 +769,113 @@ void rc_probe_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
     float centerNd = dot(centerDir, h.normal);
 
     float2 bn = rcBlueNoise2(dstCoord, frameIdx, 0u);
-    float2 octUv = (float2(ltid.xy) + lerp(float2(0.15), float2(0.85), bn)) * (1.0 / float(RC_OCT_RES));
-    float3 dir = rcOctDecode(octUv);
-    float nd = dot(dir, h.normal);
-
     float3 rad = float3(0.0);
     float hitT = 0.0;
+    float3 dir = centerDir;
+    float nd = centerNd;
 
     if (centerNd > -0.05)
     {
-        // Keep jittered grazing rays strictly above the tangent plane so they never self-intersect.
-        if (nd < 0.02)
-        {
-            dir = normalize(dir + h.normal * (0.02 - nd));
-            nd = dot(dir, h.normal);
-        }
+        bool useIs = (rcParams[8u] & 4u) != 0u;
+        float cellImp = useIs ? rcProbePdf[dstCoord] : 1.0;
+        // Radiance-Guided Structured Supersampling: concentrate 2x-4x stratified sub-cell rays
+        // strictly onto high-contrast bright apertures/windows (zero overhead on smooth rooms!).
+        uint subRays = (useIs && cellImp >= 3.2) ? 4u : ((useIs && cellImp >= 2.0) ? 2u : 1u);
+
         float3 rayOrg = h.worldPos + h.normal * max(baseCell * 0.02, 2.5e-3);
-        uint seed = probeIdx * 1973u + tid * 97u + frameIdx * 9277u + 26699u;
-
-        bool hitSS = false;
-        if (useSS && nd > 0.12)
+        bool useWrc = ((rcParams[8u] & 2u) != 0u) && (wrcParams[3u] == 0u);
+        float tSplit = 1.0e30;
+        if (useWrc)
         {
-            hitSS = screenSpaceTrace(
-                rayOrg, dir, float(lowW), float(lowH), aspect, tanHalf, baseCell, bn.x, rad, hitT);
+            float wrcBase = asfloat(wrcParams[0u]);
+            float tScale = max(asfloat(wrcParams[9u]), 1.5);
+            uint wCascade = rcWrcSelectCascade(h.worldPos, camOrg, wrcBase);
+            if (wCascade < RC_WRC_CASCADES)
+                tSplit = max(rcWrcCellSize(wrcBase, wCascade) * tScale, 1.5);
         }
-        if (!hitSS)
+
+        float3 radAcc = float3(0.0);
+        float hitAcc = 0.0;
+        for (uint sr = 0u; sr < subRays; sr++)
         {
-            // Radiance-Cascades-style near/far interval merging:
-            // Trace local interval [1e-3, t_split] via HWRT for razor-sharp contact & zero thin-wall
-            // light leak; on miss past t_split, merge seamlessly into World-Space Directional RC!
-            bool useWrc = ((rcParams[8u] & 2u) != 0u) && (wrcParams[3u] == 0u);
-            float tSplit = 1.0e30;
-            if (useWrc)
+            float2 subOff;
+            if (subRays == 4u)
             {
-                float wrcBase = asfloat(wrcParams[0u]);
-                float tScale = max(asfloat(wrcParams[9u]), 1.5);
-                uint wCascade = rcWrcSelectCascade(h.worldPos, camOrg, wrcBase);
-                if (wCascade < RC_WRC_CASCADES)
-                    tSplit = max(rcWrcCellSize(wrcBase, wCascade) * tScale, 1.5);
+                float2 qBase = float2(float(sr & 1u), float(sr >> 1u)) * 0.5;
+                float2 sBn = frac(bn + float2(float(sr) * 0.381966, float(sr) * 0.618034));
+                subOff = qBase + lerp(float2(0.08), float2(0.42), sBn);
+            }
+            else if (subRays == 2u)
+            {
+                float2 sBn = (sr == 0u) ? bn : (1.0 - bn);
+                subOff = lerp(float2(0.12), float2(0.88), sBn);
+            }
+            else
+            {
+                subOff = lerp(float2(0.15), float2(0.85), bn);
             }
 
-            bool hitLocal = false;
-            rad = traceRtProbeRay(rayOrg, dir, 1.0e-3, tSplit, camOrg, baseCell, useCache, seed, hitT, hitLocal);
-            if (!hitLocal && useWrc && tSplit < 1.0e20)
+            float2 octUv = (float2(ltid.xy) + subOff) * (1.0 / float(RC_OCT_RES));
+            float3 sDir = rcOctDecode(octUv);
+            float sNd = dot(sDir, h.normal);
+            if (sNd < 0.02)
             {
-                float3 wrcRad;
-                float wrcHit;
-                if (rcSampleWorldRadianceCache(
-                        rayOrg + dir * tSplit,
-                        dir,
-                        wrcParams,
-                        wrcClipmap,
-                        wrcProbeMeta,
-                        wrcProbeAtlas,
-                        wrcRad,
-                        wrcHit))
+                sDir = normalize(sDir + h.normal * (0.02 - sNd));
+                sNd = dot(sDir, h.normal);
+            }
+            if (sr == 0u)
+            {
+                dir = sDir;
+                nd = sNd;
+            }
+
+            uint seed = probeIdx * 1973u + tid * 97u + sr * 4099u + frameIdx * 9277u + 26699u;
+            float3 sRad = float3(0.0);
+            float sHitT = 0.0;
+            bool hitSS = false;
+            if (useSS && sNd > 0.12)
+            {
+                hitSS = screenSpaceTrace(
+                    rayOrg, sDir, float(lowW), float(lowH), aspect, tanHalf, baseCell, subOff.x, sRad, sHitT);
+            }
+            if (!hitSS)
+            {
+                // Radiance-Cascades-style near/far interval merging:
+                // Trace local interval [1e-3, t_split] via HWRT for razor-sharp contact & zero thin-wall
+                // light leak; on miss past t_split, merge seamlessly into World-Space Directional RC!
+                bool hitLocal = false;
+                sRad = traceRtProbeRay(rayOrg, sDir, 1.0e-3, tSplit, camOrg, baseCell, useCache, seed, sHitT, hitLocal);
+                if (!hitLocal && useWrc && tSplit < 1.0e20)
                 {
-                    rad = wrcRad;
-                    hitT = tSplit + wrcHit;
-                }
-                else
-                {
-                    // Cold-start / out-of-clipmap fallback: seamlessly complete the tail interval.
-                    bool hitFar = false;
-                    rad = traceRtProbeRay(rayOrg, dir, tSplit, 1.0e30, camOrg, baseCell, useCache, seed + 199u, hitT, hitFar);
+                    float3 wrcRad;
+                    float wrcHit;
+                    if (rcSampleWorldRadianceCache(
+                            rayOrg + sDir * tSplit,
+                            sDir,
+                            wrcParams,
+                            wrcClipmap,
+                            wrcProbeMeta,
+                            wrcProbeAtlas,
+                            wrcRad,
+                            wrcHit))
+                    {
+                        sRad = wrcRad;
+                        sHitT = tSplit + wrcHit;
+                    }
+                    else
+                    {
+                        bool hitFar = false;
+                        sRad = traceRtProbeRay(rayOrg, sDir, tSplit, 1.0e30, camOrg, baseCell, useCache, seed + 199u, sHitT, hitFar);
+                    }
                 }
             }
+            sRad = clampFirefly(max(sRad, float3(0.0)), maxRad * 2.0);
+            radAcc += sRad;
+            hitAcc += sHitT;
         }
-        // Soft firefly ceiling at 2x maxRad per octahedral direction so bright near-emitter walls
-        // preserve full energy through SH9 integration while rejecting extreme fireflies.
-        rad = clampFirefly(max(rad, float3(0.0)), maxRad * 2.0);
+        float invSub = 1.0 / float(subRays);
+        rad = radAcc * invSub;
+        hitT = hitAcc * invSub;
     }
 
     rcProbeRadianceOut[dstCoord] = float4(rad, hitT);

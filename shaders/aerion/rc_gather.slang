@@ -559,6 +559,48 @@ float3 shadeSpecOpaqueHit(uint instIdx, float3 hitP, float3 nOut, float3 hitN, f
     return baseRad + (1.0 - hitMetal) * hitAlb * cached;
 }
 
+float3 sampleProbeOctBilinear(uint probeIdx, uint atlasCols, float3 dir)
+{
+    uint2 origin = rcProbeAtlasOrigin(probeIdx, atlasCols);
+    float2 uv = saturate(rcOctEncode(dir));
+    float2 pos = uv * float(RC_OCT_RES) - 0.5;
+    int2 c0 = clamp(int2(floor(pos)), int2(0, 0), int2(int(RC_OCT_RES) - 1, int(RC_OCT_RES) - 1));
+    int2 c1 = min(c0 + int2(1, 1), int2(int(RC_OCT_RES) - 1, int(RC_OCT_RES) - 1));
+    float2 f = saturate(pos - float2(c0));
+    float3 s00 = rcProbeFiltered.Load(int3(int2(origin) + c0, 0)).rgb;
+    float3 s10 = rcProbeFiltered.Load(int3(int2(origin) + int2(c1.x, c0.y), 0)).rgb;
+    float3 s01 = rcProbeFiltered.Load(int3(int2(origin) + int2(c0.x, c1.y), 0)).rgb;
+    float3 s11 = rcProbeFiltered.Load(int3(int2(origin) + c1, 0)).rgb;
+    return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
+}
+
+// 4-tap GGX rough-specular cone lookup in a single Screen Probe's filtered octahedral radiance atlas.
+float3 sampleProbeGgxCone(uint probeIdx, uint atlasCols, float3 reflDir, float3 surfN, float rough)
+{
+    float3 t, b;
+    basis(reflDir, t, b);
+    // Effective GGX cone half-angle grows smoothly with roughness^2.
+    float spread = clamp(rough * rough * 0.75, 0.04, 0.55);
+    static const float2 OFFSETS[4] = {
+        float2( 0.866,  0.500),
+        float2(-0.866,  0.500),
+        float2( 0.500, -0.866),
+        float2(-0.500, -0.866)
+    };
+    float3 sum = sampleProbeOctBilinear(probeIdx, atlasCols, reflDir) * 0.40;
+    float wSum = 0.40;
+    [unroll]
+    for (uint k = 0u; k < 4u; k++)
+    {
+        float3 d = normalize(reflDir + (t * OFFSETS[k].x + b * OFFSETS[k].y) * spread);
+        if (dot(d, surfN) < 0.02)
+            d = normalize(d + surfN * (0.02 - dot(d, surfN)));
+        sum += sampleProbeOctBilinear(probeIdx, atlasCols, d) * 0.15;
+        wSum += 0.15;
+    }
+    return sum / wSum;
+}
+
 // Multi-bounce dielectric glass (with continuous Cauchy dispersion) & mirror specular chain.
 float3 traceSpecularChain(float3 curOrg, float3 curDir, float3 thr, float3 camOrg, float baseCell, bool useCache, uint seed, float lambda = -1.0, bool includeEm0 = true)
 {
@@ -787,23 +829,38 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
     float coatAtten = (multiscatter && coat > 0.0)
         ? (coatP * ggxAlbedo(woN, coatAlpha))
         : coatP;
-    bool willTraceSpec = useSpec && (rough < 0.45 || metallic > 0.25 || coat > 0.1 || transmission > 0.01);
+    bool probeRoughSpecOn = (rcParams[8u] & 8u) != 0u;
+    float effRoughGlobal = (coat > 0.35) ? min(rough, coatRough) : rough;
+    // Roughness routing:
+    // - Sharp (< 0.24), glass, or clearcoat: 100% HWRT specular chain.
+    // - Cross-fade [0.24, 0.36]: smooth blend between HWRT and Probe GGX Cone (zero seam!).
+    // - Medium-rough [0.36, 0.82] (non-glass, non-clearcoat): 100% Probe GGX Cone (0 extra HWRT rays!).
+    bool eligibleProbeSpec = useSpec && probeRoughSpecOn && (transmission < 0.01) && (coat <= 0.1) && (effRoughGlobal >= 0.24) && (effRoughGlobal < 0.82);
+    float probeSpecBlend = eligibleProbeSpec ? smoothstep(0.24, 0.36, effRoughGlobal) : 0.0;
+    bool willTraceSpec = useSpec && (probeSpecBlend < 0.999) && (rough < 0.45 || metallic > 0.25 || coat > 0.1 || transmission > 0.01);
+    bool willAnySpec = willTraceSpec || (probeSpecBlend > 0.001);
     float kD = (1.0 - metallic) * (1.0 - transmission) * (1.0 - fSelEval) * (1.0 - coatAtten);
     float3 diffBrdfWeight = kD * albedo;
-    if (!willTraceSpec && transmission < 0.01)
+    if (!willAnySpec && transmission < 0.01)
         diffBrdfWeight += float3((1.0 - metallic) * fSelEval * (1.0 - coatAtten));
 
-    // 1. Bilateral Full-Resolution Screen Probe Gather (SH9 + Bent Normal).
+    // 1. Bilateral Full-Resolution Screen Probe Gather (SH9 + Bent Normal + optional Probe GGX Cone).
     float3 indirectDiffuse = float3(0.0);
+    float3 probeRoughSpecRad = float3(0.0);
     float probeAo = 1.0;
 
-    if (any(diffBrdfWeight > float3(1.0e-3)) && giW > 1.0e-3 && volDensity <= 0.0)
+    bool needProbes = (any(diffBrdfWeight > float3(1.0e-3)) || probeSpecBlend > 0.001) && giW > 1.0e-3 && volDensity <= 0.0;
+    if (needProbes)
     {
         uint gridW = rcParams[2u];
         uint gridH = rcParams[3u];
         uint tileSize = rcParams[4u];
+        uint atlasCols = rcParams[5u];
         uint maxProbes = rcParams[6u];
         bool staticFrame = (rcParams[8u] & 64u) != 0u;
+        float3 reflDir = normalize(reflect(-wo, n));
+        if (dot(reflDir, n) < 0.02)
+            reflDir = normalize(reflDir + n * (0.02 - dot(reflDir, n)));
 
         // Subtle spatiotemporal blue-noise jitter eliminates 16x16 grid banding.
         float2 jit = staticFrame ? float2(0.0) : (rcBlueNoise2(tid.xy, frameIdx, 1u) - 0.5) * 0.5;
@@ -812,6 +869,7 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
         float2 fracP = saturate(probeCoord - float2(base0));
 
         float3 irrSum = float3(0.0);
+        float3 specConeSum = float3(0.0);
         float3 bentSum = float3(0.0);
         float wSum = 0.0;
         float bestScore = -1.0;
@@ -832,6 +890,8 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
                 if (wP > 0.01)
                 {
                     irrSum += rcEvalSh9Irradiance(rcProbeSh, exactSub, n) * wP;
+                    if (probeSpecBlend > 0.001)
+                        specConeSum += sampleProbeGgxCone(exactSub, atlasCols, reflDir, n, effRoughGlobal) * wP;
                     bentSum += rcLoadBentNormal(rcProbeSh, exactSub) * wP;
                     wSum += wP;
                 }
@@ -873,6 +933,8 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
             if (w > 1.0e-4)
             {
                 irrSum += rcEvalSh9Irradiance(rcProbeSh, pIdx, n) * w;
+                if (probeSpecBlend > 0.001)
+                    specConeSum += sampleProbeGgxCone(pIdx, atlasCols, reflDir, n, effRoughGlobal) * w;
                 bentSum += rcLoadBentNormal(rcProbeSh, pIdx) * w;
                 wSum += w;
             }
@@ -882,11 +944,15 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
         if (wSum > 1.0e-4)
         {
             irrOverPi = irrSum / wSum;
+            if (probeSpecBlend > 0.001)
+                probeRoughSpecRad = specConeSum / wSum;
             probeAo = saturate(length(bentSum / wSum) * 1.15);
         }
         else if (bestProbe != RC_INVALID_PROBE)
         {
             irrOverPi = rcEvalSh9Irradiance(rcProbeSh, bestProbe, n);
+            if (probeSpecBlend > 0.001)
+                probeRoughSpecRad = sampleProbeGgxCone(bestProbe, atlasCols, reflDir, n, effRoughGlobal);
             probeAo = saturate(length(rcLoadBentNormal(rcProbeSh, bestProbe)) * 1.15);
         }
 
@@ -895,7 +961,7 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
         // Checkerboard 1/2 sub-pixel Spatial Hash Cache deposit (alternating every frame):
         // populates 100% of visible cells with high sample weight so multi-bounce GI converges
         // rapidly within 4-8 frames at half the atomic contention of per-pixel deposits.
-        if (useCache && (((tid.x ^ tid.y) & 1u) == (frameIdx & 1u)))
+        if (useCache && any(diffBrdfWeight > float3(1.0e-3)) && (((tid.x ^ tid.y) & 1u) == (frameIdx & 1u)))
         {
             hashDeposit(p, n, camOrg, baseCell, clampedIrr);
         }
@@ -957,8 +1023,22 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
             float specAo = specBentAo < 0.999
                 ? lerp(1.0, saturate(pow(woN + specBentAo, exp2(-16.0 * effRough - 1.0)) - 1.0 + specBentAo), clamp(aoStrength * 0.65, 0.0, 1.0))
                 : 1.0;
-            addedSpec += F * specRad * specAo;
+            addedSpec += F * specRad * specAo * (1.0 - probeSpecBlend);
         }
+    }
+
+    // 3b. Probe Rough Specular GGX Cone (zero extra HWRT rays for medium-rough surfaces).
+    if (probeSpecBlend > 0.001 && giW > 1.0e-3)
+    {
+        float3 coneRad = clampFirefly(max(probeRoughSpecRad, float3(0.0)), specMaxRad);
+        float eO = multiscatter ? ggxAlbedo(woN, baseAlpha) : 1.0;
+        float3 fMetalCone = schlick(albedo, woN) * (multiscatter ? (eO + albedo * (1.0 - eO)) : 1.0);
+        float3 fDielCone = float3(fresnelDielectric(woN, ior) * eO);
+        float3 fCone = lerp(fDielCone, fMetalCone, metallic) * (1.0 - coatAtten);
+        float specAo = specBentAo < 0.999
+            ? lerp(1.0, saturate(pow(woN + specBentAo, exp2(-16.0 * effRoughGlobal - 1.0)) - 1.0 + specBentAo), clamp(aoStrength * 0.65, 0.0, 1.0))
+            : 1.0;
+        addedSpec += fCone * coneRad * specAo * probeSpecBlend;
     }
 
     if (transmission > 0.001 && metallic < 0.999)
