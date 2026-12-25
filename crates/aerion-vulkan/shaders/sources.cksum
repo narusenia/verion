@@ -3,8 +3,8 @@ shaders/aerion/gi_cache_resolve.slang 1408122341 2820
 shaders/aerion/gi_trace.slang 1157106538 63695
 shaders/aerion/hiz_downsample.slang 1463717020 5461
 shaders/aerion/rc_gather_spec.slang 501084305 42568
-shaders/aerion/rc_gather.slang 3775884108 23977
-shaders/aerion/rc_probe_filter.slang 1844635215 7627
+shaders/aerion/rc_gather.slang 3564306208 25672
+shaders/aerion/rc_probe_filter.slang 3851803033 8555
 shaders/aerion/rc_probe_pdf.slang 757762413 6133
 shaders/aerion/rc_probe_place.slang 1527325918 7941
 shaders/aerion/rc_probe_sh.slang 957154204 4964

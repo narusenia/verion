@@ -232,10 +232,14 @@ float3 sampleProbeOctBilinear(uint probeIdx, uint atlasCols, float3 dir)
 }
 
 // 4-tap GGX rough-specular cone lookup in a single Screen Probe's filtered octahedral radiance atlas.
-float3 sampleProbeGgxCone(uint probeIdx, uint atlasCols, float3 reflDir, float3 surfN, float rough)
+float3 sampleProbeGgxCone(uint probeIdx, uint atlasCols, float3 reflDir, float3 surfN, float3 probeN, float rough)
 {
+    float3 baseD = reflDir;
+    float pDot = dot(baseD, probeN);
+    if (pDot < 0.05)
+        baseD = normalize(baseD + probeN * (0.05 - pDot));
     float3 t, b;
-    basis(reflDir, t, b);
+    basis(baseD, t, b);
     float spread = clamp(rough * rough * 0.75, 0.04, 0.55);
     static const float2 OFFSETS[4] = {
         float2( 0.866,  0.500),
@@ -243,14 +247,17 @@ float3 sampleProbeGgxCone(uint probeIdx, uint atlasCols, float3 reflDir, float3 
         float2( 0.500, -0.866),
         float2(-0.500, -0.866)
     };
-    float3 sum = sampleProbeOctBilinear(probeIdx, atlasCols, reflDir) * 0.40;
+    float3 sum = sampleProbeOctBilinear(probeIdx, atlasCols, baseD) * 0.40;
     float wSum = 0.40;
     [unroll]
     for (uint k = 0u; k < 4u; k++)
     {
-        float3 d = normalize(reflDir + (t * OFFSETS[k].x + b * OFFSETS[k].y) * spread);
+        float3 d = normalize(baseD + (t * OFFSETS[k].x + b * OFFSETS[k].y) * spread);
         if (dot(d, surfN) < 0.02)
             d = normalize(d + surfN * (0.02 - dot(d, surfN)));
+        float dp = dot(d, probeN);
+        if (dp < 0.05)
+            d = normalize(d + probeN * (0.05 - dp));
         sum += sampleProbeOctBilinear(probeIdx, atlasCols, d) * 0.15;
         wSum += 0.15;
     }
@@ -395,7 +402,8 @@ void rc_gather(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint3 tid 
         float wSum = 0.0;
         float bestScore = -1.0;
         uint bestProbe = RC_INVALID_PROBE;
-        float planeTol = max(0.03 * depth, 0.025);
+        float3 bestProbeN = n;
+        float planeTol = max(0.05 * depth, 0.04);
 
         uint2 subCoord = min(tid.xy / max(tileSize / 2u, 1u), uint2(gridW * 2u - 1u, gridH * 2u - 1u));
         uint exactSub = rcTileAdaptive[subCoord];
@@ -406,9 +414,16 @@ void rc_gather(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint3 tid 
             {
                 float pDist = abs(dot(n, ah.worldPos - p));
                 float nDot = saturate(dot(n, ah.normal));
-                float nDot2 = nDot * nDot;
-                float wP = exp(-pDist / max(planeTol, 1.0e-3)) * (nDot2 * nDot2) * 2.0;
-                if (wP > 0.01)
+                float instMatch = (ah.instId == ids.x) ? 4.0 : 0.25;
+                float wGeom = exp(-pDist / max(planeTol, 1.0e-3)) * (nDot * nDot) * instMatch;
+                float wP = wGeom * 1.5;
+                if (nDot > 0.08 && wGeom > bestScore)
+                {
+                    bestScore = wGeom;
+                    bestProbe = exactSub;
+                    bestProbeN = ah.normal;
+                }
+                if (nDot > 0.08 && wP > 0.02)
                 {
                     float3 pIrr, pBent, pDom;
                     rcEvalSh9Packed4(rcProbeSh, exactSub, shW, needStylizeGuide, pIrr, pBent, pDom);
@@ -417,11 +432,9 @@ void rc_gather(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint3 tid 
                     if (needStylizeGuide)
                         domDirSum += pDom * wP;
                     if (probeSpecBlend > 0.001)
-                        specConeSum += sampleProbeGgxCone(exactSub, atlasCols, reflDir, n, effRoughGlobal) * wP;
+                        specConeSum += sampleProbeGgxCone(exactSub, atlasCols, reflDir, n, ah.normal, effRoughGlobal) * wP;
                     wSum += wP;
                 }
-                bestScore = wP;
-                bestProbe = exactSub;
             }
         }
 
@@ -430,29 +443,53 @@ void rc_gather(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint3 tid 
         {
             int2 tc = clamp(base0 + int2(int(c & 1u), int(c >> 1u)), int2(0, 0), int2(int(gridW) - 1, int(gridH) - 1));
             float bw = ((c & 1u) != 0u ? fracP.x : (1.0 - fracP.x)) * ((c >> 1u) != 0u ? fracP.y : (1.0 - fracP.y));
-            uint pIdx = uint(tc.y) * gridW + uint(tc.x);
+            uint baseIdx = uint(tc.y) * gridW + uint(tc.x);
+
+            // Evaluate BOTH the base probe and the closest adaptive sub-probe, keeping whichever
+            // fits this pixel's surface better (never discard a matching base probe on silhouettes!).
+            uint pIdx = baseIdx;
+            RcProbeHeader ph = rcLoadProbeHeader(rcProbeHeaders, baseIdx);
+            float bestCornerGeom = -1.0;
+            if ((ph.flags & 1u) != 0u)
+            {
+                float pDist = abs(dot(n, ph.worldPos - p));
+                float nDot = saturate(dot(n, ph.normal));
+                float instMatch = (ph.instId == ids.x) ? 4.0 : 0.25;
+                bestCornerGeom = (nDot > 0.05) ? (exp(-pDist / max(planeTol, 1.0e-3)) * (nDot * nDot) * instMatch) : 0.0;
+            }
 
             uint2 sc = min(uint2(tc) * 2u + uint2(tid.x >= uint(tc.x) * tileSize + tileSize / 2u ? 1u : 0u,
                                                  tid.y >= uint(tc.y) * tileSize + tileSize / 2u ? 1u : 0u),
                            uint2(gridW * 2u - 1u, gridH * 2u - 1u));
             uint subIdx = rcTileAdaptive[sc];
-            if (subIdx != RC_INVALID_PROBE && subIdx < maxProbes)
-                pIdx = subIdx;
+            if (subIdx != RC_INVALID_PROBE && subIdx != baseIdx && subIdx < maxProbes)
+            {
+                RcProbeHeader sh = rcLoadProbeHeader(rcProbeHeaders, subIdx);
+                if ((sh.flags & 1u) != 0u)
+                {
+                    float sDist = abs(dot(n, sh.worldPos - p));
+                    float sDot = saturate(dot(n, sh.normal));
+                    float sInst = (sh.instId == ids.x) ? 4.0 : 0.25;
+                    float sGeom = (sDot > 0.05) ? (exp(-sDist / max(planeTol, 1.0e-3)) * (sDot * sDot) * sInst) : 0.0;
+                    if (sGeom > bestCornerGeom)
+                    {
+                        bestCornerGeom = sGeom;
+                        pIdx = subIdx;
+                        ph = sh;
+                    }
+                }
+            }
 
-            RcProbeHeader ph = rcLoadProbeHeader(rcProbeHeaders, pIdx);
-            if ((ph.flags & 1u) == 0u)
+            if (bestCornerGeom < 0.0)
                 continue;
 
-            float pDist = abs(dot(n, ph.worldPos - p));
-            float nDot = saturate(dot(n, ph.normal));
-            float nDot2 = nDot * nDot;
-            float instBonus = (ph.instId == ids.x) ? 1.25 : 1.0;
-            float wGeom = exp(-pDist / max(planeTol, 1.0e-3)) * (nDot2 * nDot2) * instBonus;
+            float wGeom = bestCornerGeom;
             float w = bw * wGeom;
             if (wGeom > bestScore)
             {
                 bestScore = wGeom;
                 bestProbe = pIdx;
+                bestProbeN = ph.normal;
             }
             if (w > 1.0e-4)
             {
@@ -463,7 +500,7 @@ void rc_gather(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint3 tid 
                 if (needStylizeGuide)
                     domDirSum += pDom * w;
                 if (probeSpecBlend > 0.001)
-                    specConeSum += sampleProbeGgxCone(pIdx, atlasCols, reflDir, n, effRoughGlobal) * w;
+                    specConeSum += sampleProbeGgxCone(pIdx, atlasCols, reflDir, n, ph.normal, effRoughGlobal) * w;
                 wSum += w;
             }
         }
@@ -487,7 +524,7 @@ void rc_gather(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint3 tid 
             float3 pBent, pDom;
             rcEvalSh9Packed4(rcProbeSh, bestProbe, shW, needStylizeGuide, irrOverPi, pBent, pDom);
             if (probeSpecBlend > 0.001)
-                probeRoughSpecRad = sampleProbeGgxCone(bestProbe, atlasCols, reflDir, n, effRoughGlobal);
+                probeRoughSpecRad = sampleProbeGgxCone(bestProbe, atlasCols, reflDir, n, bestProbeN, effRoughGlobal);
             probeAo = saturate(length(pBent) * 1.15);
             if (needStylizeGuide)
                 probeDomDir = pDom;

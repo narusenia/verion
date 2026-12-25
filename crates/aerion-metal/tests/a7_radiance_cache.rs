@@ -1163,3 +1163,119 @@ fn backlit_sss_in_aerion_rc_matches_a4_parity() {
         "Aerion RC backlit SSS should match A4 parity: RC={rc_c:?} A4={a4_c:?}"
     );
 }
+
+#[test]
+fn curved_sphere_silhouette_has_no_black_probe_notches() {
+    use verion_gpu::{Accumulation, RayTracingBackend};
+    let _guard = GPU_BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(ctx) = MetalContext::new() else { return };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/toon_compare.gltf");
+    let mut scene = load_gltf_in(&path, ColorSpace::LinearRec709)
+        .expect("load toon_compare")
+        .scene;
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.866, 0.5, 1.9],
+            [0.0, -0.5, 0.866, 3.2],
+        ],
+        vertical_fov: 38.0_f32.to_radians(),
+        ..Camera::default()
+    });
+    let (w, h) = (256u32, 160u32);
+
+    let verion_r = verion_gpu_metal::Renderer::new(&ctx, &scene).expect("pt");
+    let mut acc = verion_r.new_accumulation(w, h, false).expect("acc");
+    verion_r.accumulate(&mut acc, 32).expect("32spp");
+    let pt_ref = acc.mean();
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(w, h);
+    opts.gi.enabled = true;
+    opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 16,
+        atrous_iterations: 1,
+        render_scale: 1.0,
+    };
+    for _ in 0..8 {
+        renderer.render(&rscene, &scene, opts).expect("rc render");
+    }
+    let rc_img = renderer.read_beauty();
+    let (_, aov) = renderer.read_aovs().expect("rc aovs");
+
+    // Check sphere silhouette pixels (material_id in 1..=5, adjacent to floor material_id == 6):
+    // must never drop into black probe-mismatch notches compared to Verion PT.
+    let mut rim_max_drop = 0.0f32;
+    let mut rim_dark_outliers = 0usize;
+    let mut rim_total = 0usize;
+    let wu = w as usize;
+    let hu = h as usize;
+    for y in 1..hu - 1 {
+        for x in 1..wu - 1 {
+            let idx = y * wu + x;
+            let mid = aov.material_id[idx];
+            if !(1..=5).contains(&mid) {
+                continue;
+            }
+            let near_floor = [idx - 1, idx + 1, idx - wu, idx + wu]
+                .into_iter()
+                .any(|n| aov.material_id[n] == 6);
+            if !near_floor {
+                continue;
+            }
+            rim_total += 1;
+            let pt_l = 0.2126 * pt_ref[idx][0] + 0.7152 * pt_ref[idx][1] + 0.0722 * pt_ref[idx][2];
+            let rc_l = 0.2126 * rc_img[idx][0] + 0.7152 * rc_img[idx][1] + 0.0722 * rc_img[idx][2];
+            let drop = pt_l - rc_l;
+            if drop > rim_max_drop {
+                rim_max_drop = drop;
+            }
+            if pt_l > 0.12 && rc_l < pt_l * 0.25 {
+                rim_dark_outliers += 1;
+            }
+        }
+    }
+    let overall_mae: f32 = rc_img
+        .iter()
+        .zip(&pt_ref)
+        .map(|(a, b)| {
+            ((a[0].min(2.0) - b[0].min(2.0)).abs()
+                + (a[1].min(2.0) - b[1].min(2.0)).abs()
+                + (a[2].min(2.0) - b[2].min(2.0)).abs())
+                / 3.0
+        })
+        .sum::<f32>()
+        / rc_img.len() as f32;
+    eprintln!(
+        "[Curved Sphere Silhouette Test] rim_px={rim_total} dark_outliers={rim_dark_outliers} max_drop={rim_max_drop:.4} overall_mae={overall_mae:.4}"
+    );
+    assert!(rim_total > 100, "expected sphere silhouette pixels");
+    assert_eq!(
+        rim_dark_outliers, 0,
+        "sphere silhouette had {rim_dark_outliers} black probe-mismatch notches!"
+    );
+    assert!(
+        overall_mae < 0.04,
+        "curved sphere scene MAE vs Verion PT too high: {overall_mae:.4}"
+    );
+
+    // Also verify process-wide Metal pipeline cache: creating a brand-new `AerionRenderer` and
+    // rendering a frame (simulating a Blender/DCC scene rebuild) must not recompile shaders.
+    let t0 = std::time::Instant::now();
+    let mut rebuilt = AerionRenderer::new(&ctx).expect("rebuilt renderer");
+    rebuilt
+        .render(&rscene, &scene, opts)
+        .expect("rebuilt frame");
+    let rebuild_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    eprintln!(
+        "[Pipeline Cache Rebuild Test] new AerionRenderer + first RC frame = {rebuild_ms:.2} ms"
+    );
+    assert!(
+        rebuild_ms < 250.0,
+        "AerionRenderer rebuild took {rebuild_ms:.2} ms (pipeline cache miss?)"
+    );
+}

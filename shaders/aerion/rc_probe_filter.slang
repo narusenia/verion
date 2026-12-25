@@ -18,6 +18,11 @@ StructuredBuffer<float> curMotion;       // screen-space motion (prev_px - cur_p
 
 RWTexture2D<float4> rcProbeFilteredOut;  // filtered octahedral radiance + hitT
 
+groupshared float3 gsRad[64];
+groupshared float gsHit[64];
+groupshared float3 gsSumR[64];
+groupshared float gsSumW[64];
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void rc_probe_filter(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
@@ -27,6 +32,7 @@ void rc_probe_filter(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
     if (probeIdx >= maxProbes)
         return;
 
+    uint tid = ltid.y * 8u + ltid.x;
     uint atlasCols = rcParams[5u];
     uint2 dstCoord = rcProbeAtlasOrigin(probeIdx, atlasCols) + ltid.xy;
 
@@ -39,14 +45,13 @@ void rc_probe_filter(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
 
     float2 octUv = (float2(ltid.xy) + 0.5) * (1.0 / float(RC_OCT_RES));
     float3 dir = rcOctDecode(octUv);
+    float nd = dot(dir, h.normal);
+    bool isUpper = (nd >= -0.10);
 
-    // Back-hemisphere cells stay zero (filled smoothly in rc_probe_sh).
-    if (dot(dir, h.normal) < -0.10)
+    float3 filteredRad = float3(0.0);
+    float filteredHit = 0.0;
+    if (isUpper)
     {
-        rcProbeFilteredOut[dstCoord] = float4(0.0);
-        return;
-    }
-
     float4 center = rcProbeRadiance[dstCoord];
     float3 radSum = center.rgb;
     float3 radSqSum = center.rgb * center.rgb;
@@ -134,10 +139,10 @@ void rc_probe_filter(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
         }
     }
 
-    float3 filteredRad = radSum / wSum;
+    filteredRad = radSum / wSum;
     float3 m2 = radSqSum / wSum;
     float3 sigma = sqrt(max(m2 - filteredRad * filteredRad, float3(0.0)));
-    float filteredHit = hitSum / wSum;
+    filteredHit = hitSum / wSum;
 
     // Temporal probe radiance accumulation via screen-space motion reprojection.
     if (hasPrev && !clearCache && h.pixel.x < lowW && h.pixel.y < lowH)
@@ -183,6 +188,29 @@ void rc_probe_filter(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
             }
         }
     }
+    } // if (isUpper)
 
-    rcProbeFilteredOut[dstCoord] = float4(max(filteredRad, float3(0.0)), filteredHit);
+    // Extrapolate cosine-weighted upper-hemisphere average into lower-hemisphere texels so
+    // bilinear rough-specular GGX cone lookups on curved silhouettes never sample untraced black.
+    float dOmega = rcOctCellSolidAngle(octUv);
+    float wUp = (nd > 0.0) ? (nd * dOmega) : 0.0;
+    gsRad[tid] = max(filteredRad, float3(0.0));
+    gsHit[tid] = filteredHit;
+    gsSumR[tid] = gsRad[tid] * wUp;
+    gsSumW[tid] = wUp;
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint s = 32u; s > 0u; s >>= 1u)
+    {
+        if (tid < s)
+        {
+            gsSumR[tid] += gsSumR[tid + s];
+            gsSumW[tid] += gsSumW[tid + s];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+
+    float3 hemiAvg = gsSumR[0] / max(gsSumW[0], 1.0e-5);
+    float3 outRad = isUpper ? gsRad[tid] : hemiAvg;
+    rcProbeFilteredOut[dstCoord] = float4(outRad, isUpper ? gsHit[tid] : 0.0);
 }
