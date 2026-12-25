@@ -6,9 +6,9 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLArgumentEncoder, MTLBuffer, MTLCommandEncoder, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLDevice, MTLFunction, MTLLibrary, MTLPixelFormat,
-    MTLResourceOptions, MTLResourceUsage, MTLSize, MTLStorageMode, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLComputePipelineState, MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues,
+    MTLLibrary, MTLPixelFormat, MTLResourceOptions, MTLResourceUsage, MTLSize, MTLStorageMode,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
 use crate::{Error, MetalContext, MetalRenderScene, Obj, PassContext, upload_shared};
@@ -24,6 +24,7 @@ const RC_PROBE_TRACE_MSL: &str = include_str!("../shaders/rc_probe_trace.metal")
 const RC_PROBE_FILTER_MSL: &str = include_str!("../shaders/rc_probe_filter.metal");
 const RC_PROBE_SH_MSL: &str = include_str!("../shaders/rc_probe_sh.metal");
 const RC_GATHER_MSL: &str = include_str!("../shaders/rc_gather.metal");
+const RC_GATHER_SPEC_MSL: &str = include_str!("../shaders/rc_gather_spec.metal");
 const RC_SHARC_RESOLVE_MSL: &str = include_str!("../shaders/rc_sharc_resolve.metal");
 
 const RC_OCT_RES: u32 = 8;
@@ -49,11 +50,13 @@ pub(crate) struct RcPipelines {
     filter: Obj<dyn MTLComputePipelineState>,
     sh: Obj<dyn MTLComputePipelineState>,
     gather: Obj<dyn MTLComputePipelineState>,
-    gather_tex_enc: Obj<dyn MTLArgumentEncoder>,
+    gather_spec_opaque: Obj<dyn MTLComputePipelineState>,
+    gather_spec_trans: Obj<dyn MTLComputePipelineState>,
+    gather_spec_tex_enc: Obj<dyn MTLArgumentEncoder>,
     sharc_resolve: Obj<dyn MTLComputePipelineState>,
     world_trace_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     trace_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
-    gather_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
+    gather_spec_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
 }
 
 fn compile_compute(
@@ -113,8 +116,40 @@ impl RcPipelines {
             compile_compute_with_tex_heap(ctx, RC_PROBE_TRACE_MSL, "rc_probe_trace")?;
         let filter = compile_compute(ctx, RC_PROBE_FILTER_MSL, "rc_probe_filter")?;
         let sh = compile_compute(ctx, RC_PROBE_SH_MSL, "rc_probe_sh")?;
-        let (gather, gather_tex_enc) =
-            compile_compute_with_tex_heap(ctx, RC_GATHER_MSL, "rc_gather")?;
+        let gather = compile_compute(ctx, RC_GATHER_MSL, "rc_gather")?;
+        let gs_lib = ctx
+            .device()
+            .newLibraryWithSource_options_error(&NSString::from_str(RC_GATHER_SPEC_MSL), None)
+            .map_err(|e| Error::Shader(format!("rc_gather_spec: {e}")))?;
+        let make_gs_fn = |has_trans: bool| -> Result<Obj<dyn MTLFunction>, Error> {
+            let fcv = MTLFunctionConstantValues::new();
+            // SAFETY: function constant 0 is `bool hasTranslucentCompiled` in `rc_gather_spec.metal`.
+            unsafe {
+                fcv.setConstantValue_type_atIndex(
+                    NonNull::from(&has_trans).cast(),
+                    MTLDataType::Bool,
+                    0,
+                );
+            }
+            gs_lib
+                .newFunctionWithName_constantValues_error(
+                    &NSString::from_str("rc_gather_spec"),
+                    &fcv,
+                )
+                .map_err(|e| Error::Shader(format!("rc_gather_spec fn: {e}")))
+        };
+        let gs_fn_trans = make_gs_fn(true)?;
+        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
+        let gather_spec_tex_enc = unsafe { gs_fn_trans.newArgumentEncoderWithBufferIndex(0) };
+        let gather_spec_trans = ctx
+            .device()
+            .newComputePipelineStateWithFunction_error(&gs_fn_trans)
+            .map_err(|e| Error::Shader(format!("rc_gather_spec trans PSO: {e}")))?;
+        let gs_fn_opaque = make_gs_fn(false)?;
+        let gather_spec_opaque = ctx
+            .device()
+            .newComputePipelineStateWithFunction_error(&gs_fn_opaque)
+            .map_err(|e| Error::Shader(format!("rc_gather_spec opaque PSO: {e}")))?;
         let sharc_resolve = compile_compute(ctx, RC_SHARC_RESOLVE_MSL, "rc_sharc_resolve")?;
         Ok(Self {
             restir_init,
@@ -130,11 +165,13 @@ impl RcPipelines {
             filter,
             sh,
             gather,
-            gather_tex_enc,
+            gather_spec_opaque,
+            gather_spec_trans,
+            gather_spec_tex_enc,
             sharc_resolve,
             world_trace_tex_cache: None,
             trace_tex_cache: None,
-            gather_tex_cache: None,
+            gather_spec_tex_cache: None,
         })
     }
 
@@ -161,14 +198,14 @@ impl RcPipelines {
             self.trace_tex_cache = Some((rev, arg));
         }
         if self
-            .gather_tex_cache
+            .gather_spec_tex_cache
             .as_ref()
             .is_none_or(|(r, _)| *r != rev)
         {
             let arg = rscene
                 .textures()
-                .encode_argument_buffer(ctx, &self.gather_tex_enc)?;
-            self.gather_tex_cache = Some((rev, arg));
+                .encode_argument_buffer(ctx, &self.gather_spec_tex_enc)?;
+            self.gather_spec_tex_cache = Some((rev, arg));
         }
         Ok(())
     }
@@ -185,8 +222,12 @@ impl RcPipelines {
         &self.trace_tex_cache.as_ref().expect("trace tex arg").1
     }
 
-    fn gather_tex_arg(&self) -> &ProtocolObject<dyn MTLBuffer> {
-        &self.gather_tex_cache.as_ref().expect("gather tex arg").1
+    fn gather_spec_tex_arg(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self
+            .gather_spec_tex_cache
+            .as_ref()
+            .expect("gather spec tex arg")
+            .1
     }
 }
 
@@ -235,6 +276,7 @@ pub(crate) struct RcResources {
     pub probe_filtered: [Obj<dyn MTLTexture>; 2],
     pub probe_sh: Obj<dyn MTLBuffer>,
     pub stylize_guide: Obj<dyn MTLTexture>,
+    pub spec_tile_list: Obj<dyn MTLBuffer>,
     // Phase 2: World-Space Directional Radiance Cache (WRC) + SHaRC v2 directional buffers.
     pub wrc_clipmap: Obj<dyn MTLBuffer>,
     pub wrc_probe_meta: Obj<dyn MTLBuffer>,
@@ -290,6 +332,11 @@ impl RcResources {
         ];
         let probe_sh = alloc_private(ctx, sh_bytes)?;
         let stylize_guide = alloc_tex(ctx, MTLPixelFormat::RGBA16Float, low_w, low_h)?;
+        let spec_tiles = (low_w.max(1).div_ceil(8) as usize) * (low_h.max(1).div_ceil(8) as usize);
+        let mut init_spec_tiles = vec![0u32; 4 + spec_tiles];
+        init_spec_tiles[1] = 1;
+        init_spec_tiles[2] = 1;
+        let spec_tile_list = upload_shared(ctx, &init_spec_tiles)?;
 
         let wrc_clipmap = alloc_private(
             ctx,
@@ -338,6 +385,7 @@ impl RcResources {
             probe_filtered,
             probe_sh,
             stylize_guide,
+            spec_tile_list,
             wrc_clipmap,
             wrc_probe_meta,
             wrc_update_queue,
@@ -379,6 +427,12 @@ impl RcResources {
             if reset_wrc_cursor {
                 *qptr.add(3) = 0;
             }
+
+            let sptr = self.spec_tile_list.contents().as_ptr().cast::<u32>();
+            *sptr.add(0) = 0;
+            *sptr.add(1) = 1;
+            *sptr.add(2) = 1;
+            *sptr.add(3) = 0;
         }
     }
 
@@ -949,7 +1003,6 @@ pub(crate) fn encode_gather(
     rc_params: &ProtocolObject<dyn MTLBuffer>,
     hash_keys: &ProtocolObject<dyn MTLBuffer>,
     hash_accum: &ProtocolObject<dyn MTLBuffer>,
-    hash_radiance: &ProtocolObject<dyn MTLBuffer>,
     raw_beauty: &ProtocolObject<dyn MTLBuffer>,
     raw_lighting: &ProtocolObject<dyn MTLBuffer>,
     low_w: u32,
@@ -958,7 +1011,7 @@ pub(crate) fn encode_gather(
     let cur = rc.cur_slot();
     let enc = pass.compute_encoder()?;
     enc.setComputePipelineState(&pipes.gather);
-    // SAFETY: texture(0..6) and buffer(0..21) match `rc_gather.metal`.
+    // SAFETY: texture(0..6) and buffer(0..10) match `rc_gather.metal` (RayQuery-free).
     unsafe {
         enc.setTexture_atIndex(Some(&rc.tile_adaptive[cur]), 0);
         enc.setTexture_atIndex(Some(&rc.probe_filtered[cur]), 1);
@@ -968,7 +1021,69 @@ pub(crate) fn encode_gather(
         enc.setTexture_atIndex(Some(raw_spec), 5);
         enc.setTexture_atIndex(Some(&rc.stylize_guide), 6);
 
-        enc.setBuffer_offset_atIndex(Some(pipes.gather_tex_arg()), 0, 0);
+        enc.setBuffer_offset_atIndex(Some(rscene.materials()), 0, 0);
+        enc.setBuffer_offset_atIndex(Some(rscene.lights()), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(albedo_depth), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(gi_params), 0, 3);
+        enc.setBuffer_offset_atIndex(Some(rc_params), 0, 4);
+        enc.setBuffer_offset_atIndex(Some(&rc.headers[cur]), 0, 5);
+        enc.setBuffer_offset_atIndex(Some(&rc.probe_sh), 0, 6);
+        enc.setBuffer_offset_atIndex(Some(hash_keys), 0, 7);
+        enc.setBuffer_offset_atIndex(Some(hash_accum), 0, 8);
+        enc.setBuffer_offset_atIndex(Some(raw_beauty), 0, 9);
+        enc.setBuffer_offset_atIndex(Some(raw_lighting), 0, 10);
+        enc.setBuffer_offset_atIndex(Some(&rc.spec_tile_list), 0, 11);
+    }
+    enc.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize {
+            width: low_w.div_ceil(8) as usize,
+            height: low_h.div_ceil(8) as usize,
+            depth: 1,
+        },
+        MTLSize {
+            width: 8,
+            height: 8,
+            depth: 1,
+        },
+    );
+    enc.endEncoding();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_gather_spec(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    rscene: &MetalRenderScene,
+    cur_guide: &ProtocolObject<dyn MTLTexture>,
+    cur_ids: &ProtocolObject<dyn MTLTexture>,
+    raw_indirect: &ProtocolObject<dyn MTLTexture>,
+    raw_spec: &ProtocolObject<dyn MTLTexture>,
+    albedo_depth: &ProtocolObject<dyn MTLBuffer>,
+    gi_params: &ProtocolObject<dyn MTLBuffer>,
+    rc_params: &ProtocolObject<dyn MTLBuffer>,
+    hash_keys: &ProtocolObject<dyn MTLBuffer>,
+    hash_accum: &ProtocolObject<dyn MTLBuffer>,
+    hash_radiance: &ProtocolObject<dyn MTLBuffer>,
+    raw_beauty: &ProtocolObject<dyn MTLBuffer>,
+    raw_lighting: &ProtocolObject<dyn MTLBuffer>,
+) -> Result<(), Error> {
+    let enc = pass.compute_encoder()?;
+    let pipe = if rscene.info().has_translucent {
+        &pipes.gather_spec_trans
+    } else {
+        &pipes.gather_spec_opaque
+    };
+    enc.setComputePipelineState(pipe);
+    // SAFETY: texture(0..3) and buffer(0..20) match `rc_gather_spec.metal`.
+    unsafe {
+        enc.setTexture_atIndex(Some(cur_guide), 0);
+        enc.setTexture_atIndex(Some(cur_ids), 1);
+        enc.setTexture_atIndex(Some(raw_indirect), 2);
+        enc.setTexture_atIndex(Some(raw_spec), 3);
+
+        enc.setBuffer_offset_atIndex(Some(pipes.gather_spec_tex_arg()), 0, 0);
         enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 1);
         enc.setBuffer_offset_atIndex(Some(rscene.positions()), 0, 2);
         enc.setBuffer_offset_atIndex(Some(rscene.indices()), 0, 3);
@@ -983,31 +1098,29 @@ pub(crate) fn encode_gather(
         enc.setBuffer_offset_atIndex(Some(albedo_depth), 0, 12);
         enc.setBuffer_offset_atIndex(Some(gi_params), 0, 13);
         enc.setBuffer_offset_atIndex(Some(rc_params), 0, 14);
-        enc.setBuffer_offset_atIndex(Some(&rc.headers[cur]), 0, 15);
-        enc.setBuffer_offset_atIndex(Some(&rc.probe_sh), 0, 16);
-        enc.setBuffer_offset_atIndex(Some(hash_keys), 0, 17);
-        enc.setBuffer_offset_atIndex(Some(hash_accum), 0, 18);
-        enc.setBuffer_offset_atIndex(Some(hash_radiance), 0, 19);
-        enc.setBuffer_offset_atIndex(Some(raw_beauty), 0, 20);
-        enc.setBuffer_offset_atIndex(Some(raw_lighting), 0, 21);
+        enc.setBuffer_offset_atIndex(Some(hash_keys), 0, 15);
+        enc.setBuffer_offset_atIndex(Some(hash_accum), 0, 16);
+        enc.setBuffer_offset_atIndex(Some(hash_radiance), 0, 17);
+        enc.setBuffer_offset_atIndex(Some(raw_beauty), 0, 18);
+        enc.setBuffer_offset_atIndex(Some(raw_lighting), 0, 19);
+        enc.setBuffer_offset_atIndex(Some(&rc.spec_tile_list), 0, 20);
     }
     rscene.textures().use_resources(&enc);
     for blas in rscene.tlas().blases() {
         enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
     }
-    let _ = NonNull::<u8>::dangling();
-    enc.dispatchThreadgroups_threadsPerThreadgroup(
-        MTLSize {
-            width: low_w.div_ceil(8) as usize,
-            height: low_h.div_ceil(8) as usize,
-            depth: 1,
-        },
-        MTLSize {
-            width: 8,
-            height: 8,
-            depth: 1,
-        },
-    );
+    // SAFETY: `spec_tile_list[0..3]` holds `[activeSpecTiles, 1, 1]` populated by `rc_gather`.
+    unsafe {
+        enc.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+            &rc.spec_tile_list,
+            0,
+            MTLSize {
+                width: 8,
+                height: 8,
+                depth: 1,
+            },
+        );
+    }
     enc.endEncoding();
     Ok(())
 }

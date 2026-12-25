@@ -90,6 +90,7 @@ struct FrameGraph {
     p_rc_filter: Option<PassId>,
     p_rc_sh: Option<PassId>,
     p_rc_gather: Option<PassId>,
+    p_rc_gather_spec: Option<PassId>,
     p_gi_cache: Option<PassId>,
     p_temporal: Option<PassId>,
     p_atrous: Option<PassId>,
@@ -903,7 +904,8 @@ impl AerionRenderer {
                 | (u32::from(opts.gi.rc.probe_rough_specular) << 3)
                 | (u32::from(rc.has_prev && !clear_gi) << 4)
                 | (u32::from(clear_gi) << 5)
-                | (u32::from(static_frame) << 6);
+                | (u32::from(static_frame) << 6)
+                | (u32::from(opts.stylized) << 7);
             let rp = rc.build_params(
                 self.frame_index,
                 rc_flags,
@@ -1580,11 +1582,37 @@ impl AerionRenderer {
                     rbuf,
                     &cache.keys,
                     &cache.accum,
-                    &cache.radiance,
                     &outs.raw_beauty,
                     &outs.raw_lighting,
                     low_w,
                     low_h,
+                )?;
+            } else if Some(pass.pass_id) == fg.p_rc_gather_spec {
+                let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
+                let gp = gi_params.ok_or(Error::Resource("gi params"))?;
+                let rp = rc_params.ok_or(Error::Resource("rc params"))?;
+                let gbuf = pass.push_storage(&gp, "rc gather_spec gi params")?;
+                let rbuf = pass.push_storage(&rp, "rc gather_spec rc params")?;
+                let cur = &outs.slots[cur_slot];
+                crate::rc::encode_gather_spec(
+                    pass,
+                    pipes,
+                    rc,
+                    rscene,
+                    &cur.gbuf.tex_guide,
+                    &cur.gbuf.tex_ids,
+                    &outs.raw_indirect,
+                    &outs.raw_spec,
+                    &cur.gbuf.albedo_depth,
+                    gbuf,
+                    rbuf,
+                    &cache.keys,
+                    &cache.accum,
+                    &cache.radiance,
+                    &outs.raw_beauty,
+                    &outs.raw_lighting,
                 )?;
             } else if Some(pass.pass_id) == fg.p_gi_cache {
                 let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
@@ -2353,6 +2381,7 @@ impl AerionRenderer {
                 p_rc_filter,
                 p_rc_sh,
                 p_rc_gather,
+                p_rc_gather_spec,
                 p_gi_cache,
             ) = if rc_gi {
                 let t_place = g.add_transient("rc_probes", ResourceKind::Buffer { bytes: 4 });
@@ -2363,7 +2392,8 @@ impl AerionRenderer {
                 let t_trace = g.add_transient("rc_rad", ResourceKind::Buffer { bytes: 4 });
                 let t_filt = g.add_transient("rc_filt", ResourceKind::Buffer { bytes: 4 });
                 let t_sh = g.add_transient("rc_sh", ResourceKind::Buffer { bytes: 4 });
-                let t_gather = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
+                let t_gather = g.add_transient("gi_irrad_diff", ResourceKind::Buffer { bytes: 4 });
+                let t_gather_spec = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
                 let p_pl = g.add_pass(
                     "rc_probe_place",
                     PassKind::Compute,
@@ -2418,13 +2448,19 @@ impl AerionRenderer {
                     vec![cur_tok, t_place, t_filt, t_sh],
                     vec![t_gather],
                 );
+                let p_gs = g.add_pass(
+                    "rc_gather_spec",
+                    PassKind::Compute,
+                    vec![t_gather],
+                    vec![t_gather_spec],
+                );
                 let p_gc = g.add_pass(
                     "rc_sharc_resolve",
                     PassKind::Compute,
-                    vec![t_trace, t_gather],
+                    vec![t_trace, t_gather_spec],
                     vec![],
                 );
-                cur_tok = t_gather;
+                cur_tok = t_gather_spec;
                 (
                     None,
                     Some(p_pl),
@@ -2436,6 +2472,7 @@ impl AerionRenderer {
                     Some(p_fi),
                     Some(p_sh),
                     Some(p_ga),
+                    Some(p_gs),
                     Some(p_gc),
                 )
             } else if gi {
@@ -2454,11 +2491,12 @@ impl AerionRenderer {
                     None,
                     None,
                     None,
+                    None,
                     Some(p_gc),
                 )
             } else {
                 (
-                    None, None, None, None, None, None, None, None, None, None, None,
+                    None, None, None, None, None, None, None, None, None, None, None, None,
                 )
             };
 
@@ -2546,6 +2584,7 @@ impl AerionRenderer {
                 p_rc_filter,
                 p_rc_sh,
                 p_rc_gather,
+                p_rc_gather_spec,
                 p_gi_cache,
                 p_temporal,
                 p_atrous,

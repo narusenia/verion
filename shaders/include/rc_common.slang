@@ -201,6 +201,54 @@ float3 rcEvalSh9DominantDir(StructuredBuffer<float> shBuf, uint probeIdx)
     return len2 > 1.0e-8 ? (v * rsqrt(len2)) : float3(0.0, 0.0, 0.0);
 }
 
+// Single-pass 128-bit vectorized SH9 irradiance + Bent Normal + optional L1 dominant direction
+// loader. Reads 8 coalesced `float4` (128 bytes/probe) instead of 30 scalar floats.
+void rcEvalSh9Packed4(
+    StructuredBuffer<float4> shBuf4,
+    uint probeIdx,
+    float w[9],
+    bool needDomDir,
+    out float3 outIrr,
+    out float3 outBent,
+    out float3 outDomDir)
+{
+    uint o = probeIdx * 8u;
+    float4 v0 = shBuf4[o + 0u]; // c0.xyz, c1.x
+    float4 v1 = shBuf4[o + 1u]; // c1.yz,  c2.xy
+    float4 v2 = shBuf4[o + 2u]; // c2.z,   c3.xyz
+    float4 v3 = shBuf4[o + 3u]; // c4.xyz, c5.x
+    float4 v4 = shBuf4[o + 4u]; // c5.yz,  c6.xy
+    float4 v5 = shBuf4[o + 5u]; // c6.z,   c7.xyz
+    float4 v6 = shBuf4[o + 6u]; // c8.xyz, bent.x
+    float4 v7 = shBuf4[o + 7u]; // bent.yz, sky, avgHit
+
+    float3 c0 = v0.xyz;
+    float3 c1 = float3(v0.w, v1.xy);
+    float3 c2 = float3(v1.zw, v2.x);
+    float3 c3 = v2.yzw;
+    float3 c4 = v3.xyz;
+    float3 c5 = float3(v3.w, v4.xy);
+    float3 c6 = float3(v4.zw, v5.x);
+    float3 c7 = v5.yzw;
+    float3 c8 = v6.xyz;
+
+    float3 sum = c0 * w[0] + c1 * w[1] + c2 * w[2] + c3 * w[3]
+               + c4 * w[4] + c5 * w[5] + c6 * w[6] + c7 * w[7] + c8 * w[8];
+    outIrr = max(sum, float3(0.0));
+    outBent = float3(v6.w, v7.xy);
+    if (needDomDir)
+    {
+        float3 luma = float3(0.2126, 0.7152, 0.0722);
+        float3 v = float3(dot(c3, luma), dot(c1, luma), dot(c2, luma));
+        float len2 = dot(v, v);
+        outDomDir = len2 > 1.0e-8 ? (v * rsqrt(len2)) : float3(0.0, 0.0, 0.0);
+    }
+    else
+    {
+        outDomDir = float3(0.0, 0.0, 0.0);
+    }
+}
+
 float rcLoadSkyVis(StructuredBuffer<float> shBuf, uint probeIdx)
 {
     return shBuf[probeIdx * RC_SH_WORDS + 30u];

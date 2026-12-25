@@ -2,7 +2,8 @@ shaders/aerion/cull_indirect.slang 1751447014 5334
 shaders/aerion/gi_cache_resolve.slang 1408122341 2820
 shaders/aerion/gi_trace.slang 1157106538 63695
 shaders/aerion/hiz_downsample.slang 1463717020 5461
-shaders/aerion/rc_gather.slang 1908643041 55798
+shaders/aerion/rc_gather_spec.slang 501084305 42568
+shaders/aerion/rc_gather.slang 3775884108 23977
 shaders/aerion/rc_probe_filter.slang 1844635215 7627
 shaders/aerion/rc_probe_pdf.slang 757762413 6133
 shaders/aerion/rc_probe_place.slang 1527325918 7941
@@ -14,8 +15,8 @@ shaders/aerion/rc_sharc_resolve.slang 3858679440 5282
 shaders/aerion/rc_world_filter.slang 2777290334 3906
 shaders/aerion/rc_world_mark.slang 1550267763 5713
 shaders/aerion/rc_world_trace.slang 2079219707 24375
-shaders/aerion/resolve_direct.slang 2405211693 74476
-shaders/aerion/resolve_gbuffer.slang 3497059661 13279
+shaders/aerion/resolve_direct.slang 512309406 74671
+shaders/aerion/resolve_gbuffer.slang 155533589 13176
 shaders/aerion/stylize_ambient_tex.slang 1010273144 2511
 shaders/aerion/svgf_atrous.slang 1871208434 6641
 shaders/aerion/svgf_temporal.slang 2508152595 9422
@@ -28,7 +29,7 @@ shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 1028981552 6915
 shaders/include/pt_core.slang 2914582515 120235
-shaders/include/rc_common.slang 1130349775 14415
+shaders/include/rc_common.slang 2332081604 16031
 shaders/include/rc_restir_common.slang 2046645980 5768
 shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/stylize_core.slang 629056729 26979

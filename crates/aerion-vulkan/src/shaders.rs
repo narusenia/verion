@@ -3,7 +3,7 @@
 /// SPIR-V of every Aerion shader by stem name.
 /// `vbuffer` contains both `vsMain` (vertex) and `fsMain` (fragment); all others have a single
 /// compute entry point named `main`.
-pub const SHADERS: [(&str, &[u8]); 24] = [
+pub const SHADERS: [(&str, &[u8]); 25] = [
     (
         "cull_indirect",
         include_bytes!("../shaders/cull_indirect.spv"),
@@ -18,6 +18,10 @@ pub const SHADERS: [(&str, &[u8]); 24] = [
         include_bytes!("../shaders/hiz_downsample.spv"),
     ),
     ("rc_gather", include_bytes!("../shaders/rc_gather.spv")),
+    (
+        "rc_gather_spec",
+        include_bytes!("../shaders/rc_gather_spec.spv"),
+    ),
     (
         "rc_probe_filter",
         include_bytes!("../shaders/rc_probe_filter.spv"),
@@ -211,6 +215,7 @@ mod tests {
             "rc_probe_filter",
             "rc_probe_sh",
             "rc_gather",
+            "rc_gather_spec",
             "rc_sharc_resolve",
         ] {
             let b = reflect::bindings(spirv(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -220,12 +225,18 @@ mod tests {
         assert!(
             gather
                 .iter()
+                .any(|x| x.set == 0 && x.binding == 15 && x.kind == Kind::StorageImage)
+        );
+        let gather_spec = reflect::bindings(spirv("rc_gather_spec")).unwrap();
+        assert!(
+            gather_spec
+                .iter()
                 .any(|x| x.set == 0 && x.binding == 0 && x.kind == Kind::AccelerationStructure)
         );
         assert!(
-            gather
+            gather_spec
                 .iter()
-                .any(|x| x.set == 0 && x.binding == 25 && x.kind == Kind::StorageImage)
+                .any(|x| x.set == 0 && x.binding == 23 && x.kind == Kind::StorageBuffer)
         );
     }
 }

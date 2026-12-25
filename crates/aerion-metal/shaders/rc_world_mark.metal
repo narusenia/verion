@@ -107,7 +107,7 @@ RcProbeHeader_0 rcLoadProbeHeader_0(uint device* buf_0, uint idx_0)
 }
 
 
-#line 257
+#line 305
 float rcWrcCellSize_0(float baseSpacing_0, uint cascade_0)
 {
     return max(baseSpacing_0, 0.25f) * exp2(float(cascade_0));
@@ -119,24 +119,24 @@ int3 rcWrcCamCell_0(float3 camPos_0, float cellSize_0)
 }
 
 
-#line 296
+#line 344
 uint rcWrcSelectCascade_0(float3 worldPos_1, float3 camPos_1, float baseSpacing_1)
 {
 
-#line 296
+#line 344
     uint c_0 = 0U;
 
     for(;;)
     {
 
-#line 298
+#line 346
         if(c_0 < 4U)
         {
         }
         else
         {
 
-#line 298
+#line 346
             break;
         }
         float cs_0 = rcWrcCellSize_0(baseSpacing_1, c_0);
@@ -145,131 +145,131 @@ uint rcWrcSelectCascade_0(float3 worldPos_1, float3 camPos_1, float baseSpacing_
         int3 rel_0 = int3(floor(worldPos_1 / float3(cs_0)  - float3(0.5f) )) - rcWrcCamCell_0(camPos_1, cs_0);
         int _S7 = rel_0.x;
 
-#line 304
+#line 352
         bool _S8;
 
-#line 304
+#line 352
         if(_S7 >= int(-7))
         {
 
-#line 304
+#line 352
             _S8 = _S7 <= int(6);
 
-#line 304
+#line 352
         }
         else
         {
 
-#line 304
+#line 352
             _S8 = false;
 
-#line 304
+#line 352
         }
 
-#line 304
+#line 352
         bool _S9;
 
-#line 304
+#line 352
         if(_S8)
         {
 
-#line 304
+#line 352
             _S9 = (rel_0.y) >= int(-7);
 
-#line 304
+#line 352
         }
         else
         {
 
-#line 304
+#line 352
             _S9 = false;
 
-#line 304
+#line 352
         }
 
-#line 304
+#line 352
         bool _S10;
 
-#line 304
+#line 352
         if(_S9)
         {
 
-#line 304
+#line 352
             _S10 = (rel_0.y) <= int(6);
 
-#line 304
+#line 352
         }
         else
         {
 
-#line 304
+#line 352
             _S10 = false;
 
-#line 304
+#line 352
         }
 
-#line 304
+#line 352
         bool _S11;
 
-#line 304
+#line 352
         if(_S10)
         {
 
-#line 304
+#line 352
             _S11 = (rel_0.z) >= int(-7);
 
-#line 304
+#line 352
         }
         else
         {
 
-#line 304
+#line 352
             _S11 = false;
 
-#line 304
+#line 352
         }
 
-#line 304
+#line 352
         bool _S12;
 
-#line 304
+#line 352
         if(_S11)
         {
 
-#line 304
+#line 352
             _S12 = (rel_0.z) <= int(6);
 
-#line 304
+#line 352
         }
         else
         {
 
-#line 304
+#line 352
             _S12 = false;
 
-#line 304
+#line 352
         }
 
-#line 304
+#line 352
         if(_S12)
         {
 
-#line 305
+#line 353
             return c_0;
         }
 
-#line 298
+#line 346
         c_0 = c_0 + 1U;
 
-#line 298
+#line 346
     }
 
-#line 307
+#line 355
     return 4U;
 }
 
 
-#line 267
+#line 315
 uint rcWrcClipIndex_0(uint cascade_1, int3 worldCell_0)
 {
     uint3 _S13 = uint3(worldCell_0 & int3(int(15), int(15), int(15)));
@@ -277,16 +277,16 @@ uint rcWrcClipIndex_0(uint cascade_1, int3 worldCell_0)
 }
 
 
-#line 290
+#line 338
 uint rcWrcMetaCascade_0(uint packed_1)
 {
 
-#line 290
+#line 338
     return packed_1 & 7U;
 }
 
 
-#line 285
+#line 333
 uint rcWrcPackMeta_0(uint cascade_2, uint lastFrame_0, uint sampleCount_0)
 {
     return ((cascade_2 & 7U) | ((lastFrame_0 & 8191U) << 3U)) | (((min(sampleCount_0, 65535U)) & 65535U) << 16U);
@@ -296,16 +296,16 @@ uint rcWrcPackMeta_0(uint cascade_2, uint lastFrame_0, uint sampleCount_0)
 uint rcWrcMetaLastFrame_0(uint packed_2)
 {
 
-#line 291
+#line 339
     return (packed_2 >> 3U) & 8191U;
 }
 
 
-#line 292
+#line 340
 uint rcWrcMetaSampleCount_0(uint packed_3)
 {
 
-#line 292
+#line 340
     return (packed_3 >> 16U) & 65535U;
 }
 

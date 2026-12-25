@@ -6,32 +6,32 @@ using namespace metal;
 #line 49 "shaders/aerion/rc_world_filter.slang"
 constant array<int3, int(6)> NEIGHBORS_0 = { { int3(int(1), int(0), int(0)), int3(int(-1), int(0), int(0)), int3(int(0), int(1), int(0)), int3(int(0), int(-1), int(0)), int3(int(0), int(0), int(1)), int3(int(0), int(0), int(-1)) } };
 
-#line 290 "shaders/include/rc_common.slang"
+#line 338 "shaders/include/rc_common.slang"
 uint rcWrcMetaCascade_0(uint packed_0)
 {
 
-#line 290
+#line 338
     return packed_0 & 7U;
 }
 
 
-#line 292
+#line 340
 uint rcWrcMetaSampleCount_0(uint packed_1)
 {
 
-#line 292
+#line 340
     return (packed_1 >> 16U) & 65535U;
 }
 
 
-#line 257
+#line 305
 float rcWrcCellSize_0(float baseSpacing_0, uint cascade_0)
 {
     return max(baseSpacing_0, 0.25f) * exp2(float(cascade_0));
 }
 
 
-#line 280
+#line 328
 float3 rcWrcCellCenter_0(int3 worldCell_0, float cellSize_0)
 {
     return (float3(worldCell_0) + float3(0.5f) ) * float3(cellSize_0) ;
@@ -103,7 +103,7 @@ float3 rcOctDecode_0(float2 uv_0)
 }
 
 
-#line 273
+#line 321
 uint2 rcWrcAtlasOrigin_0(uint poolSlot_0)
 {
 
@@ -112,7 +112,7 @@ uint2 rcWrcAtlasOrigin_0(uint poolSlot_0)
 }
 
 
-#line 267
+#line 315
 uint rcWrcClipIndex_0(uint cascade_1, int3 worldCell_1)
 {
     uint3 _S7 = uint3(worldCell_1 & int3(int(15), int(15), int(15)));

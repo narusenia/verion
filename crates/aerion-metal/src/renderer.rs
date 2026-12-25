@@ -107,6 +107,7 @@ struct FrameGraph {
     p_rc_filter: Option<PassId>,
     p_rc_sh: Option<PassId>,
     p_rc_gather: Option<PassId>,
+    p_rc_gather_spec: Option<PassId>,
     p_gi_cache: Option<PassId>,
     p_temporal: Option<PassId>,
     p_atrous: Option<PassId>,
@@ -546,8 +547,10 @@ pub struct AerionRenderer {
     depth_state: Obj<dyn MTLDepthStencilState>,
     vbuf_tex_enc: Obj<dyn MTLArgumentEncoder>,
     vbuf_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
-    resolve_pipe_phys: Obj<dyn MTLComputePipelineState>,
-    resolve_pipe_lit: Obj<dyn MTLComputePipelineState>,
+    resolve_pipe_phys_opaque: Obj<dyn MTLComputePipelineState>,
+    resolve_pipe_phys_trans: Obj<dyn MTLComputePipelineState>,
+    resolve_pipe_lit_opaque: Obj<dyn MTLComputePipelineState>,
+    resolve_pipe_lit_trans: Obj<dyn MTLComputePipelineState>,
     resolve_tex_enc: Obj<dyn MTLArgumentEncoder>,
     resolve_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     gbuf_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
@@ -578,6 +581,7 @@ pub struct AerionRenderer {
     last_view: Option<View>,
     last_composed: bool,
     last_gbuf_slot: usize,
+    last_gbuf_minimal: bool,
     frame_index: u32,
 }
 
@@ -620,34 +624,51 @@ impl AerionRenderer {
             .device()
             .newLibraryWithSource_options_error(&NSString::from_str(RESOLVE_DIRECT_MSL), None)
             .map_err(|e| Error::Shader(e.to_string()))?;
-        let make_resolve_fn = |write_lit: bool| -> Result<Obj<dyn MTLFunction>, Error> {
-            let fcv = MTLFunctionConstantValues::new();
-            // SAFETY: function constant 0 is `bool writeLightingCompiled` in `resolve_direct.metal`.
-            unsafe {
-                fcv.setConstantValue_type_atIndex(
-                    NonNull::from(&write_lit).cast(),
-                    MTLDataType::Bool,
-                    0,
-                );
-            }
-            rlib.newFunctionWithName_constantValues_error(
-                &NSString::from_str("resolve_direct"),
-                &fcv,
-            )
-            .map_err(|e| Error::Shader(e.to_string()))
-        };
-        let rfn_lit = make_resolve_fn(true)?;
-        let resolve_pipe_lit = ctx
+        let make_resolve_fn =
+            |write_lit: bool, has_trans: bool| -> Result<Obj<dyn MTLFunction>, Error> {
+                let fcv = MTLFunctionConstantValues::new();
+                // SAFETY: function constants 0 and 1 are `bool writeLightingCompiled` and
+                // `bool hasTranslucentCompiled` in `resolve_direct.metal`.
+                unsafe {
+                    fcv.setConstantValue_type_atIndex(
+                        NonNull::from(&write_lit).cast(),
+                        MTLDataType::Bool,
+                        0,
+                    );
+                    fcv.setConstantValue_type_atIndex(
+                        NonNull::from(&has_trans).cast(),
+                        MTLDataType::Bool,
+                        1,
+                    );
+                }
+                rlib.newFunctionWithName_constantValues_error(
+                    &NSString::from_str("resolve_direct"),
+                    &fcv,
+                )
+                .map_err(|e| Error::Shader(e.to_string()))
+            };
+        let rfn_lit_trans = make_resolve_fn(true, true)?;
+        let resolve_pipe_lit_trans = ctx
             .device()
-            .newComputePipelineStateWithFunction_error(&rfn_lit)
+            .newComputePipelineStateWithFunction_error(&rfn_lit_trans)
             .map_err(|e| Error::Shader(e.to_string()))?;
-        let rfn_phys = make_resolve_fn(false)?;
-        let resolve_pipe_phys = ctx
+        let rfn_lit_opaque = make_resolve_fn(true, false)?;
+        let resolve_pipe_lit_opaque = ctx
             .device()
-            .newComputePipelineStateWithFunction_error(&rfn_phys)
+            .newComputePipelineStateWithFunction_error(&rfn_lit_opaque)
+            .map_err(|e| Error::Shader(e.to_string()))?;
+        let rfn_phys_trans = make_resolve_fn(false, true)?;
+        let resolve_pipe_phys_trans = ctx
+            .device()
+            .newComputePipelineStateWithFunction_error(&rfn_phys_trans)
+            .map_err(|e| Error::Shader(e.to_string()))?;
+        let rfn_phys_opaque = make_resolve_fn(false, false)?;
+        let resolve_pipe_phys_opaque = ctx
+            .device()
+            .newComputePipelineStateWithFunction_error(&rfn_phys_opaque)
             .map_err(|e| Error::Shader(e.to_string()))?;
         // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-        let resolve_tex_enc = unsafe { rfn_lit.newArgumentEncoderWithBufferIndex(0) };
+        let resolve_tex_enc = unsafe { rfn_lit_trans.newArgumentEncoderWithBufferIndex(0) };
 
         let dummy_stats = upload_shared::<u32>(ctx, &[])?;
         let cull_counters = upload_shared::<u32>(ctx, &[0u32; 4])?;
@@ -659,8 +680,10 @@ impl AerionRenderer {
             depth_state,
             vbuf_tex_enc,
             vbuf_tex_cache: None,
-            resolve_pipe_phys,
-            resolve_pipe_lit,
+            resolve_pipe_phys_opaque,
+            resolve_pipe_phys_trans,
+            resolve_pipe_lit_opaque,
+            resolve_pipe_lit_trans,
             resolve_tex_enc,
             resolve_tex_cache: None,
             gbuf_tex_cache: None,
@@ -691,6 +714,7 @@ impl AerionRenderer {
             last_view: None,
             last_composed: false,
             last_gbuf_slot: 0,
+            last_gbuf_minimal: false,
             frame_index: 0,
         })
     }
@@ -918,6 +942,11 @@ impl AerionRenderer {
             .stylize_tables
             .as_ref()
             .is_some_and(|t| t.needs_uv_sdf_tangent);
+        // When composing in physical mode without postprocess/lighting AOVs, `upsample_lighting`
+        // only reads `albedoDepth`, `tex_guide`, and `tex_ids` — skipping 50 MB of redundant
+        // `normalsOut`/`objectIds`/`materialIds`/`coverage` buffer stores (restored on demand in
+        // `read_aovs()`).
+        let minimal_gbuf = compose && !opts.stylized && !post_on && !opts.write_lighting;
         let resolve_params = build_resolve_params(
             rscene,
             prev_view,
@@ -930,6 +959,8 @@ impl AerionRenderer {
             direct_opts,
             false,
             need_extra_gbuf,
+            minimal_gbuf,
+            compose,
         );
         let resolve_params_buf = upload_shared(&self.ctx, &resolve_params)?;
 
@@ -1006,7 +1037,8 @@ impl AerionRenderer {
                 | (u32::from(opts.gi.rc.probe_rough_specular) << 3)
                 | (u32::from(rc.has_prev && !clear_gi) << 4)
                 | (u32::from(clear_gi) << 5)
-                | (u32::from(static_frame) << 6);
+                | (u32::from(static_frame) << 6)
+                | (u32::from(opts.stylized) << 7);
             let rp = rc.build_params(
                 self.frame_index,
                 rc_flags,
@@ -1061,6 +1093,8 @@ impl AerionRenderer {
                 opts,
                 true,
                 need_extra_gbuf,
+                minimal_gbuf,
+                true,
             );
             Some(upload_shared(&self.ctx, &gp)?)
         } else {
@@ -1110,8 +1144,18 @@ impl AerionRenderer {
         let slot_mask = rscene.active_slot_mask();
         let vbuf_pipe = &self.vbuf_pipe;
         let depth_state = &self.depth_state;
-        let resolve_pipe_phys = &self.resolve_pipe_phys;
-        let resolve_pipe_lit = &self.resolve_pipe_lit;
+        let has_trans = rscene.info().has_translucent;
+        let resolve_pipe_phys = if has_trans {
+            &self.resolve_pipe_phys_trans
+        } else {
+            &self.resolve_pipe_phys_opaque
+        };
+        let resolve_pipe_lit = if has_trans {
+            &self.resolve_pipe_lit_trans
+        } else {
+            &self.resolve_pipe_lit_opaque
+        };
+        let resolve_pipe_gbuf_mb = &self.resolve_pipe_phys_opaque;
         let resolve_pipe = if opts.write_lighting {
             resolve_pipe_lit
         } else {
@@ -1328,7 +1372,7 @@ impl AerionRenderer {
                     // Use `resolve_direct` with `skip_lighting = true` so native `ng.motion` is
                     // populated for decoupled Motion Blur while keeping `resolve_gbuffer` lean.
                     encode_resolve(pass,
-                        resolve_pipe_phys,
+                        resolve_pipe_gbuf_mb,
                         resolve_tex_arg,
                         pass.resources.texture(fg.vbuf)?,
                         rscene,
@@ -1598,11 +1642,35 @@ impl AerionRenderer {
                     rp,
                     &cache.keys,
                     &cache.accum,
-                    &cache.radiance,
                     &outs.raw_beauty,
                     &outs.raw_lighting,
                     low_w,
                     low_h,
+                )?;
+            } else if Some(pass.pass_id) == fg.p_rc_gather_spec {
+                let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
+                let gp = gi_params_buf.as_ref().ok_or(Error::Resource("gi params"))?;
+                let rp = rc_params_buf.as_ref().ok_or(Error::Resource("rc params"))?;
+                let cur = &outs.slots[cur_slot];
+                crate::rc::encode_gather_spec(
+                    pass,
+                    pipes,
+                    rc,
+                    rscene,
+                    &cur.gbuf.tex_guide,
+                    &cur.gbuf.tex_ids,
+                    &outs.raw_indirect,
+                    &outs.raw_spec,
+                    &cur.gbuf.albedo_depth,
+                    gp,
+                    rp,
+                    &cache.keys,
+                    &cache.accum,
+                    &cache.radiance,
+                    &outs.raw_beauty,
+                    &outs.raw_lighting,
                 )?;
             } else if Some(pass.pass_id) == fg.p_gi_cache {
                 let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
@@ -2122,6 +2190,7 @@ impl AerionRenderer {
 
         self.last_composed = compose;
         self.last_gbuf_slot = cur_slot;
+        self.last_gbuf_minimal = minimal_gbuf;
         self.last_view = Some(*rscene.view());
         self.last_scene_rev = rscene.lighting_rev();
         self.last_full_scene_rev = rscene.scene_rev();
@@ -2232,20 +2301,44 @@ impl AerionRenderer {
     /// Reads the last rendered native-resolution G-Buffer (`normals` + Verion [`Aovs`]).
     pub fn read_aovs(&self) -> Option<(Vec<[f32; 3]>, Aovs)> {
         let outs = self.outputs.as_ref()?;
-        let pixels = (outs.width as usize) * (outs.height as usize);
+        let (w, h) = (outs.width, outs.height);
+        let pixels = (w as usize) * (h as usize);
         let gb = select_native_gbuf(outs, self.last_gbuf_slot);
-        let ns: Vec<f32> = readback_private(&self.ctx, &gb.normals, pixels * 3)?;
         let ad: Vec<f32> = readback_private(&self.ctx, &gb.albedo_depth, pixels * 4)?;
-        let ids: Vec<u32> = readback_private(&self.ctx, &gb.object_ids, pixels)?;
-        let mids: Vec<u32> = readback_private(&self.ctx, &gb.material_ids, pixels)?;
-        let cov: Vec<f32> = readback_private(&self.ctx, &gb.coverage, pixels)?;
+        let (normals, ids, mids, cov) = if self.last_gbuf_minimal {
+            let guide_u16: Vec<u16> = readback_tex_private(&self.ctx, &gb.tex_guide, w, h, 8)?;
+            let ids_raw: Vec<u32> = readback_tex_private(&self.ctx, &gb.tex_ids, w, h, 8)?;
+            let mut ns = Vec::with_capacity(pixels);
+            for chunk in guide_u16.as_chunks::<4>().0 {
+                ns.push([
+                    f16_to_f32(chunk[0]),
+                    f16_to_f32(chunk[1]),
+                    f16_to_f32(chunk[2]),
+                ]);
+            }
+            let mut obj = Vec::with_capacity(pixels);
+            let mut mat = Vec::with_capacity(pixels);
+            let mut cv = Vec::with_capacity(pixels);
+            for chunk in ids_raw.as_chunks::<2>().0 {
+                obj.push(chunk[0]);
+                mat.push(chunk[1]);
+                cv.push(if chunk[0] != 0 { 1.0 } else { 0.0 });
+            }
+            (ns, obj, mat, cv)
+        } else {
+            let ns: Vec<f32> = readback_private(&self.ctx, &gb.normals, pixels * 3)?;
+            let ids: Vec<u32> = readback_private(&self.ctx, &gb.object_ids, pixels)?;
+            let mids: Vec<u32> = readback_private(&self.ctx, &gb.material_ids, pixels)?;
+            let cov: Vec<f32> = readback_private(&self.ctx, &gb.coverage, pixels)?;
+            (ns.as_chunks::<3>().0.to_vec(), ids, mids, cov)
+        };
         let mot: Vec<f32> = readback_private(&self.ctx, &gb.motion, pixels * 2)?;
         let uvsdf: Vec<f32> = readback_private(&self.ctx, &gb.uv_sdf, pixels * 3)?;
         let tans: Vec<f32> = readback_private(&self.ctx, &gb.tangents, pixels * 3)?;
         let ad = ad.as_chunks::<4>().0;
         let uvsdf = uvsdf.as_chunks::<3>().0;
         Some((
-            ns.as_chunks::<3>().0.to_vec(),
+            normals,
             Aovs {
                 albedo: ad.iter().map(|p| [p[0], p[1], p[2]]).collect(),
                 depth: ad.iter().map(|p| p[3]).collect(),
@@ -2405,6 +2498,7 @@ impl AerionRenderer {
                 p_rc_filter,
                 p_rc_sh,
                 p_rc_gather,
+                p_rc_gather_spec,
                 p_gi_cache,
             ) = if rc_gi {
                 let t_place = g.add_transient("rc_probes", ResourceKind::Buffer { bytes: 4 });
@@ -2415,7 +2509,8 @@ impl AerionRenderer {
                 let t_trace = g.add_transient("rc_rad", ResourceKind::Buffer { bytes: 4 });
                 let t_filt = g.add_transient("rc_filt", ResourceKind::Buffer { bytes: 4 });
                 let t_sh = g.add_transient("rc_sh", ResourceKind::Buffer { bytes: 4 });
-                let t_gather = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
+                let t_gather = g.add_transient("gi_irrad_diff", ResourceKind::Buffer { bytes: 4 });
+                let t_gather_spec = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
                 let p_pl = g.add_pass(
                     "rc_probe_place",
                     PassKind::Compute,
@@ -2470,13 +2565,19 @@ impl AerionRenderer {
                     vec![cur_tok, t_place, t_filt, t_sh],
                     vec![t_gather],
                 );
+                let p_gs = g.add_pass(
+                    "rc_gather_spec",
+                    PassKind::Compute,
+                    vec![t_gather],
+                    vec![t_gather_spec],
+                );
                 let p_gc = g.add_pass(
                     "rc_sharc_resolve",
                     PassKind::Compute,
-                    vec![t_trace, t_gather],
+                    vec![t_trace, t_gather_spec],
                     vec![],
                 );
-                cur_tok = t_gather;
+                cur_tok = t_gather_spec;
                 (
                     None,
                     Some(p_pl),
@@ -2488,6 +2589,7 @@ impl AerionRenderer {
                     Some(p_fi),
                     Some(p_sh),
                     Some(p_ga),
+                    Some(p_gs),
                     Some(p_gc),
                 )
             } else if gi {
@@ -2506,11 +2608,12 @@ impl AerionRenderer {
                     None,
                     None,
                     None,
+                    None,
                     Some(p_gc),
                 )
             } else {
                 (
-                    None, None, None, None, None, None, None, None, None, None, None,
+                    None, None, None, None, None, None, None, None, None, None, None, None,
                 )
             };
 
@@ -2598,6 +2701,7 @@ impl AerionRenderer {
                 p_rc_filter,
                 p_rc_sh,
                 p_rc_gather,
+                p_rc_gather_spec,
                 p_gi_cache,
                 p_temporal,
                 p_atrous,
@@ -2861,6 +2965,75 @@ fn readback_private<T: Copy>(
     Some(slice.to_vec())
 }
 
+fn readback_tex_private<T: Copy>(
+    ctx: &MetalContext,
+    src: &ProtocolObject<dyn MTLTexture>,
+    width: u32,
+    height: u32,
+    bytes_per_pixel: usize,
+) -> Option<Vec<T>> {
+    let row_bytes = (width as usize) * bytes_per_pixel;
+    let total_bytes = row_bytes * (height as usize);
+    let count = total_bytes / size_of::<T>();
+    if total_bytes == 0 {
+        return Some(Vec::new());
+    }
+    let staging = ctx
+        .device()
+        .newBufferWithLength_options(total_bytes, MTLResourceOptions::StorageModeShared)?;
+    let cb = ctx.queue().commandBuffer()?;
+    let blit = cb.blitCommandEncoder()?;
+    // SAFETY: `staging` holds `total_bytes = width * height * bytes_per_pixel`.
+    unsafe {
+        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+            src,
+            0,
+            0,
+            MTLOrigin { x: 0, y: 0, z: 0 },
+            MTLSize {
+                width: width as usize,
+                height: height as usize,
+                depth: 1,
+            },
+            &staging,
+            0,
+            row_bytes,
+            total_bytes,
+        );
+    }
+    blit.endEncoding();
+    cb.commit();
+    cb.waitUntilCompleted();
+    // SAFETY: `staging` is `StorageModeShared` and blit completed.
+    let slice =
+        unsafe { std::slice::from_raw_parts(staging.contents().as_ptr().cast::<T>(), count) };
+    Some(slice.to_vec())
+}
+
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x3FF);
+    let out = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut m = mant;
+            let mut e = 127i32 - 14;
+            while (m & 0x400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | ((e as u32) << 23) | ((m & 0x3FF) << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (mant << 13)
+    };
+    f32::from_bits(out)
+}
+
 fn compile_compute(
     ctx: &MetalContext,
     msl: &str,
@@ -2925,6 +3098,8 @@ fn build_resolve_params(
     opts: RenderOptions,
     skip_lighting: bool,
     need_extra_gbuf: bool,
+    skip_aux_gbuf: bool,
+    skip_beauty: bool,
 ) -> [u32; RESOLVE_PARAM_WORDS] {
     let mut p = [0u32; RESOLVE_PARAM_WORDS];
     let info = rscene.info();
@@ -2967,6 +3142,8 @@ fn build_resolve_params(
     p[47] = u32::from(skip_lighting)
         | (u32::from(need_extra_gbuf) << 1)
         | (u32::from(use_restir_di) << 2)
+        | (u32::from(skip_aux_gbuf) << 3)
+        | (u32::from(skip_beauty) << 4)
         | ((rscene.active_slot_mask() & 0xFu32) << 8);
     p[48] = vbuf_width;
     p[49] = vbuf_height;
@@ -3004,6 +3181,8 @@ fn build_gi_params(
         frame_index,
         opts,
         compose,
+        false,
+        false,
         false,
     );
     p[..RESOLVE_PARAM_WORDS].copy_from_slice(&base);

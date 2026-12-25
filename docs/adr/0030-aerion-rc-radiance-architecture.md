@@ -52,17 +52,18 @@ Design and implement **Aerion RC (Radiance)** as milestone **A7**—a next-gener
 
 | Benchmark / Verification Test | Measured Result |
 |---|---|
-| **1080p Aerion RC (`0.67×` Decoupled, Cornell Box)** | **`8.47–8.69 ms` (`115–118 FPS`)** (`rc_probe_place: 0.30ms`, `rc_world_mark: 0.01ms`, `rc_world_trace: 0.06ms`, `rc_world_filter: 0.01ms`, `rc_probe_pdf: 0.07ms`, `rc_probe_trace: 0.95ms`, `rc_probe_filter: 0.08ms`, `rc_probe_sh: 0.12ms`, `rc_gather: 2.08ms`, `rc_sharc_resolve: 0.08ms`) |
-| **100 Dynamic Lights @ 1080p `0.67×` (Spatiotemporal ReSTIR-DI vs Brute-Force)** | **`10.88–11.29 ms` (`89–92 FPS`)** vs `35.65–36.13 ms` (`28 FPS`) — **`3.20–3.28×` speedup**, `MAE = 0.0166` |
-| **Cornell Box vs. Verion PT 64 spp (256×256)** | Frame 1 `MAE = 0.0695` (beats A4 `0.0719`); Spec/Glass `MAE = 0.0582` (beats A4 `0.0681`); Frame 16 `MAE = 0.0517` |
+| **1080p Aerion RC (`0.67×` Decoupled, Cornell Box)** | **`7.34 ms` (`136 FPS`)** (`rc_probe_place: 0.13ms`, `rc_world_mark: 0.01ms`, `rc_world_trace: 0.06ms`, `rc_world_filter: 0.01ms`, `rc_probe_pdf: 0.07ms`, `rc_probe_trace: 0.94ms`, `rc_probe_filter: 0.08ms`, `rc_probe_sh: 0.12ms`, `rc_gather: 0.71ms`, `rc_gather_spec: 0.72ms` indirect-compacted, `rc_sharc_resolve: 0.07ms`) |
+| **1080p Aerion RC (`1.0×` Native, Cornell Box)** | **`13.68 ms` (`73 FPS`)** (`resolve_direct: 3.78ms`, `rc_gather: 1.52ms`, `rc_gather_spec: 1.08ms`) |
+| **100 Dynamic Lights @ 1080p `0.67×` (Spatiotemporal ReSTIR-DI vs Brute-Force)** | **`10.40 ms` (`96 FPS`)** vs `32.65 ms` (`31 FPS`) — **`3.14×` speedup**, `MAE = 0.0169` |
+| **Cornell Box vs. Verion PT 64 spp (256×256)** | Frame 1 `MAE = 0.0695` (beats A4 `0.0719`); Spec/Glass `MAE = 0.0669` (beats A4 `0.0681`); Frame 16 `MAE = 0.0527` |
 | **Backlit SSS Transmission Parity (RC vs A4)** | `RC = [3.850, 1.348, 0.499]` vs `A4 = [3.850, 1.348, 0.499]` (4-digit exact parity) |
-| **Thin 5 cm Wall Light-Leak Test** | Lit room `1.9108`, dark room `0.0022` (zero light leak) |
-| **Instant Lighting Toggle (lit -> lights off)** | `0.5202 -> 0.000000` within 2 frames (zero afterglow) |
-| **World RC Far-Field Interval Merge (`[0, t_split]` + `[t_split, ∞)` + `rc_world_filter`)** | `MAE = 0.0059` vs full-distance HWRT reference (`rc_world_filter: 0.01ms`) |
-| **Narrow-Window Constant-64-Ray Guided IS** | Back-wall `MAE = 0.0495`, cutting `rc_probe_trace` from `1.19ms` -> `0.95ms` with zero warp stalls |
-| **Probe Rough Specular GGX Cone (`roughness = 0.40`)** | `MAE = 0.0992` vs Verion PT with directional red/blue reflections and zero extra HWRT specular rays |
-| **Stylized Aerion RC (`toon_compare.gltf` + SH9/BentNormal)** | `finite = true`, directional toon bounce & contact AO (`meanLum = 0.3026`) |
-| **Vulkan Backend (`crates/aerion-vulkan`)** | All 12 `rc_*.spv` shaders compiled, SPIR-V descriptor-reflected, and wired into `RcPipelines` / `RcResources` / `AerionVulkanRenderer` |
+| **Thin 5 cm Wall Light-Leak Test** | Lit room `1.9108`, dark room `0.0021` (zero light leak) |
+| **Instant Lighting Toggle (lit -> lights off)** | `0.5201 -> 0.000000` within 2 frames (zero afterglow) |
+| **World RC Far-Field Interval Merge (`[0, t_split]` + `[t_split, ∞)` + `rc_world_filter`)** | `MAE = 0.0061` vs full-distance HWRT reference (`rc_world_filter: 0.01ms`) |
+| **Narrow-Window Constant-64-Ray Guided IS** | Back-wall `MAE = 0.0476` (beats uniform `0.0504`), cutting `rc_probe_trace` to `0.94ms` with zero warp stalls |
+| **Probe Rough Specular GGX Cone (`roughness = 0.40`)** | `MAE = 0.1016` vs Verion PT with directional red/blue reflections and zero extra HWRT specular rays |
+| **Stylized Aerion RC (`toon_compare.gltf` + SH9/BentNormal)** | `finite = true`, directional toon bounce & contact AO (`meanLum = 0.3025`) |
+| **Vulkan Backend (`crates/aerion-vulkan`)** | All 13 `rc_*.spv` shaders compiled, SPIR-V descriptor-reflected, and wired into `RcPipelines` / `RcResources` / `AerionVulkanRenderer` |
 
 ## Consequences
 

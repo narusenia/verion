@@ -32,6 +32,7 @@ pub(crate) struct RcPipelines {
     filter: ComputePipeline,
     sh: ComputePipeline,
     gather: ComputePipeline,
+    gather_spec: ComputePipeline,
     sharc_resolve: ComputePipeline,
 }
 
@@ -50,6 +51,7 @@ impl RcPipelines {
             filter: mk("rc_probe_filter")?,
             sh: mk("rc_probe_sh")?,
             gather: mk("rc_gather")?,
+            gather_spec: mk("rc_gather_spec")?,
             sharc_resolve: mk("rc_sharc_resolve")?,
         })
     }
@@ -105,6 +107,7 @@ pub(crate) struct RcResources {
     pub probe_filtered: [Image; 2],
     pub probe_sh: Buffer,
     pub stylize_guide: Image,
+    pub spec_tile_list: Buffer,
     pub wrc_clipmap: Buffer,
     pub wrc_probe_meta: Buffer,
     pub wrc_update_queue: Buffer,
@@ -206,6 +209,11 @@ impl RcResources {
             vk::Format::R16G16B16A16_SFLOAT,
             "rc stylize_guide",
         )?;
+        let spec_tiles = (low_w.max(1).div_ceil(8) as usize) * (low_h.max(1).div_ceil(8) as usize);
+        let mut init_spec_tiles = vec![0u32; 4 + spec_tiles];
+        init_spec_tiles[1] = 1;
+        init_spec_tiles[2] = 1;
+        let spec_tile_list = upload_host(ctx, &init_spec_tiles, ssbo_ind, "rc spec_tiles")?;
 
         let wrc_clipmap = alloc_gpu_buf(
             ctx,
@@ -273,6 +281,7 @@ impl RcResources {
             probe_filtered,
             probe_sh,
             stylize_guide,
+            spec_tile_list,
             wrc_clipmap,
             wrc_probe_meta,
             wrc_update_queue,
@@ -312,6 +321,12 @@ impl RcResources {
         if reset_wrc_cursor {
             qm[12..16].copy_from_slice(&0u32.to_le_bytes());
         }
+
+        let sm = self.spec_tile_list.mapped();
+        sm[0..4].copy_from_slice(&0u32.to_le_bytes());
+        sm[4..8].copy_from_slice(&1u32.to_le_bytes());
+        sm[8..12].copy_from_slice(&1u32.to_le_bytes());
+        sm[12..16].copy_from_slice(&0u32.to_le_bytes());
     }
 
     pub(crate) fn cur_slot(&self) -> usize {
@@ -946,7 +961,6 @@ pub(crate) fn encode_gather(
     rc_params: vk::Buffer,
     hash_keys: &Buffer,
     hash_accum: &Buffer,
-    hash_radiance: &Buffer,
     raw_beauty: &Buffer,
     raw_lighting: &Buffer,
     low_w: u32,
@@ -966,6 +980,69 @@ pub(crate) fn encode_gather(
         &pipes.gather.bindings,
         pipes.gather.set0_layout,
         &[
+            (0, Res::Buffer(rscene.materials().raw)),
+            (1, Res::Buffer(rscene.lights().raw)),
+            (2, Res::Buffer(albedo_depth.raw)),
+            (3, Res::Buffer(gi_params)),
+            (4, Res::Buffer(rc_params)),
+            (5, Res::Buffer(rc.headers[cur].raw)),
+            (6, Res::Buffer(rc.probe_sh.raw)),
+            (7, Res::SampledImage(rc.tile_adaptive[cur].view)),
+            (8, Res::SampledImage(rc.probe_filtered[cur].view)),
+            (9, Res::SampledImage(cur_guide.view)),
+            (10, Res::SampledImage(cur_ids.view)),
+            (11, Res::Buffer(hash_keys.raw)),
+            (12, Res::Buffer(hash_accum.raw)),
+            (13, Res::StorageImage(raw_indirect.view)),
+            (14, Res::StorageImage(raw_spec.view)),
+            (15, Res::StorageImage(rc.stylize_guide.view)),
+            (16, Res::Buffer(raw_beauty.raw)),
+            (17, Res::Buffer(raw_lighting.raw)),
+            (18, Res::Buffer(rc.spec_tile_list.raw)),
+        ],
+    )?;
+    dispatch_direct(
+        d,
+        cmd,
+        &pipes.gather,
+        set0,
+        None,
+        low_w.div_ceil(8),
+        low_h.div_ceil(8),
+    );
+    barrier_compute(d, cmd, true);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_gather_spec(
+    pass: &mut PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    rscene: &VulkanRenderScene,
+    cur_guide: &Image,
+    cur_ids: &Image,
+    raw_indirect: &Image,
+    raw_spec: &Image,
+    albedo_depth: &Buffer,
+    gi_params: vk::Buffer,
+    rc_params: vk::Buffer,
+    hash_keys: &Buffer,
+    hash_accum: &Buffer,
+    hash_radiance: &Buffer,
+    raw_beauty: &Buffer,
+    raw_lighting: &Buffer,
+) -> Result<(), Error> {
+    let d = pass.ctx.device();
+    let cmd = pass.cmd;
+    cur_guide.prepare_sampled(d, cmd);
+    cur_ids.prepare_sampled(d, cmd);
+    raw_indirect.prepare_storage(d, cmd);
+    raw_spec.prepare_storage(d, cmd);
+    let set0 = pass.descriptors.allocate_set(
+        &pipes.gather_spec.bindings,
+        pipes.gather_spec.set0_layout,
+        &[
             (0, Res::Accel(rscene.tlas().raw)),
             (1, Res::Buffer(rscene.positions().raw)),
             (2, Res::Buffer(rscene.indices().raw)),
@@ -980,30 +1057,25 @@ pub(crate) fn encode_gather(
             (11, Res::Buffer(albedo_depth.raw)),
             (12, Res::Buffer(gi_params)),
             (13, Res::Buffer(rc_params)),
-            (14, Res::Buffer(rc.headers[cur].raw)),
-            (15, Res::Buffer(rc.probe_sh.raw)),
-            (16, Res::SampledImage(rc.tile_adaptive[cur].view)),
-            (17, Res::SampledImage(rc.probe_filtered[cur].view)),
-            (18, Res::SampledImage(cur_guide.view)),
-            (19, Res::SampledImage(cur_ids.view)),
-            (20, Res::Buffer(hash_keys.raw)),
-            (21, Res::Buffer(hash_accum.raw)),
-            (22, Res::Buffer(hash_radiance.raw)),
-            (23, Res::StorageImage(raw_indirect.view)),
-            (24, Res::StorageImage(raw_spec.view)),
-            (25, Res::StorageImage(rc.stylize_guide.view)),
-            (26, Res::Buffer(raw_beauty.raw)),
-            (27, Res::Buffer(raw_lighting.raw)),
+            (14, Res::SampledImage(cur_guide.view)),
+            (15, Res::SampledImage(cur_ids.view)),
+            (16, Res::Buffer(hash_keys.raw)),
+            (17, Res::Buffer(hash_accum.raw)),
+            (18, Res::Buffer(hash_radiance.raw)),
+            (19, Res::StorageImage(raw_indirect.view)),
+            (20, Res::StorageImage(raw_spec.view)),
+            (21, Res::Buffer(raw_beauty.raw)),
+            (22, Res::Buffer(raw_lighting.raw)),
+            (23, Res::Buffer(rc.spec_tile_list.raw)),
         ],
     )?;
-    dispatch_direct(
+    dispatch_indirect(
         d,
         cmd,
-        &pipes.gather,
+        &pipes.gather_spec,
         set0,
         Some(rscene.textures().set),
-        low_w.div_ceil(8),
-        low_h.div_ceil(8),
+        rc.spec_tile_list.raw,
     );
     barrier_compute(d, cmd, false);
     Ok(())

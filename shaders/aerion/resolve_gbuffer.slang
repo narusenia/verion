@@ -21,7 +21,7 @@ StructuredBuffer<float> vfaceSdf;
 StructuredBuffer<uint> params;
 
 RWStructuredBuffer<float> normalsOut;
-RWStructuredBuffer<float> albedoDepth;
+RWStructuredBuffer<float4> albedoDepth;
 RWStructuredBuffer<uint> objectIds;
 RWStructuredBuffer<uint> materialIds;
 RWStructuredBuffer<float> coverage;
@@ -166,19 +166,20 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
 
     uint pixel = tid.y * w + tid.x;
     bool needExtra = (params[47u] & 2u) != 0u;
+    bool writeAuxGbuf = (params[47u] & 8u) == 0u;
     uint2 vis = vbuffer.Load(int3(tid.xy, 0));
     if (vis.x == INVALID_VIS)
     {
-        normalsOut[3u * pixel] = 0.0;
-        normalsOut[3u * pixel + 1u] = 0.0;
-        normalsOut[3u * pixel + 2u] = 0.0;
-        albedoDepth[4u * pixel] = 0.0;
-        albedoDepth[4u * pixel + 1u] = 0.0;
-        albedoDepth[4u * pixel + 2u] = 0.0;
-        albedoDepth[4u * pixel + 3u] = 0.0;
-        objectIds[pixel] = 0u;
-        materialIds[pixel] = 0u;
-        coverage[pixel] = 0.0;
+        albedoDepth[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+        if (writeAuxGbuf)
+        {
+            normalsOut[3u * pixel] = 0.0;
+            normalsOut[3u * pixel + 1u] = 0.0;
+            normalsOut[3u * pixel + 2u] = 0.0;
+            objectIds[pixel] = 0u;
+            materialIds[pixel] = 0u;
+            coverage[pixel] = 0.0;
+        }
         if (needExtra)
         {
             uvSdfOut[3u * pixel] = 0.0;
@@ -207,16 +208,16 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
     uint inst = instance * 16u;
     if (((instances[inst + 3u] >> 24u) & 0x20u) != 0u)
     {
-        normalsOut[3u * pixel] = 0.0;
-        normalsOut[3u * pixel + 1u] = 0.0;
-        normalsOut[3u * pixel + 2u] = 0.0;
-        albedoDepth[4u * pixel] = 0.0;
-        albedoDepth[4u * pixel + 1u] = 0.0;
-        albedoDepth[4u * pixel + 2u] = 0.0;
-        albedoDepth[4u * pixel + 3u] = 0.0;
-        objectIds[pixel] = 0u;
-        materialIds[pixel] = 0u;
-        coverage[pixel] = 0.0;
+        albedoDepth[pixel] = float4(0.0, 0.0, 0.0, 0.0);
+        if (writeAuxGbuf)
+        {
+            normalsOut[3u * pixel] = 0.0;
+            normalsOut[3u * pixel + 1u] = 0.0;
+            normalsOut[3u * pixel + 2u] = 0.0;
+            objectIds[pixel] = 0u;
+            materialIds[pixel] = 0u;
+            coverage[pixel] = 0.0;
+        }
         texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         texIdsOut[tid.xy] = uint2(0u, 0u);
         return;
@@ -324,18 +325,18 @@ void resolve_gbuffer(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    normalsOut[3u * pixel] = gbufNormal.x;
-    normalsOut[3u * pixel + 1u] = gbufNormal.y;
-    normalsOut[3u * pixel + 2u] = gbufNormal.z;
-    albedoDepth[4u * pixel] = albedo.x;
-    albedoDepth[4u * pixel + 1u] = albedo.y;
-    albedoDepth[4u * pixel + 2u] = albedo.z;
-    albedoDepth[4u * pixel + 3u] = depth;
-    objectIds[pixel] = instance + 1u;
-    materialIds[pixel] = matIdx + 1u;
-    coverage[pixel] = 1.0;
+    albedoDepth[pixel] = float4(albedo, depth);
     texGuideOut[tid.xy] = float4(gbufNormal, depth);
     texIdsOut[tid.xy] = uint2(instance + 1u, matIdx + 1u);
+    if (writeAuxGbuf)
+    {
+        normalsOut[3u * pixel] = gbufNormal.x;
+        normalsOut[3u * pixel + 1u] = gbufNormal.y;
+        normalsOut[3u * pixel + 2u] = gbufNormal.z;
+        objectIds[pixel] = instance + 1u;
+        materialIds[pixel] = matIdx + 1u;
+        coverage[pixel] = 1.0;
+    }
 
     if (needExtra)
     {

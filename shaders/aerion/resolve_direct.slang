@@ -17,6 +17,7 @@ static const uint SLOT_WORDS = 12u;
 static const uint INVALID_VIS = 0xFFFFFFFFu;
 
 [SpecializationConstant] const bool writeLightingCompiled = true;
+[SpecializationConstant] const bool hasTranslucentCompiled = true;
 
 Texture2D<uint2> vbuffer;
 RaytracingAccelerationStructure scene;
@@ -46,7 +47,7 @@ StructuredBuffer<uint> params;
 RWStructuredBuffer<float> beautyOut;   // 3 floats/px (linear HDR RGB)
 RWStructuredBuffer<float> lightingOut; // 65 floats/px (Verion LightingAovs layout)
 RWStructuredBuffer<float> normalsOut;  // 3 floats/px (world shading normal)
-RWStructuredBuffer<float> albedoDepth; // 4 floats/px (albedo rgb + forward depth)
+RWStructuredBuffer<float4> albedoDepth; // 4 floats/px (albedo rgb + forward depth)
 RWStructuredBuffer<uint> objectIds;    // instance + 1, 0 on sky
 RWStructuredBuffer<uint> materialIds;  // material + 1, 0 on sky
 RWStructuredBuffer<float> coverage;    // 1 on hit, 0 on sky
@@ -539,7 +540,7 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
 
 float shadowTransmittance(float3 o, float3 d, float tmax)
 {
-    if (params[9u] == 0u)
+    if (!hasTranslucentCompiled || params[9u] == 0u)
     {
         // Fast loop-free single-shot opaque shadow ray (keeps RT register pressure minimal).
         RayDesc ray;
@@ -684,6 +685,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint pixel = tid.y * w + tid.x;
     bool skipLighting = (params[47u] & 1u) != 0u;
     bool needExtra = (params[47u] & 2u) != 0u;
+    bool skipAuxGbuf = (params[47u] & 8u) != 0u;
+    bool skipBeauty = (params[47u] & 16u) != 0u;
     bool writeLighting = writeLightingCompiled && !skipLighting && (params[12u] != 0u);
     uint vbufW = max(params[48u], 1u);
     uint vbufH = max(params[49u], 1u);
@@ -717,9 +720,12 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             float3 bg = float3(0.0);
             if (params[11u] == 0u)
                 bg = hasEnv ? envRadiance(rayDir) : sky;
-            beautyOut[3u * pixel] = bg.x;
-            beautyOut[3u * pixel + 1u] = bg.y;
-            beautyOut[3u * pixel + 2u] = bg.z;
+            if (!skipBeauty)
+            {
+                beautyOut[3u * pixel] = bg.x;
+                beautyOut[3u * pixel + 1u] = bg.y;
+                beautyOut[3u * pixel + 2u] = bg.z;
+            }
             texDirectOut[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
             texIndirectOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
             texSpecOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -729,18 +735,18 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         }
         texGuideOut[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         texIdsOut[tid.xy] = uint2(0u, 0u);
-        normalsOut[3u * pixel] = 0.0;
-        normalsOut[3u * pixel + 1u] = 0.0;
-        normalsOut[3u * pixel + 2u] = 0.0;
-        albedoDepth[4u * pixel] = 0.0;
-        albedoDepth[4u * pixel + 1u] = 0.0;
-        albedoDepth[4u * pixel + 2u] = 0.0;
-        albedoDepth[4u * pixel + 3u] = 0.0;
-        objectIds[pixel] = 0u;
-        materialIds[pixel] = 0u;
-        coverage[pixel] = 0.0;
+        albedoDepth[pixel] = float4(0.0, 0.0, 0.0, 0.0);
         motionOut[2u * pixel] = motion.x;
         motionOut[2u * pixel + 1u] = motion.y;
+        if (!skipAuxGbuf)
+        {
+            normalsOut[3u * pixel] = 0.0;
+            normalsOut[3u * pixel + 1u] = 0.0;
+            normalsOut[3u * pixel + 2u] = 0.0;
+            objectIds[pixel] = 0u;
+            materialIds[pixel] = 0u;
+            coverage[pixel] = 0.0;
+        }
         if (needExtra)
         {
             uvSdfOut[3u * pixel] = 0.0;
@@ -759,12 +765,19 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint inst = instance * 16u;
     if (((instances[inst + 3u] >> 24u) & 0x20u) != 0u)
     {
-        beautyOut[3u * pixel] = 0.0;
-        beautyOut[3u * pixel + 1u] = 0.0;
-        beautyOut[3u * pixel + 2u] = 0.0;
-        coverage[pixel] = 0.0;
-        objectIds[pixel] = 0u;
-        materialIds[pixel] = 0u;
+        if (!skipBeauty)
+        {
+            beautyOut[3u * pixel] = 0.0;
+            beautyOut[3u * pixel + 1u] = 0.0;
+            beautyOut[3u * pixel + 2u] = 0.0;
+        }
+        if (!skipAuxGbuf)
+        {
+            coverage[pixel] = 0.0;
+            objectIds[pixel] = 0u;
+            materialIds[pixel] = 0u;
+        }
+        albedoDepth[pixel] = float4(0.0, 0.0, 0.0, 0.0);
         texDirectOut[tid.xy] = float4(0.0);
         texIndirectOut[tid.xy] = float4(0.0);
         texSpecOut[tid.xy] = float4(0.0, 0.0, 0.0, -1.0);
@@ -998,11 +1011,8 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     // Write Verion-compatible G-Buffer AOVs. When running at internal upscaling resolution
     // (`vbufW != w || vbufH != h`), native `resolve_gbuffer` writes full G-Buffer so internal
     // resolve only needs albedoDepth, motion, texGuide and texIds.
-    bool fullGbuf = (vbufW == w && vbufH == h);
-    albedoDepth[4u * pixel] = albedo.x;
-    albedoDepth[4u * pixel + 1u] = albedo.y;
-    albedoDepth[4u * pixel + 2u] = albedo.z;
-    albedoDepth[4u * pixel + 3u] = depth;
+    bool fullGbuf = (vbufW == w && vbufH == h) && !skipAuxGbuf;
+    albedoDepth[pixel] = float4(albedo, depth);
     motionOut[2u * pixel] = motion.x;
     motionOut[2u * pixel + 1u] = motion.y;
     texGuideOut[tid.xy] = float4(gbufNormal, depth);
@@ -1450,7 +1460,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     bool hasTexturedRM = (texMR > 0u);
     float packedRough = rough;
     float packedMetal = metallic;
-    if (primOp < 0.995)
+    if (hasTranslucentCompiled && primOp < 0.995)
     {
         bool isVolWater = (volDensity > 0.0 && outside);
         // Estimate front translucent layer's ambient GI when `gi_trace` runs (`envScale == 0.0`),
@@ -1778,10 +1788,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
                 float lDepth = max(curT, 0.0) * (-camDir.z);
                 float3 lGuideN = lSss > 0.001 ? normalize(lerp(lN, lNpre, clamp(lSss * 0.65, 0.0, 0.75))) : lN;
                 float3 compAlb = lerp(lAlb, albedo, primOp);
-                albedoDepth[4u * pixel] = compAlb.x;
-                albedoDepth[4u * pixel + 1u] = compAlb.y;
-                albedoDepth[4u * pixel + 2u] = compAlb.z;
-                albedoDepth[4u * pixel + 3u] = lDepth;
+                albedoDepth[pixel] = float4(compAlb, lDepth);
                 texGuideOut[tid.xy] = float4(lGuideN, lDepth);
                 texIdsOut[tid.xy] = uint2(lInstIdx + 1u, lMatIdx + 1u);
                 if (fullGbuf)
@@ -1826,10 +1833,13 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    float3 total = directDiffuse + indirectDiffuse + specular + emission;
-    beautyOut[3u * pixel] = total.x;
-    beautyOut[3u * pixel + 1u] = total.y;
-    beautyOut[3u * pixel + 2u] = total.z;
+    if (!skipBeauty)
+    {
+        float3 total = directDiffuse + indirectDiffuse + specular + emission;
+        beautyOut[3u * pixel] = total.x;
+        beautyOut[3u * pixel + 1u] = total.y;
+        beautyOut[3u * pixel + 2u] = total.z;
+    }
     float visRatio = visTotal > 1.0e-6 ? clamp(visLit / visTotal, 0.0, 1.0) : 1.0;
     texDirectOut[tid.xy] = float4(directDiffuse, visRatio);
     texIndirectOut[tid.xy] = float4(indirectDiffuse, giWeight);

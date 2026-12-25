@@ -329,7 +329,7 @@ uint recvMask_0(uint inst_0, KernelContext_0 thread* kernelContext_2)
 }
 
 
-#line 221 "shaders/include/rc_common.slang"
+#line 269 "shaders/include/rc_common.slang"
 float rcIgn_0(float2 p_0)
 {
     return fract(52.982917785644531f * fract(dot(p_0, float2(0.067110560834407806f, 0.0058371499180793762f))));
@@ -589,7 +589,7 @@ void rcEvalDirectLight_0(uint device* lights_2, uint li_0, uint recvMask_1, floa
 }
 
 
-#line 214 "shaders/include/rc_common.slang"
+#line 262 "shaders/include/rc_common.slang"
 uint rcPcg_0(uint v_1)
 {
     uint state_0 = v_1 * 747796405U + 2891336453U;
