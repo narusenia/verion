@@ -16,6 +16,8 @@ the viewer: `./target/release/viewer scenes/NAME.gltf --hdri assets/hdri/sunny.h
 | `cornell_box.gltf` | the Cornell Box of the Mitsuba cross-check (`render_ppm` mode `box`) as glTF; its mean matches the example's render within 0.03% (render with `--no-multiscatter`, as the cross-check does) | `gen_cornell_scene.py OUT` |
 | `indoor.gltf` | two rooms joined by a doorway; only a ceiling panel in the far room lights it, so the picture is indirect light (the NRC evaluation, M7) | `gen_indirect_scene.py indoor OUT` |
 | `cornell_diffuse.gltf` | the Cornell Box with two white boxes and no spheres: diffuse only, long paths (M7) | `gen_indirect_scene.py cornell_diffuse OUT` |
+| `caustics_showcase.gltf` | all-in-one Verion RT (M9) optical showcase: gold ring cardioid caustic, dispersive crystal glass sphere, rippled water pool (SDS underwater caustics), 45-degree flint-glass prism rainbow, and thin-film iridescent sphere (`--integrator vcm --max-depth 10`) | `gen_caustics_scene.py OUT` |
+| `diamond_showcase.gltf` | jewelry-studio Verion RT (M9) showcase with three watertight 57-facet Tolkowsky Round Brilliant Cut diamonds (`ior = 2.417`), internal TIR fire, and floor rainbow starburst caustics (`--integrator vcm --max-depth 12`) | `gen_diamond_scene.py OUT` |
 
 `assets/hdri/` holds small procedural environment maps from `scripts/gen_hdri.py assets/hdri`: `sunny` (sun and
 sky), `sunset` (low warm sun), `overcast` (sky gradient, no sun), `softbox` (one broad soft light) and `uniform`
