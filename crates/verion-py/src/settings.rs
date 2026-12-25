@@ -276,8 +276,27 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
             &[
                 ("megakernel", Integrator::Megakernel),
                 ("wavefront", Integrator::Wavefront),
+                ("vcm", Integrator::Vcm),
+                ("rt", Integrator::Vcm),
+                ("verion_rt", Integrator::Vcm),
             ],
         )?;
+    }
+    if let Some(v) = get_dict(d, "vcm")? {
+        let def = verion_gpu::VcmConfig::default();
+        s.vcm = verion_gpu::VcmConfig {
+            merge_radius_scale: get(&v, "merge_radius_scale")?.unwrap_or(def.merge_radius_scale),
+            radius_alpha: get(&v, "radius_alpha")?.unwrap_or(def.radius_alpha),
+            caustic_radius_ratio: get(&v, "caustic_radius_ratio")?
+                .unwrap_or(def.caustic_radius_ratio),
+            enable_vc: get(&v, "enable_vc")?.unwrap_or(def.enable_vc),
+            enable_vm: get(&v, "enable_vm")?.unwrap_or(def.enable_vm),
+            enable_light_tracing: get(&v, "enable_light_tracing")?
+                .unwrap_or(def.enable_light_tracing),
+            enable_guiding: get(&v, "enable_guiding")?.unwrap_or(def.enable_guiding),
+            enable_spectral: get(&v, "enable_spectral")?.unwrap_or(def.enable_spectral),
+            light_path_count: get(&v, "light_path_count")?.unwrap_or(def.light_path_count),
+        };
     }
     s.multiscatter = get(d, "multiscatter")?.unwrap_or(true);
     let def_path = verion_gpu::PathConfig::default();

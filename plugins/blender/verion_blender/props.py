@@ -216,7 +216,11 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
     )
     integrator: EnumProperty(
         name="Integrator",
-        items=[("MEGAKERNEL", "Megakernel", "One thread per path"), ("WAVEFRONT", "Wavefront", "One kernel per stage")],
+        items=[
+            ("MEGAKERNEL", "Megakernel", "One thread per path"),
+            ("WAVEFRONT", "Wavefront", "One kernel per stage"),
+            ("VCM", "Verion RT (VCM)", "Bidirectional VCM + Progressive Photon Merging + Hero Spectral caustics"),
+        ],
         default="MEGAKERNEL",
     )
     multiscatter: BoolProperty(name="Multiple Scattering", description="Energy compensation for rough GGX", default=True)

@@ -60,6 +60,9 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
     uint prevInst = 0u;
     uint cls = 0u;
     float3 radiance = float3(0.0);
+    Parts parts = (Parts)0;
+    float visLit = 0.0;
+    float visTotal = 0.0;
 
     // Pair this pixel with one light subpath for BDPT vertex connections (s>=2, t>=2).
     uint pairedPath = (lightPathCount > 0u) ? (pixel % lightPathCount) : 0u;
@@ -94,7 +97,13 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                 float wCam = vcmMis(directPdfW) * mis.dVCM + vcmMis(emissionPdfW) * mis.dVC;
                 misWeight = 1.0 / (1.0 + wCam);
             }
-            radiance += clampIndirect(depth, thr * bgLe * misWeight);
+            float3 bgContrib = clampIndirect(depth, thr * bgLe * misWeight);
+            radiance += bgContrib;
+            if (lightingOn)
+            {
+                parts.file(depth, cls, bgContrib);
+                addLightGroup(pixel, params[110] & 7u, bgContrib);
+            }
             break;
         }
 
@@ -167,7 +176,10 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                         }
                     }
                 }
-                radiance += clampIndirect(depth + 1u, thr * volRad);
+                float3 vContrib = clampIndirect(depth + 1u, thr * volRad);
+                radiance += vContrib;
+                if (lightingOn)
+                    parts.file(depth + 1u, depth == 0u ? 2u : cls, vContrib);
             }
             // Beer-Lambert + out-scattering transmittance across the segment.
             if (heroLam > 0.0)
@@ -232,7 +244,14 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                     misWeight = 1.0 / (1.0 + wCam);
                 }
             }
-            radiance += clampIndirect(depth, thr * le * spHit * misWeight);
+            float3 emContrib = clampIndirect(depth, thr * le * spHit * misWeight);
+            radiance += emContrib;
+            if (lightingOn)
+            {
+                parts.file(depth, cls, emContrib);
+                uint eGroup = eb != 0u ? emitterLightGroup(emitters[(eb - 1u + hq.prim) * 16u + 15u]) : 0u;
+                addLightGroup(pixel, eGroup, emContrib);
+            }
         }
 
         // Cannot extend or connect further if segments already reached maxDepth.
@@ -249,19 +268,21 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
             // 2) Next-Event Estimation (s = 1, t = depth + 2; segments = depth + 2 <= maxDepth)
             // ------------------------------------------------------------------
 
-            // 2a) Deterministic loop over analytic lights (Point, Spot, Directional).
-            for (uint li = 0u; li < realLights; li++)
+            // 2a) Deterministic loop over analytic lights (Point, Spot, Directional + virtual main light for Stylized).
+            uint totalAnalytic = params[5];
+            for (uint li = 0u; li < totalAnalytic; li++)
             {
                 uint o = li * 20u;
                 uint kind = lights[o];
-                if (kind == 3u)
+                bool virt = (kind == 3u);
+                if (virt && !(lightingOn && depth == 0u))
                     continue;
                 if ((lights[o + 14u] & recvMask(hq.inst)) == 0u)
                     continue;
 
                 float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
                 float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
-                float lSelPdf = vcmLightWeights[li];
+                float lSelPdf = (!virt && li < realLights) ? vcmLightWeights[li] : 0.0;
                 float lightPickProb = pAnalytic * lSelPdf;
 
                 float3 wi;
@@ -270,12 +291,12 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                 float emissionPdfW;
                 float directPdfW;
 
-                if (kind == 1u)
+                if (kind == 1u || virt)
                 {
                     wi = -normalize(vec);
                     dist = 1.0e30;
                     liRad = col;
-                    float pdfPos = vcmDirLightPosPdf(hi.p, -wi);
+                    float pdfPos = virt ? 0.0 : vcmDirLightPosPdf(hi.p, -wi);
                     emissionPdfW = lightPickProb * pdfPos;
                     directPdfW = 1.0;
                 }
@@ -310,28 +331,57 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                 float cosi = dot(hi.n, wi);
                 if (cosi > 1.0e-5 && dot(hi.ng, wi) > 0.0 && (liRad.x + liRad.y + liRad.z) > 0.0)
                 {
-                    if (!occluded(hi.p, wi, dist - 1.0e-3))
+                    bool occ = occluded(hi.p, wi, dist - 1.0e-3);
+                    bool track = lightingOn && depth == 0u;
+                    if (!occ || track)
                     {
                         float3 wiL = float3(dot(wi, hi.T), dot(wi, hi.B), cosi);
-                        float3 fCos = evalReflective(surf, woL, wiL);
-                        float3 revWoL;
-                        Surface revSurf = vcmMakeSurface(hi, wi, revWoL);
-                        float bsdfRevPdfW = reflectivePdf(revSurf, revWoL, woL);
-                        // Delta light: wLight = 0 (cannot be hit by BSDF sampling).
-                        float wCam = vcmMis(emissionPdfW * cosi / max(directPdfW, 1.0e-12))
-                            * (misVmWeight + mis.dVCM + mis.dVC * vcmMis(bsdfRevPdfW));
-                        float misWeight = 1.0 / (1.0 + wCam);
-                        radiance += clampIndirect(depth, thr * fCos * liRad * misWeight);
+                        Lobes l = evalLobes(surf, woL, wiL);
+                        float misWeight = 1.0;
+                        if (!virt)
+                        {
+                            float3 revWoL;
+                            Surface revSurf = vcmMakeSurface(hi, wi, revWoL);
+                            float bsdfRevPdfW = reflectivePdf(revSurf, revWoL, woL);
+                            float wCam = vcmMis(emissionPdfW * cosi / max(directPdfW, 1.0e-12))
+                                * (misVmWeight + mis.dVCM + mis.dVC * vcmMis(bsdfRevPdfW));
+                            misWeight = 1.0 / (1.0 + wCam);
+                        }
+                        float3 cd = thr * l.diffuse * liRad * misWeight;
+                        float3 cs = thr * l.specular * liRad * misWeight;
+                        if (!occ && !virt)
+                        {
+                            float3 cTot = clampIndirect(depth, cd + cs);
+                            radiance += cTot;
+                            if (lightingOn)
+                                parts.addLight(depth, cls, cTot, cd, cs);
+                        }
+                        if (track)
+                        {
+                            float vv = virt ? 0.0 : lum(cd + cs);
+                            visTotal += vv;
+                            visLit += occ ? 0.0 : vv;
+                            // For Stylized toon ramps, pass un-MIS'd full direct light into the light slot
+                            // so direct shadow bands do not lose intensity to t=1/VM splits.
+                            float3 cdSlot = thr * l.diffuse * liRad;
+                            float3 csSlot = thr * l.specular * liRad;
+                            addSlot(pixel, lights[o + 13u], cdSlot / cosi, csSlot / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                            if (!occ && !virt)
+                                addLightGroup(pixel, lights[o + 17u], cd + cs);
+                        }
                     }
                 }
-                else if (surf.transmission > 0.0 && surf.metallic < 1.0 && surf.alpha >= 0.002 && dot(hi.ng, wi) < 0.0)
+                else if (!virt && surf.transmission > 0.0 && surf.metallic < 1.0 && surf.alpha >= 0.002 && dot(hi.ng, wi) < 0.0)
                 {
                     // Backlit rough dielectric (not covered by light tracing reflective splats).
                     float3 pBack = offsetRayT(hi.hit, -hi.ng, hi.hitT);
                     if (!occluded(pBack, wi, dist - 1.0e-3))
                     {
                         float3 bt = evalTransmissive(surf, woL, float3(dot(wi, hi.T), dot(wi, hi.B), cosi));
-                        radiance += clampIndirect(depth, thr * bt * liRad);
+                        float3 ct = clampIndirect(depth, thr * bt * liRad);
+                        radiance += ct;
+                        if (lightingOn)
+                            parts.file(depth + 1u, depth == 0u ? 2u : cls, ct);
                     }
                 }
             }
@@ -363,7 +413,9 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                     if (area > 1.0e-10 && cosi > 1.0e-5 && dot(hi.ng, wi) > 0.0 && cosl > 1.0e-5 && sp > 0.0
                         && (asuint(emitters[e + 14u]) & recvMask(hq.inst)) != 0u)
                     {
-                        if (!occluded(hi.p, wi, dist * (1.0 - 1.0e-3)))
+                        bool occ = occluded(hi.p, wi, dist * (1.0 - 1.0e-3));
+                        bool track = lightingOn && depth == 0u;
+                        if (!occ || track)
                         {
                             float directPdfA = pEmitterNee * selPdf / area;
                             float directPdfW = directPdfA * d2 / cosl;
@@ -381,8 +433,26 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                             float misWeight = 1.0 / (wLight + 1.0 + wCam);
 
                             float3 le = float3(emitters[e + 9u], emitters[e + 10u], emitters[e + 11u]) * sp;
-                            float3 fCos = evalReflective(surf, woL, wiL);
-                            radiance += clampIndirect(depth, thr * fCos * (le / max(directPdfW, 1.0e-12)) * misWeight);
+                            Lobes l = evalLobes(surf, woL, wiL);
+                            float scale = misWeight / max(directPdfW, 1.0e-12);
+                            float3 cd = thr * l.diffuse * le * scale;
+                            float3 cs = thr * l.specular * le * scale;
+                            if (!occ)
+                            {
+                                float3 cTot = clampIndirect(depth, cd + cs);
+                                radiance += cTot;
+                                if (lightingOn)
+                                    parts.addLight(depth, cls, cTot, cd, cs);
+                            }
+                            if (track)
+                            {
+                                float vv = lum(cd + cs);
+                                visTotal += vv;
+                                visLit += occ ? 0.0 : vv;
+                                addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                                if (!occ)
+                                    addLightGroup(pixel, emitterLightGroup(emitters[e + 15u]), cd + cs);
+                            }
                         }
                     }
                 }
@@ -409,7 +479,9 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                     float cosi = dot(hi.n, wi);
                     if (pdfDir > 1.0e-12 && cosi > 1.0e-5 && dot(hi.ng, wi) > 0.0)
                     {
-                        if (!occluded(hi.p, wi, 1.0e30))
+                        bool occ = occluded(hi.p, wi, 1.0e30);
+                        bool track = lightingOn && depth == 0u;
+                        if (!occ || track)
                         {
                             float directPdfW = pEnvNee * pdfDir;
                             float pdfPos = 1.0 / (PI * sceneRadius * sceneRadius);
@@ -427,8 +499,27 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                                 * (misVmWeight + mis.dVCM + mis.dVC * vcmMis(bsdfRevPdfW));
                             float misWeight = 1.0 / (wLight + 1.0 + wCam);
 
-                            float3 fCos = evalReflective(surf, woL, wiL);
-                            radiance += clampIndirect(depth, thr * fCos * (leBg / max(directPdfW, 1.0e-12)) * misWeight);
+                            Lobes l = evalLobes(surf, woL, wiL);
+                            float scale = misWeight / max(directPdfW, 1.0e-12);
+                            float3 cd = thr * l.diffuse * leBg * scale;
+                            float3 cs = thr * l.specular * leBg * scale;
+                            if (!occ)
+                            {
+                                float3 cTot = clampIndirect(depth, cd + cs);
+                                radiance += cTot;
+                                if (lightingOn)
+                                    parts.addLight(depth, cls, cTot, cd, cs);
+                            }
+                            if (track)
+                            {
+                                float vv = lum(cd + cs);
+                                visTotal += vv;
+                                visLit += occ ? 0.0 : vv;
+                                if (params[41] == 0u)
+                                    addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                                if (!occ)
+                                    addLightGroup(pixel, params[110] & 7u, cd + cs);
+                            }
                         }
                     }
                 }
@@ -516,7 +607,10 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                     {
                         contrib = thr * lv.thr.xyz * fCamCos * fLightCos * (geom * misWeight);
                     }
-                    radiance += clampIndirect(depth + 1u, contrib);
+                    float3 vcContrib = clampIndirect(depth + 1u, contrib);
+                    radiance += vcContrib;
+                    if (lightingOn)
+                        parts.file(depth + 1u, depth == 0u ? 0u : cls, vcContrib);
                     vcmRecordGuideFeedback(lv.guideKey, max(contrib, float3(0.0)));
                 }
             }
@@ -532,6 +626,8 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                 float3 cellF = hi.p * invCellSize;
                 int3 baseCell = int3(floor(cellF - 0.5));
                 float3 vmSum = float3(0.0);
+                float3 vmDirect = float3(0.0);
+                float3 vmIndirect = float3(0.0);
 
                 for (int dz = 0; dz <= 1; dz++)
                 for (int dy = 0; dy <= 1; dy++)
@@ -594,10 +690,30 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                             contrib = lv.thr.xyz * (fCos / cosLightGeo) * (kernelNorm * misWeight);
                         }
                         vmSum += contrib;
+                        if (lightingOn && depth == 0u)
+                        {
+                            if (lv.pathLen == 2u && !isCaustic)
+                                vmDirect += contrib;
+                            else
+                                vmIndirect += contrib;
+                        }
                         vcmRecordGuideFeedback(lv.guideKey, max(thr * contrib, float3(0.0)));
                     }
                 }
-                radiance += clampIndirect(depth + 1u, thr * vmSum);
+                float3 vmContrib = clampIndirect(depth + 1u, thr * vmSum);
+                radiance += vmContrib;
+                if (lightingOn)
+                {
+                    if (depth == 0u)
+                    {
+                        parts.directDiffuse += thr * vmDirect;
+                        parts.indirectDiffuse += clampIndirect(1u, thr * vmIndirect);
+                    }
+                    else
+                    {
+                        parts.file(depth + 1u, cls, vmContrib);
+                    }
+                }
             }
         }
 
@@ -669,10 +785,57 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
     }
 
     if (any(isnan(radiance)) || any(isinf(radiance)))
+    {
         radiance = float3(0.0);
+        if (lightingOn)
+        {
+            parts = (Parts)0;
+            visLit = 0.0;
+            visTotal = 0.0;
+        }
+    }
 
     uint o = 3u * pixel;
     accum[o] += radiance.x;
     accum[o + 1u] += radiance.y;
     accum[o + 2u] += radiance.z;
+
+    if (lightingOn)
+    {
+        uint lo = LIGHTING_STRIDE * pixel;
+        if (any(parts.directDiffuse != float3(0.0)))
+        {
+            lighting[lo + 0u] += parts.directDiffuse.x;
+            lighting[lo + 1u] += parts.directDiffuse.y;
+            lighting[lo + 2u] += parts.directDiffuse.z;
+        }
+        if (any(parts.indirectDiffuse != float3(0.0)))
+        {
+            lighting[lo + 3u] += parts.indirectDiffuse.x;
+            lighting[lo + 4u] += parts.indirectDiffuse.y;
+            lighting[lo + 5u] += parts.indirectDiffuse.z;
+        }
+        if (any(parts.specular != float3(0.0)))
+        {
+            lighting[lo + 6u] += parts.specular.x;
+            lighting[lo + 7u] += parts.specular.y;
+            lighting[lo + 8u] += parts.specular.z;
+        }
+        if (any(parts.transmission != float3(0.0)))
+        {
+            lighting[lo + 9u] += parts.transmission.x;
+            lighting[lo + 10u] += parts.transmission.y;
+            lighting[lo + 11u] += parts.transmission.z;
+        }
+        if (any(parts.emission != float3(0.0)))
+        {
+            lighting[lo + 12u] += parts.emission.x;
+            lighting[lo + 13u] += parts.emission.y;
+            lighting[lo + 14u] += parts.emission.z;
+        }
+        if (visLit != 0.0)
+            lighting[lo + 15u] += visLit;
+        if (visTotal != 0.0)
+            lighting[lo + 16u] += visTotal;
+    }
 }

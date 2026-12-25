@@ -11,9 +11,9 @@ use ash::vk;
 use gpu_allocator::MemoryLocation;
 use verion_gpu::{
     Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings, PathConfig, PostGrade,
-    RESTIR_FLOATS_PER_PIXEL, RayTracingBackend, Restir, UpdateReport,
+    RESTIR_FLOATS_PER_PIXEL, RayTracingBackend, Restir, UpdateReport, VcmConfig,
     pack::{self, MAX_DEPTH_CAP, PARAM_WORDS, SceneInfo, View},
-    readback,
+    readback, vcm as vcm_pack,
     wavefront::Stage,
 };
 use verion_scene::{Camera, Changes, Scene};
@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod stylize;
+mod vcm;
 mod wavefront;
 
 /// Most samples one megakernel thread takes in a row; the same as Metal's, see there.
@@ -109,6 +110,11 @@ pub struct Renderer {
     seed: u32,
     /// Compiled on first use, so megakernel-only users skip the compile; indexed like `pathtrace`.
     wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 8],
+    vcm_config: VcmConfig,
+    vcm_scene: vcm_pack::VcmSceneData,
+    vcm_weights: Buffer,
+    /// Indexed by `sss | (lighting << 1)`.
+    vcm_pipes: [OnceCell<Result<vcm::Pipelines, Error>>; 4],
     camera_rev: Cell<u64>,
     stylize_pipes: OnceCell<Result<stylize::Pipelines, Error>>,
     stylize_tables: RefCell<Option<stylize::StylizeTables>>,
@@ -140,6 +146,8 @@ impl Renderer {
         let textures = TextureSet::from_scene(ctx, scene, &packed.texture_images)?;
         let blases = accel::build_blases(ctx, &positions, &indices, &packed.meshes)?;
         let tlas = accel::build_tlas(ctx, &blases, &packed.tlas)?;
+        let vcm_scene = vcm_pack::pack_vcm_scene(scene, &packed.info);
+        let vcm_weights = put(ctx, &vcm_scene.light_weights, STORAGE, "vcm light weights")?;
         let pipe =
             |name, dynamic| Pipeline::new(ctx, name, spirv(name), dynamic, false, false, false);
         Ok(Self {
@@ -188,6 +196,10 @@ impl Renderer {
             restir: None,
             seed: 0,
             wavefront: Default::default(),
+            vcm_config: VcmConfig::default(),
+            vcm_scene,
+            vcm_weights,
+            vcm_pipes: Default::default(),
             camera_rev: Cell::new(1),
             stylize_pipes: OnceCell::new(),
             stylize_tables: RefCell::new(None),
@@ -316,6 +328,8 @@ pub struct Accumulation {
     lighting: Option<Buffer>,
     /// Path queues and state, made on the first wavefront `accumulate`.
     wavefront: Option<wavefront::Buffers>,
+    /// VCM vertex pool, light image, and spatial hash grid, made on the first VCM `accumulate`.
+    vcm: Option<vcm::Buffers>,
     /// GPU seconds of the extend and shade stages, when stage timing is on.
     stage_seconds: Option<[f64; 2]>,
     /// Adaptive sampling only: samples, luminance sum and luminance square sum per pixel.
@@ -460,6 +474,10 @@ impl RayTracingBackend for Renderer {
 
     fn set_path_config(&mut self, config: PathConfig) {
         self.path_config = config;
+    }
+
+    fn set_vcm_config(&mut self, config: VcmConfig) {
+        self.vcm_config = config;
     }
 
     fn set_region(&mut self, origin: [u32; 2], full_size: [u32; 2]) {
@@ -630,6 +648,15 @@ impl RayTracingBackend for Renderer {
         if !plan.vertices {
             self.prev_positions = None;
         }
+        if plan.lights || plan.emitters || plan.instances || plan.materials || plan.vertices {
+            self.vcm_scene = vcm_pack::pack_vcm_scene(scene, &self.info);
+            self.vcm_weights = put(
+                &self.ctx,
+                &self.vcm_scene.light_weights,
+                STORAGE,
+                "vcm light weights",
+            )?;
+        }
         Ok(report)
     }
 
@@ -660,6 +687,7 @@ impl RayTracingBackend for Renderer {
             gpu_seconds: 0.0,
             lighting,
             wavefront: None,
+            vcm: None,
             stage_seconds: None,
             pixel_stats: None,
             adaptive: None,
@@ -724,6 +752,11 @@ impl RayTracingBackend for Renderer {
             return Err(Error::Scene(
                 "adaptive sampling was switched mid-accumulation; start a new accumulation".into(),
             ));
+        }
+        if self.integrator == Integrator::Vcm {
+            self.run_vcm(acc, &base, samples)?;
+            acc.samples += samples;
+            return Ok(());
         }
         let wavefront = self.integrator == Integrator::Wavefront;
         if wavefront && acc.wavefront.is_none() {

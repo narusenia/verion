@@ -82,6 +82,7 @@ impl From<VerionMode> for Mode {
 pub enum VerionIntegrator {
     Megakernel = 0,
     Wavefront = 1,
+    Vcm = 2,
 }
 
 impl From<VerionIntegrator> for Integrator {
@@ -89,6 +90,7 @@ impl From<VerionIntegrator> for Integrator {
         match i {
             VerionIntegrator::Megakernel => Self::Megakernel,
             VerionIntegrator::Wavefront => Self::Wavefront,
+            VerionIntegrator::Vcm => Self::Vcm,
         }
     }
 }

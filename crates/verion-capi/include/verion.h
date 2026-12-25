@@ -32,6 +32,7 @@ typedef enum VerionMode {
 typedef enum VerionIntegrator {
     VERION_INTEGRATOR_MEGAKERNEL = 0,
     VERION_INTEGRATOR_WAVEFRONT = 1,
+    VERION_INTEGRATOR_VCM = 2,
 } VerionIntegrator;
 
 typedef enum VerionDenoiseDevice {

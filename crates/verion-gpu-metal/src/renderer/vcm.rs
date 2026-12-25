@@ -257,12 +257,13 @@ impl Renderer {
                 );
 
                 // Restore scene bindings 1..4 overwritten by grid passes before camera trace.
-                // SAFETY: matches `open_encoder` bindings 1..4.
+                // SAFETY: matches `open_encoder` bindings 1..5.
                 unsafe {
                     enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 1);
                     enc.setBuffer_offset_atIndex(Some(&self.positions), 0, 2);
                     enc.setBuffer_offset_atIndex(Some(&self.indices), 0, 3);
                     enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 4);
+                    enc.setBuffer_offset_atIndex(Some(&self.materials), 0, 5);
                 }
             }
 
@@ -299,6 +300,11 @@ impl Renderer {
                 enc.setBuffer_offset_atIndex(Some(&b.light_image), 0, 2);
                 enc.setBuffer_offset_atIndex(Some(&acc.buffer), 0, 3);
                 enc.setBuffer_offset_atIndex(Some(&b.counters), 0, 4);
+                enc.setBuffer_offset_atIndex(
+                    Some(acc.lighting.as_ref().unwrap_or(&self.no_lighting)),
+                    0,
+                    5,
+                );
             }
             enc.dispatchThreads_threadsPerThreadgroup(
                 MTLSize {
@@ -343,12 +349,13 @@ impl Renderer {
 
             // Re-bind scene buffers 1..4 for the next iteration (overwritten by resolve/prefix).
             if k + 1 < samples {
-                // SAFETY: matches `open_encoder` bindings 1..4.
+                // SAFETY: matches `open_encoder` bindings 1..5.
                 unsafe {
                     enc.setAccelerationStructure_atBufferIndex(Some(self.tlas.raw()), 1);
                     enc.setBuffer_offset_atIndex(Some(&self.positions), 0, 2);
                     enc.setBuffer_offset_atIndex(Some(&self.indices), 0, 3);
                     enc.setBuffer_offset_atIndex(Some(&self.instances), 0, 4);
+                    enc.setBuffer_offset_atIndex(Some(&self.materials), 0, 5);
                 }
             }
         }

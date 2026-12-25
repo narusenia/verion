@@ -1180,3 +1180,115 @@ fn vcm_volumetric_underwater_caustic_shafts_illuminate_medium() {
         "UPBP volumetric caustic shaft did not illuminate medium: PT={pt_center:.4}, VCM center={vcm_center:.4}, edge={vcm_edge:.4}"
     );
 }
+
+#[test]
+fn vcm_stylized_toon_preserves_caustics_with_lighting_aovs() {
+    let Some(ctx) = context() else { return };
+    // Verify Verion RT (VCM) works seamlessly with Stylized / Hybrid NPR (`LightingAovs` +
+    // `render_stylized`): toon-banded matte floor still displays bright focused glass caustics!
+    use verion_gpu::PostGrade;
+    use verion_scene::{HybridSurface, StylizationLayer, ToonRamp};
+
+    let mut s = Scene::new();
+    let toon_floor = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.85, 0.85, 0.85],
+            ior: 1.0,
+            roughness: 1.0,
+            ..BaseBsdf::default()
+        },
+        stylization: vec![
+            StylizationLayer::HybridSurface(HybridSurface {
+                diffuse: 1.0,
+                shadow: 0.0,
+                gi: 0.0,
+                specular: 0.0,
+                outline: 0.0,
+                reflection: 0.0,
+            }),
+            StylizationLayer::ToonRamp(ToonRamp {
+                thresholds: vec![0.35],
+                feather: 0.02,
+                palette: vec![[0.12, 0.14, 0.22], [0.95, 0.92, 0.88]],
+                light_wrap: 0.0,
+            }),
+        ],
+        ..Material::default()
+    });
+    let glass_mat = s.add_material(Material {
+        base: BaseBsdf {
+            base_color: [1.0, 1.0, 1.0],
+            metallic: 0.0,
+            roughness: 0.0,
+            transmission: 1.0,
+            ior: 1.5,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let floor = s.add_mesh(quad(
+        [-3.0, 0.0, -3.0],
+        [3.0, 0.0, -3.0],
+        [3.0, 0.0, 3.0],
+        [-3.0, 0.0, 3.0],
+    ));
+    let sphere = s.add_mesh(uv_sphere(0.45, 24, 32));
+    s.add_instance(Instance {
+        mesh: floor,
+        material: toon_floor,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_instance(Instance {
+        mesh: sphere,
+        material: glass_mat,
+        transform: [
+            [1.0, 0.0, 0.0, -0.35],
+            [0.0, 1.0, 0.0, 0.45],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    })
+    .unwrap();
+    s.add_light(Light::Spot {
+        position: [-2.2, 1.9, 0.0],
+        direction: [1.85, -1.45, 0.0],
+        color: [1.0, 0.98, 0.92],
+        intensity: 45.0,
+        inner_cone: 0.15,
+        outer_cone: 0.45,
+    });
+    s.set_camera(look_at(
+        [0.35, 1.8, 1.8],
+        [0.35, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        40.0,
+    ));
+
+    let mut r = Renderer::new(&ctx, &s).unwrap();
+    let (w, h) = (96u32, 96u32);
+    r.set_integrator(Integrator::Vcm);
+    let mut acc = r.new_accumulation(w, h, true).unwrap();
+    r.accumulate(&mut acc, 24).unwrap();
+    let stylized = r
+        .render_stylized(&mut acc, &s, &PostGrade::default())
+        .unwrap();
+
+    // Check that LightingAovs captured BOTH direct diffuse toon shadow AND bright indirect caustic!
+    let aovs = verion_gpu::Accumulation::lighting(&acc).expect("lighting AOVs");
+    let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let caustic_peak_aov = aovs
+        .indirect_diffuse
+        .iter()
+        .map(|&c| lum(c))
+        .fold(0.0f32, f32::max);
+    let stylized_peak = stylized.iter().map(|&c| lum(c)).fold(0.0f32, f32::max);
+    let direct_mean =
+        aovs.direct_diffuse.iter().map(|&c| lum(c)).sum::<f32>() / aovs.direct_diffuse.len() as f32;
+    eprintln!(
+        "vcm_stylized_toon: direct_mean={direct_mean:.4}, indirect_caustic_peak={caustic_peak_aov:.3}, stylized_peak={stylized_peak:.3}"
+    );
+    assert!(
+        direct_mean > 0.05 && caustic_peak_aov > 2.0 && stylized_peak > 2.0,
+        "Stylized VCM did not preserve lighting AOVs & caustics: direct={direct_mean:.4}, aov_peak={caustic_peak_aov:.3}, stylized_peak={stylized_peak:.3}"
+    );
+}

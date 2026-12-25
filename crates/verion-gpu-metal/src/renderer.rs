@@ -110,20 +110,24 @@ fn pipeline_with(
         .newLibraryWithSource_options_error(&NSString::from_str(msl), None)
         .map_err(|e| Error::Shader(e.to_string()))?;
     let name = NSString::from_str(entry);
-    let func = if msl.contains("function_constant(0)") {
+    let func = if msl.contains("function_constant(") {
         let values = MTLFunctionConstantValues::new();
         // SAFETY: the pointers are valid for the one byte a Metal `bool` takes, and Metal copies them.
         unsafe {
-            values.setConstantValue_type_atIndex(
-                NonNull::from(&restir_compiled).cast(),
-                MTLDataType::Bool,
-                0,
-            );
-            values.setConstantValue_type_atIndex(
-                NonNull::from(&nrc_compiled).cast(),
-                MTLDataType::Bool,
-                1,
-            );
+            if msl.contains("function_constant(0)") {
+                values.setConstantValue_type_atIndex(
+                    NonNull::from(&restir_compiled).cast(),
+                    MTLDataType::Bool,
+                    0,
+                );
+            }
+            if msl.contains("function_constant(1)") {
+                values.setConstantValue_type_atIndex(
+                    NonNull::from(&nrc_compiled).cast(),
+                    MTLDataType::Bool,
+                    1,
+                );
+            }
             if msl.contains("function_constant(2)") {
                 values.setConstantValue_type_atIndex(
                     NonNull::from(&sss_compiled).cast(),

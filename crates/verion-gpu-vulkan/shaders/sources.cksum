@@ -12,11 +12,11 @@ shaders/postprocess.slang 3208054739 26072
 shaders/restir_reproject.slang 788603052 3063
 shaders/stylize_ambient.slang 1084414754 2524
 shaders/stylize.slang 3947364431 4048
-shaders/vcm_camera_trace.slang 2037374285 32060
+shaders/vcm_camera_trace.slang 1407277681 39379
 shaders/vcm_grid_prefix.slang 3547868959 6374
 shaders/vcm_grid_scatter.slang 3964562020 1690
 shaders/vcm_light_trace.slang 627328378 17112
-shaders/vcm_resolve.slang 4055329940 1524
+shaders/vcm_resolve.slang 3242222920 2133
 shaders/wf_args.slang 4231570597 886
 shaders/wf_extend.slang 636433197 779
 shaders/wf_select.slang 3332485939 496

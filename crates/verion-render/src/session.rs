@@ -6,7 +6,7 @@ use std::sync::{
 use verion_denoise::{Denoiser, Device};
 use verion_gpu::{
     Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, NrcSettings, PathConfig,
-    RayTracingBackend, Restir, UpdateReport,
+    RayTracingBackend, Restir, UpdateReport, VcmConfig,
 };
 use verion_scene::Scene;
 use verion_stylization::ColorGrade;
@@ -37,6 +37,8 @@ pub struct Settings {
     /// Samples per pixel to reach (the most a pixel takes, under adaptive sampling).
     pub spp: u32,
     pub integrator: Integrator,
+    /// Configuration for `Integrator::Vcm` (Verion RT, ADR-0031).
+    pub vcm: VcmConfig,
     pub multiscatter: bool,
     pub path: PathConfig,
     pub adaptive: Option<Adaptive>,
@@ -70,6 +72,7 @@ impl Settings {
             region: None,
             spp,
             integrator: Integrator::Megakernel,
+            vcm: VcmConfig::default(),
             multiscatter: true,
             path: PathConfig::default(),
             adaptive: None,
@@ -353,6 +356,7 @@ impl<B: RayTracingBackend> Session<B> {
         self.renderer.set_multiscatter(settings.multiscatter);
         self.renderer.set_path_config(settings.path);
         self.renderer.set_integrator(settings.integrator);
+        self.renderer.set_vcm_config(settings.vcm);
         self.renderer.set_adaptive(settings.adaptive);
         self.renderer.set_restir(settings.restir());
         self.renderer.set_seed(settings.seed);

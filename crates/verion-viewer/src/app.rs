@@ -7,7 +7,7 @@ use eframe::egui::{self, Align, Align2, Color32, Key, Layout, PointerButton, Ric
 use egui_material_icons::icons::*;
 use verion_gpu::{
     Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, NrcSettings, PathConfig,
-    RayTracingBackend, Restir,
+    RayTracingBackend, Restir, VcmConfig,
 };
 
 /// The GPU backend of this platform (REQ-GPU-003): each platform builds exactly one.
@@ -265,6 +265,7 @@ pub struct App {
     adaptive_min_spp: u32,
     /// Path bounce & variance controls.
     path_config: PathConfig,
+    vcm_config: VcmConfig,
     /// ReSTIR DI (REQ-ACC-002): faster to a clean image with many emitters; biased, so not physical.
     restir: bool,
     restir_cfg: Restir,
@@ -446,6 +447,7 @@ impl App {
             adaptive_threshold: Adaptive::default().threshold,
             adaptive_min_spp: Adaptive::default().min_spp,
             path_config: PathConfig::default(),
+            vcm_config: VcmConfig::default(),
             restir: false,
             restir_cfg: Restir::default(),
             temporal: false,
@@ -1801,12 +1803,40 @@ impl App {
         widgets::row(ui, "integrator", |ui| {
             ui.radio_value(&mut integrator, Integrator::Megakernel, "Megakernel")
                 | ui.radio_value(&mut integrator, Integrator::Wavefront, "Wavefront")
+                | ui.radio_value(&mut integrator, Integrator::Vcm, "Verion RT")
         })
-        .on_hover_text("Same image; wavefront splits each bounce into queued stages (M3)");
+        .on_hover_text(
+            "Megakernel/Wavefront: path tracing; Verion RT: bidirectional VCM + photon merging + Hero spectral caustics",
+        );
         if integrator != self.integrator {
             self.integrator = integrator;
             self.renderer.set_integrator(integrator);
             self.restart();
+        }
+        if self.integrator == Integrator::Vcm {
+            let mut vcm_changed = false;
+            vcm_changed |= widgets::slider(
+                ui,
+                &mut self.vcm_config.merge_radius_scale,
+                0.002..=0.06,
+                "merge radius",
+            );
+            vcm_changed |= widgets::slider(
+                ui,
+                &mut self.vcm_config.caustic_radius_ratio,
+                0.1..=1.0,
+                "caustic ratio",
+            );
+            vcm_changed |=
+                widgets::checkbox(ui, &mut self.vcm_config.enable_vm, "Photon merging (SDS)");
+            vcm_changed |=
+                widgets::checkbox(ui, &mut self.vcm_config.enable_guiding, "Caustic guiding");
+            vcm_changed |=
+                widgets::checkbox(ui, &mut self.vcm_config.enable_spectral, "Hero spectral");
+            if vcm_changed {
+                self.renderer.set_vcm_config(self.vcm_config);
+                self.restart();
+            }
         }
         let mut path_changed = false;
         path_changed |= widgets::row(ui, "max depth", |ui| {

@@ -1,11 +1,15 @@
-// Verion RT (M9, ADR-0031): Stage 3 — Resolve Light Image (t=1 splats) into `accum` and clear
-// per-iteration atomic buffers (`vcmLightImage`, `vcmCounters`) for the next VCM iteration.
+// Verion RT (M9, ADR-0031): Stage 3 — Resolve Light Image (t=1 splats) into `accum` (and into
+// `lighting` indirectDiffuse AOV when Stylized LightingAOVs are enabled) and clear per-iteration
+// atomic buffers (`vcmLightImage`, `vcmCounters`) for the next VCM iteration.
 
 StructuredBuffer<uint> vcmParams;      // 0: 64-word VCM parameter block
-StructuredBuffer<uint> params;         // 1: standard PT params (width in [0], height in [1])
+StructuredBuffer<uint> params;         // 1: standard PT params (width in [0], height in [1], lighting in [28])
 RWStructuredBuffer<uint> vcmLightImage;// 2: atomic FP32 RGB splats (3 u32 words per pixel)
 RWStructuredBuffer<float> accum;       // 3: running radiance sum (3 floats per pixel)
 RWStructuredBuffer<uint> vcmCounters;  // 4: 16-word atomic counters
+RWStructuredBuffer<float> lighting;    // 5: LightingAovs (89 floats/pixel when params[28] != 0)
+
+static const uint LIGHTING_STRIDE = 89u;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -31,6 +35,14 @@ void vcm_resolve(uint3 tid : SV_DispatchThreadID)
         accum[o] += lt.x;
         accum[o + 1u] += lt.y;
         accum[o + 2u] += lt.z;
+        if (params[28] != 0u && (abs(lt.x) + abs(lt.y) + abs(lt.z)) > 0.0)
+        {
+            // File t=1 caustic splats into indirectDiffuse so Stylized/Toon compositing preserves caustics!
+            uint lo = LIGHTING_STRIDE * pixel;
+            lighting[lo + 3u] += lt.x;
+            lighting[lo + 4u] += lt.y;
+            lighting[lo + 5u] += lt.z;
+        }
     }
 
     // Clear light image splat buffer for next iteration.

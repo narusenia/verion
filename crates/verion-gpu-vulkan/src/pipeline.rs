@@ -18,7 +18,7 @@ pub const PARAMS_BINDING: u32 = 6;
 pub struct Pipeline {
     ctx: VulkanContext,
     pub bindings: Vec<Binding>,
-    dynamic: Option<u32>,
+    dynamic: Vec<u32>,
     set_layout: vk::DescriptorSetLayout,
     set1_layout: Option<vk::DescriptorSetLayout>,
     pub has_set1: bool,
@@ -34,6 +34,24 @@ impl Pipeline {
         name: &str,
         spv: &[u8],
         dynamic: Option<u32>,
+        restir: bool,
+        sss: bool,
+        lighting: bool,
+    ) -> Result<Self, Error> {
+        let dyn_slice: &[u32] = match &dynamic {
+            Some(b) => std::slice::from_ref(b),
+            None => &[],
+        };
+        Self::new_with_dynamic(ctx, name, spv, dyn_slice, restir, sss, lighting)
+    }
+
+    /// Like `new`, supporting multiple dynamic storage-buffer bindings (sorted ascending for
+    /// `vkCmdBindDescriptorSets` dynamic offsets).
+    pub fn new_with_dynamic(
+        ctx: &VulkanContext,
+        name: &str,
+        spv: &[u8],
+        dynamic: &[u32],
         restir: bool,
         sss: bool,
         lighting: bool,
@@ -128,7 +146,7 @@ impl Pipeline {
                 Ok(p) => Ok(Self {
                     ctx: ctx.clone(),
                     bindings,
-                    dynamic,
+                    dynamic: dynamic.to_vec(),
                     set_layout,
                     set1_layout,
                     has_set1,
@@ -148,11 +166,11 @@ impl Pipeline {
     }
 }
 
-fn descriptor_type(b: Binding, dynamic: Option<u32>) -> vk::DescriptorType {
+fn descriptor_type(b: Binding, dynamic: &[u32]) -> vk::DescriptorType {
     match b.kind {
         Kind::AccelerationStructure => vk::DescriptorType::ACCELERATION_STRUCTURE_KHR,
         Kind::UniformBuffer => vk::DescriptorType::UNIFORM_BUFFER,
-        Kind::StorageBuffer if dynamic == Some(b.binding) => {
+        Kind::StorageBuffer if dynamic.contains(&b.binding) => {
             vk::DescriptorType::STORAGE_BUFFER_DYNAMIC
         }
         Kind::StorageBuffer => vk::DescriptorType::STORAGE_BUFFER,
@@ -197,7 +215,7 @@ impl Descriptors {
         let per = |ty, n| vk::DescriptorPoolSize::default().ty(ty).descriptor_count(n);
         let sizes = [
             per(vk::DescriptorType::STORAGE_BUFFER, max_sets * 32),
-            per(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC, max_sets),
+            per(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC, max_sets * 2),
             per(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR, max_sets),
         ];
         // SAFETY: destroyed in `drop`.
@@ -240,7 +258,7 @@ impl Descriptors {
                 let write = vk::WriteDescriptorSet::default()
                     .dst_set(set)
                     .dst_binding(b.binding)
-                    .descriptor_type(descriptor_type(*b, pipeline.dynamic));
+                    .descriptor_type(descriptor_type(*b, &pipeline.dynamic));
                 match res {
                     Res::Accel(handle) => {
                         let handles = [handle];

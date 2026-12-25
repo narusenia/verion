@@ -45,13 +45,15 @@ impl Mode {
     }
 }
 
-/// Form of the path tracer (REQ-GPU-005). Both give the same image.
+/// Form of the integrator (REQ-GPU-005, ADR-0031).
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum IntegratorArg {
     /// One GPU thread per path
     Megakernel,
     /// One kernel per stage and bounce, with compacted path queues
     Wavefront,
+    /// Verion RT: Bidirectional VCM + Progressive Photon Merging + Hero Spectral caustics
+    Vcm,
 }
 
 /// The OIDN device `--denoise` runs on.
@@ -538,7 +540,9 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     renderer.set_integrator(match args.integrator {
         IntegratorArg::Megakernel => Integrator::Megakernel,
         IntegratorArg::Wavefront => Integrator::Wavefront,
+        IntegratorArg::Vcm => Integrator::Vcm,
     });
+    renderer.set_vcm_config(verion_gpu::VcmConfig::default());
     renderer.set_stage_timing(args.stage_timing);
     renderer.set_restir(restir.then_some(Restir {
         di: true,
