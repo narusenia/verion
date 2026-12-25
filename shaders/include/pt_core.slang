@@ -269,6 +269,8 @@ float fresnelDielectric(float cosi, float eta)
     return 0.5 * (rs * rs + rp * rp);
 }
 
+#include "spectral.slang"
+
 void basis(float3 n, out float3 t, out float3 b)
 {
     float3 a = abs(n.x) > 0.9 ? float3(0, 1, 0) : float3(1, 0, 0);
@@ -499,6 +501,9 @@ struct Surface
     float sheenP;    // chance the sampler takes the sheen lobe: max(sheenColor) * E(view); the base keeps 1 - sheenP
     float coatP;     // chance the sampler takes the coat lobe: coat * Fresnel at the view angle; the base keeps 1 - coatP
     float coatAtten; // multiscatter-aware coat attenuation of the base (equals coatP when multiscatter is off)
+    float iridescence;          // thin-film blend weight in [0, 1] (KHR_materials_iridescence)
+    float iridescenceIor;       // thin-film refractive index (>= 1.0)
+    float iridescenceThickness; // thin-film thickness in nm
 };
 
 struct Lobes
@@ -592,9 +597,19 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
     // The cosine cancels against the 1 / (4 cos wi cos wo) of the microfacet BRDF.
     float core = DAniso(hh, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY) / (4.0 * woL.z);
     float t = s.transmission;
+    float3 fMetal = schlick(s.albedo, woh);
+    float3 fDielOpaque = float3(fresnelDielectric(woh, s.ior));
+    float3 fDielTrans = float3(fresnelDielectric(woh, s.eta));
+    if (s.iridescence > 0.0)
+    {
+        float3 fIrid = evalThinFilmFresnelRgb(woh, s.iridescenceIor, s.iridescenceThickness, s.ior, s.metallic, s.albedo);
+        fMetal = lerp(fMetal, fIrid, s.iridescence);
+        fDielOpaque = lerp(fDielOpaque, fIrid, s.iridescence);
+        fDielTrans = lerp(fDielTrans, fIrid, s.iridescence);
+    }
     Lobes l;
-    l.specular = s.metallic * schlick(s.albedo, woh) * multiscatterFactor(s, woL.z) * core
-        + (1.0 - s.metallic) * (t * fresnelDielectric(woh, s.eta) * s.tComp + (1.0 - t) * fresnelDielectric(woh, s.ior)) * core;
+    l.specular = s.metallic * fMetal * multiscatterFactor(s, woL.z) * core
+        + (1.0 - s.metallic) * (t * fDielTrans * s.tComp + (1.0 - t) * fDielOpaque) * core;
     l.diffuse = (1.0 - s.metallic) * (1.0 - t) * (1.0 - s.fSelEval) * s.albedo * (wiL.z / PI);
     // Layers, outermost last: base, sheen scaled so the pair keeps energy, then the coat.
     if (s.sheenP > 0.0)
@@ -727,7 +742,7 @@ float reflectivePdf(Surface s, float3 woL, float3 wiL)
 // material factor times the opacity texture's red channel at the hit's UV (finest level, so a cutout stays sharp).
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 44;
+    uint mi = instances[instIdx * 16 + 2] * 48;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
@@ -1102,7 +1117,7 @@ float3 sssExitShadingNormal(uint instIdx, uint primIdx, float2 bary, float3 ngOu
         if (dot(ns, ngOut) < 0.0)
             ns = -ns;
     }
-    uint mi = instances[inst + 2] * 44;
+    uint mi = instances[inst + 2] * 48;
     uint texNm = uint(materials[mi + 13]);
     if (texNm > 0 && bumpWeight > 0.01)
     {
@@ -1740,7 +1755,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
             if (opacity < 1.0 && rng.next() >= opacity)
             {
-                uint miPass = instances[inst + 2] * 44;
+                uint miPass = instances[inst + 2] * 48;
                 float volDens = materials[miPass + 31];
                 if (sssCompiled && volDens > 0.0 && outside)
                 {
@@ -1838,7 +1853,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float3 n = outside ? ns : -ns;
         float3 nPreBump = n;
 
-        uint mi = instances[inst + 2] * 44;
+        uint mi = instances[inst + 2] * 48;
         uint matFlags = asuint(materials[mi + 35]);
         float3 albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
         if ((matFlags & 1u) != 0u)
@@ -1862,6 +1877,8 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         uint texSheenRough = uint(materials[mi + 39]);
         uint texTrans = uint(materials[mi + 40]);
         uint texSss = uint(materials[mi + 41]);
+        uint texIrid = uint(materials[mi + 46]);
+        uint texIridThick = uint(materials[mi + 47]);
         float2 texRM = float2(1.0); // x = roughness (green), y = metallic (blue)
         float3 texEmission = float3(1.0);
         float3 anisoTexVal = float3(1.0, 0.5, 1.0); // RG=(1,0) -> (1.0, 0.5), B=1.0
@@ -1871,9 +1888,11 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float texSheenRoughMul = 1.0;
         float texTransMul = 1.0;
         float texSssMul = 1.0;
+        float texIridMul = 1.0;
+        float texIridThickVal = 1.0;
         float3 uvTg = float3(0.0);
         bool hasUvTg = false;
-        if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texSss > 0 || aniso > 1.0e-4)
+        if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texSss + texIrid + texIridThick > 0 || aniso > 1.0e-4)
         {
             float2 uv0 = float2(uvs[8 * i0], uvs[8 * i0 + 1]);
             float2 uv1 = float2(uvs[8 * i1], uvs[8 * i1 + 1]);
@@ -1913,6 +1932,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 texTransMul = sampleTexture(texTrans - 1, uv, footprint).x;
             if (texSss > 0)
                 texSssMul = sampleTexture(texSss - 1, uv, footprint).x;
+            if (texIrid > 0)
+                texIridMul = sampleTexture(texIrid - 1, uv, footprint).x;
+            if (texIridThick > 0)
+                texIridThickVal = sampleTexture(texIridThick - 1, uv, footprint).y;
             if (texNm > 0 || aniso > 1.0e-4)
             {
                 // Tangent frame from the UV derivatives of this triangle; green points up the image (-v).
@@ -2094,6 +2117,17 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float sheenR = max(materials[mi + 17] * texSheenRoughMul, 0.07);
         surf.sheenAlpha = sheenR * sheenR;
         surf.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, sheenR) : 0.0;
+        surf.iridescence = outside ? clamp(materials[mi + 42] * texIridMul, 0.0, 1.0) : 0.0;
+        surf.iridescenceIor = max(materials[mi + 43], 1.0);
+        surf.iridescenceThickness = lerp(materials[mi + 44], materials[mi + 45], texIridThickVal);
+        if (surf.iridescence > 0.0 && metallic < 1.0 && transmission < 1.0)
+        {
+            float3 fIridV = evalThinFilmFresnelRgb(woL.z, surf.iridescenceIor, surf.iridescenceThickness, ior, 0.0, albedo);
+            float fIridMax = clamp(max(fIridV.x, max(fIridV.y, fIridV.z)), 0.02, 0.99);
+            fSel = lerp(fSel, fIridMax, surf.iridescence);
+            surf.fSel = fSel;
+            surf.fSelEval = (params[29] != 0) ? (fSel * ggxAlbedo(woL.z, alphaEff)) : fSel;
+        }
 
         // Partition diffuse vs subsurface BEFORE NEE so the exit point reuses the single NEE &
         // bounce path below with zero duplicated RayQuery/light loops (keeps non-SSS occupancy high).
@@ -2130,6 +2164,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 surf.coatAtten = 0.0;
                 surf.sheenP = 0.0;
                 surf.sheenColor = float3(0.0);
+                surf.iridescence = 0.0;
                 pSssBranch = 0.0;
             }
             else
@@ -2527,17 +2562,24 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
-                w = schlick(albedo, woh) * multiscatterFactor(surf, woL.z) * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale;
+                float3 fM = schlick(albedo, woh);
+                if (surf.iridescence > 0.0)
+                    fM = lerp(fM, evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, ior, 1.0, albedo), surf.iridescence);
+                w = fM * multiscatterFactor(surf, woL.z) * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale;
             }
             else if (lobe < metallic + (1.0 - metallic) * transmission)
             {
                 float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
                 float woh = dot(woL, h);
-                if (u3 < fresnelDielectric(woh, eta))
+                float fDie = fresnelDielectric(woh, eta);
+                float3 fTint = (surf.iridescence > 0.0)
+                    ? lerp(float3(fDie), evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, ior, 0.0, albedo), surf.iridescence)
+                    : float3(fDie);
+                if (u3 < fDie)
                 {
                     wiL = 2.0 * woh * h - woL;
                     ok = wiL.z > 0.0;
-                    w = float3(G1Aniso(wiL, alphaX, alphaY) * surf.tComp * coatBaseScale);
+                    w = (fTint / max(fDie, 1.0e-4)) * (G1Aniso(wiL, alphaX, alphaY) * surf.tComp * coatBaseScale);
                 }
                 else
                 {
@@ -2548,7 +2590,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                     refracted = true;
                     lobeCls = 2;
                     // Radiance scales by (n_incident / n_transmitted)^2 across the interface.
-                    w = albedo * G1Aniso(wiL, alphaX, alphaY) * r * r * surf.tComp * coatBaseScale;
+                    w = albedo * ((1.0 - fTint) / max(1.0 - fDie, 1.0e-4)) * (G1Aniso(wiL, alphaX, alphaY) * r * r * surf.tComp * coatBaseScale);
                 }
             }
             else if (u3 < fSel)
@@ -2557,7 +2599,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
-                w = float3(fresnelDielectric(woh, ior) / fSel * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale);
+                float3 fD = float3(fresnelDielectric(woh, ior));
+                if (surf.iridescence > 0.0)
+                    fD = lerp(fD, evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, ior, 0.0, albedo), surf.iridescence);
+                w = (fD / max(fSel, 1.0e-4)) * (G1Aniso(wiL, alphaX, alphaY) * coatBaseScale);
             }
             else
             {

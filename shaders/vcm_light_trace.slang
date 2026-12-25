@@ -51,8 +51,12 @@ void vcm_light_trace(uint3 tid : SV_DispatchThreadID)
     uint guideKey = em.guideKey;
 
     float pathLen = 0.0;
-    float lambdaDisp = -1.0;
+    float heroLam = 0.0; // > 0 when locked onto a Hero Wavelength in [380, 720] nm (dispersive path)
     bool hasSpecularAncestor = false;
+    bool inVolume = false;
+    float3 volSigmaA = float3(0.0);
+    float3 volTint = float3(1.0);
+    float volDensity = 0.0;
     uint storedStart = 0u;
     uint storedCount = 0u;
 
@@ -91,16 +95,112 @@ void vcm_light_trace(uint3 tid : SV_DispatchThreadID)
 
         pathLen += hq.t;
 
-        // Lock continuous dispersion wavelength on first dispersive glass hit (Phase 1-2 fallback;
-        // Phase 3 upgrades this to 4-wavelength Hero Spectral transport).
-        uint miCheck = instances[hq.inst * 16u + 2u] * 44u;
-        if (lambdaDisp < 0.0 && materials[miCheck + 21u] > 0.0 && materials[miCheck + 8u] > 0.0)
+        // UPBP Participating Medium (Krivánek et al. 2014): Beer-Lambert spectral absorption and
+        // single-scatter volumetric caustic vertices inside transmissive volumes (`volDensity > 0`).
+        if (inVolume && volDensity > 0.0)
         {
-            lambdaDisp = rng.next();
-            thr *= spectralWeight(lambdaDisp);
+            float segLen = min(hq.t, 32.0);
+            float sigmaS = clamp(volDensity * 0.25, 0.0, 2.0);
+            float tauS = sigmaS * segLen;
+            // Estimator splitting: deposit a 3D volumetric caustic photon along the beam segment
+            // AND continue the surface ray attenuated by exp(-(sigmaA + sigmaS) * segLen).
+            if (tauS > 1.0e-4)
+            {
+                float pScatter = 1.0 - exp(-tauS);
+                float pPick = min(pScatter, 0.75);
+                if (rng.next() < pPick)
+                {
+                    float tMed = -log(max(1.0 - rng.next() * pScatter, 1.0e-6)) / sigmaS;
+                    float3 pVol = org + dir * tMed;
+                    float3 trMed = exp(-volSigmaA * tMed);
+                    float volWeight = pScatter / pPick;
+                    float3 volFlux;
+                    if (heroLam > 0.0)
+                    {
+                        float saLam = -log(max(spectralUpsample(volTint, heroLam), 0.002)) * volDensity;
+                        volFlux = float3(thr.x * exp(-saLam * tMed) * volWeight, 0.0, 0.0);
+                    }
+                    else
+                    {
+                        volFlux = thr * trMed * volTint * volWeight;
+                    }
+
+                    // Store 3D volumetric photon in the same Counting-Sort hash grid for UPBP VM!
+                    if (vmOn && storedCount < MAX_LOCAL_VERTS)
+                    {
+                        VcmLightVertex lv;
+                        lv.pos = pVol;
+                        lv.pathLen = s;
+                        lv.flags = VCM_FLAG_VOLUME | (hasSpecularAncestor ? VCM_FLAG_CAUSTIC : 0u);
+                        lv.matIdx = 0u;
+                        lv.thr = float4(volFlux, 0.0);
+                        lv.dVCM = 0.0;
+                        lv.dVC = 0.0;
+                        lv.dVM = 0.0;
+                        lv.lambdaHero = heroLam;
+                        lv.wo = -dir;
+                        lv.ns = -dir;
+                        lv.ng = -dir;
+                        lv.albedo = volTint;
+                        lv.rough = 1.0;
+                        lv.metallic = 0.0;
+                        lv.ior = 1.0;
+                        lv.coat = 0.0;
+                        lv.coatRough = 0.0;
+                        lv.guideKey = guideKey;
+                        localVerts[storedCount] = lv;
+                        storedCount++;
+                        InterlockedAdd(vcmCounters[3], 1u);
+                    }
+
+                    // Direct t=1 volumetric light tracing splat (illuminates god rays / caustic shafts).
+                    if (ltOn && s <= maxDepth)
+                    {
+                        VcmCamProj proj = vcmProjectVolumeToCamera(pVol, rng);
+                        if (proj.valid && !occluded(pVol, proj.dirToCam, proj.distToCam * (1.0 - 1.0e-3)))
+                        {
+                            float phase = vcmHgPhase(dot(dir, proj.dirToCam), 0.45);
+                            float3 attToCam = exp(-(volSigmaA + float3(sigmaS)) * min(proj.distToCam, segLen));
+                            float3 vRad;
+                            if (heroLam > 0.0)
+                                vRad = spectralCmfRgb(heroLam) * (volFlux.x * phase * proj.cameraPdfA);
+                            else
+                                vRad = volFlux * attToCam * (phase * proj.cameraPdfA);
+                            vcmSplatPixel(proj.pixel, clampIndirect(1u, vRad));
+                        }
+                    }
+                }
+            }
+            // Beer-Lambert + out-scattering transmittance for the surface ray reaching hq.t.
+            if (heroLam > 0.0)
+            {
+                float saLam = -log(max(spectralUpsample(volTint, heroLam), 0.002)) * volDensity;
+                thr.x *= exp(-(saLam + sigmaS) * segLen);
+            }
+            else
+            {
+                thr *= exp(-(volSigmaA + float3(sigmaS)) * segLen);
+            }
+            if ((heroLam > 0.0 ? thr.x : (thr.x + thr.y + thr.z)) <= 1.0e-8)
+                break;
         }
 
-        VcmHitInfo hi = vcmDecodeHit(hq, org, dir, pathLen, lambdaDisp);
+        // Hero Wavelength spectral transport (Wilkie et al. 2014):
+        // On the first dispersive glass hit, lock onto a continuous stratified Hero Wavelength in
+        // [380, 720] nm and convert flux to scalar spectral flux at `heroLam` so all downstream
+        // refraction, reflection, t=1 splatting, VC, and VM carry exact continuous CIE 1931 color!
+        uint miCheck = instances[hq.inst * 16u + 2u] * 48u;
+        if (heroLam == 0.0 && vcmSpectralEnabled() && materials[miCheck + 21u] > 0.0 && materials[miCheck + 8u] > 0.0)
+        {
+            float u0 = float(pcg(pathId ^ (params[43] * 0x9E3779B9u) ^ 0x517CC1B7u)) * (1.0 / 4294967296.0);
+            float4 lam4 = sampleHeroWavelengths(frac(u0 + float(iteration) * 0.61803398875));
+            heroLam = lam4.x;
+            float maxC = max(thr.x, max(thr.y, thr.z));
+            float fluxLam = (maxC > 1.0e-12) ? (spectralUpsample(thr / maxC, heroLam) * maxC) : 0.0;
+            thr = float3(fluxLam, 0.0, 0.0);
+        }
+
+        VcmHitInfo hi = vcmDecodeHit(hq, org, dir, pathLen, heroLam);
         float3 wo = -dir;
         float cosIn = max(abs(dot(hi.n, wo)), 1.0e-4);
 
@@ -132,7 +232,7 @@ void vcm_light_trace(uint3 tid : SV_DispatchThreadID)
                 lv.dVCM = mis.dVCM;
                 lv.dVC = mis.dVC;
                 lv.dVM = mis.dVM;
-                lv.lambdaHero = 0.0;
+                lv.lambdaHero = heroLam;
                 lv.wo = wo;
                 lv.ns = hi.n;
                 lv.ng = hi.ng;
@@ -170,10 +270,19 @@ void vcm_light_trace(uint3 tid : SV_DispatchThreadID)
                                     * (vmFactor + mis.dVCM + mis.dVC * vcmMis(bsdfRevPdfW));
                                 float misWeight = 1.0 / (1.0 + wLight);
                                 float geoDen = max(abs(dot(wo, hi.ng)), 1.0e-4);
-                                float3 contrib = thr * bsdfCos * (proj.cameraPdfA / geoDen) * misWeight;
+                                float3 contrib;
+                                if (heroLam > 0.0)
+                                {
+                                    float fLam = spectralUpsample(bsdfCos, heroLam);
+                                    contrib = spectralCmfRgb(heroLam) * (thr.x * fLam * (proj.cameraPdfA / geoDen) * misWeight);
+                                }
+                                else
+                                {
+                                    contrib = thr * bsdfCos * (proj.cameraPdfA / geoDen) * misWeight;
+                                }
                                 contrib = clampIndirect(s > 2u ? 1u : 0u, contrib);
                                 vcmSplatPixel(proj.pixel, contrib);
-                                vcmRecordGuideFeedback(guideKey, contrib * invNLight);
+                                vcmRecordGuideFeedback(guideKey, max(contrib, float3(0.0)) * invNLight);
                             }
                         }
                     }
@@ -190,9 +299,20 @@ void vcm_light_trace(uint3 tid : SV_DispatchThreadID)
         if (!bs.ok)
             break;
 
-        thr *= bs.weight;
-        if (any(isnan(thr)) || any(isinf(thr)) || (thr.x + thr.y + thr.z) <= 0.0)
-            break;
+        if (heroLam > 0.0)
+        {
+            float wMax = max(bs.weight.x, max(bs.weight.y, bs.weight.z));
+            float wLam = (wMax > 1.0e-12) ? (spectralUpsample(bs.weight / wMax, heroLam) * wMax) : 0.0;
+            thr.x *= wLam;
+            if (isnan(thr.x) || isinf(thr.x) || thr.x <= 0.0)
+                break;
+        }
+        else
+        {
+            thr *= bs.weight;
+            if (any(isnan(thr)) || any(isinf(thr)) || (thr.x + thr.y + thr.z) <= 0.0)
+                break;
+        }
 
         if (bs.isDelta)
         {
@@ -216,14 +336,39 @@ void vcm_light_trace(uint3 tid : SV_DispatchThreadID)
             mis.dVCM = vcmMis(invPdf);
         }
 
-        // Russian roulette (starts at params[82]): use dimensionless local bounce reflectance
-        // (not flux in Watts) and keep RR outside MIS ratios so E[sum_k w_k F_k^RR] is exact.
+        // EARS-inspired Caustic-Aware Adaptive Russian Roulette (Rath et al. 2022):
+        // Preserve specular/caustic glass chains with a high survival floor (0.85..0.98) to prevent
+        // fireflies inside multi-bounce prisms/gems, while terminating dim diffuse tails efficiently.
         if (bounce + 1u >= params[82])
         {
-            float pr = clamp(max(bs.weight.x, max(bs.weight.y, bs.weight.z)), 0.1, 0.95);
+            float baseW = max(bs.weight.x, max(bs.weight.y, bs.weight.z));
+            float pr = (bs.isDelta || hasSpecularAncestor)
+                ? clamp(baseW, 0.85, 0.98)
+                : clamp(baseW, 0.12, 0.95);
             if (rng.next() > pr)
                 break;
-            thr /= pr;
+            if (heroLam > 0.0)
+                thr.x /= pr;
+            else
+                thr /= pr;
+        }
+
+        // Track interior participating medium across refractive boundaries.
+        if (bs.refracted)
+        {
+            if (hi.outside && hi.volDensity > 0.0)
+            {
+                inVolume = true;
+                volDensity = hi.volDensity;
+                volTint = hi.volAbs;
+                volSigmaA = vcmBeerLambertSigmaA(hi.volAbs, hi.volDensity);
+            }
+            else if (!hi.outside)
+            {
+                inVolume = false;
+                volDensity = 0.0;
+                volSigmaA = float3(0.0);
+            }
         }
 
         dir = bs.wiWorld;

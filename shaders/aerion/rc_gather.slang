@@ -292,7 +292,7 @@ void rc_gather(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint3 tid 
 
     float3 n = normalize(guide.xyz);
     float3 albedo = ad.rgb;
-    uint mi = (ids.y - 1u) * 44u;
+    uint mi = (ids.y - 1u) * 48u;
     float metallic = materials[mi + 6u];
     float rough = materials[mi + 7u];
     if (prevS.a >= 0.0)

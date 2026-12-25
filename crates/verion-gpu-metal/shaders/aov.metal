@@ -208,7 +208,7 @@ float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 th
     uint _S7 = instIdx_0 * 16U;
 
 #line 35
-    uint mi_0 = kernelContext_2->instances_0[_S7 + 2U] * 44U;
+    uint mi_0 = kernelContext_2->instances_0[_S7 + 2U] * 48U;
     float op_0 = kernelContext_2->materials_0[mi_0 + 22U];
     uint tex_0 = uint(kernelContext_2->materials_0[mi_0 + 23U]);
 
@@ -545,7 +545,7 @@ struct RayDesc_0
 #line 111
         float _S30 = _S29 * _S17;
 
-        uint mi_1 = (&kernelContext_3)->instances_0[_S27] * 44U;
+        uint mi_1 = (&kernelContext_3)->instances_0[_S27] * 48U;
         float3 albedo_1 = float3((&kernelContext_3)->materials_0[mi_1], (&kernelContext_3)->materials_0[mi_1 + 1U], (&kernelContext_3)->materials_0[mi_1 + 2U]);
         uint texBase_0 = uint((&kernelContext_3)->materials_0[mi_1 + 10U]);
         if(texBase_0 > 0U)

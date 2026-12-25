@@ -185,6 +185,7 @@ unsafe fn material_from(
         subsurface_texture: image_id(s, desc.subsurface_texture, "subsurface_texture")?,
         use_vertex_color: desc.use_vertex_color,
         base_color_uv_set: desc.base_color_uv_set.min(1),
+        ..BaseBsdf::default()
     };
     // SAFETY: `stylization_json` and `stylization_images` are validated if non-null.
     let json = unsafe { opt_cstr_to_str(desc.stylization_json, "stylization_json") }?;

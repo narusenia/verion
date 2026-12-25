@@ -225,7 +225,7 @@ float pf_0(uint i_0, KernelContext_0 thread* kernelContext_0)
 float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 thread* kernelContext_1)
 {
     uint inst_0 = instIdx_0 * 16U;
-    uint mi_0 = kernelContext_1->instances_0[inst_0 + 2U] * 44U;
+    uint mi_0 = kernelContext_1->instances_0[inst_0 + 2U] * 48U;
     float op_0 = kernelContext_1->materials_0[mi_0 + 22U];
     uint texOp_0 = uint(kernelContext_1->materials_0[mi_0 + 23U]);
     if(texOp_0 == 0U)
@@ -1493,7 +1493,7 @@ uint rcWrcPackMeta_0(uint cascade_1, uint lastFrame_0, uint sampleCount_0)
         uint inst_2 = instIdx_1 * 16U;
         uint vo_1 = (&kernelContext_11)->instances_0[inst_2];
         uint tri_1 = (&kernelContext_11)->instances_0[inst_2 + 1U] + 3U * prim_1;
-        uint mi_1 = (&kernelContext_11)->instances_0[inst_2 + 2U] * 44U;
+        uint mi_1 = (&kernelContext_11)->instances_0[inst_2 + 2U] * 48U;
         uint i0_0 = (&kernelContext_11)->indices_0[tri_1] + vo_1;
         uint i1_0 = (&kernelContext_11)->indices_0[tri_1 + 1U] + vo_1;
         uint i2_0 = (&kernelContext_11)->indices_0[tri_1 + 2U] + vo_1;

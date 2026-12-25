@@ -797,7 +797,7 @@ float shadowSimple_0(float3 org_1, float3 dir_0, float maxT_0, KernelContext_0 t
 
     float3 n_2 = normalize((((&kernelContext_4)->curGuide_0).read(vec<uint,2>(((_S52)).xy), uint(((_S52)).z))).xyz);
     float3 albedo_1 = float3((&kernelContext_4)->albedoDepth_0[_S54], (&kernelContext_4)->albedoDepth_0[_S54 + 1U], (&kernelContext_4)->albedoDepth_0[_S54 + 2U]);
-    uint mi_0 = (_S53.y - 1U) * 44U;
+    uint mi_0 = (_S53.y - 1U) * 48U;
     float _S57 = (&kernelContext_4)->materials_0[mi_0 + 6U];
     float _S58 = (&kernelContext_4)->materials_0[mi_0 + 7U];
     int2 _S59 = int2(_S51);

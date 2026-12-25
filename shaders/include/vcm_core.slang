@@ -351,13 +351,14 @@ void vcmSplatPixel(uint pixel, float3 rad)
 {
     if (any(isnan(rad)) || any(isinf(rad)))
         return;
-    float3 c = max(rad, float3(0.0));
-    if (c.x + c.y + c.z <= 0.0)
+    // Preserve signed CIE 1931 -> Rec.709 spectral lobes during accumulation so Monte Carlo
+    // integration over monochromatic wavelengths stays 100% unbiased (clamped only at display).
+    if (abs(rad.x) + abs(rad.y) + abs(rad.z) <= 0.0)
         return;
     uint base = 3u * pixel;
-    vcmAtomicAddFloat(base, c.x);
-    vcmAtomicAddFloat(base + 1u, c.y);
-    vcmAtomicAddFloat(base + 2u, c.z);
+    vcmAtomicAddFloat(base, rad.x);
+    vcmAtomicAddFloat(base + 1u, rad.y);
+    vcmAtomicAddFloat(base + 2u, rad.z);
 }
 
 // 16+16 bit octahedral normal encoding (error < 1e-4 rad).
@@ -516,6 +517,11 @@ struct VcmHitInfo
     float coatRough;
     float3 sheenColor;
     float sheenRough;
+    float iridescence;
+    float iridescenceIor;
+    float iridescenceThickness;
+    float3 volAbs;     // interior medium transmittance color per meter
+    float volDensity;  // interior medium optical density (0 = none)
     bool outside;
     uint instIdx;
     uint primIdx;
@@ -573,7 +579,7 @@ VcmHitInfo vcmDecodeHit(Hit hq, float3 org, float3 dir, float pathLen, float lam
     float3 n = outside ? ns : -ns;
 
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 44u;
+    uint mi = matIdx * 48u;
     uint matFlags = asuint(materials[mi + 35u]);
     float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
     if ((matFlags & 1u) != 0u)
@@ -596,6 +602,8 @@ VcmHitInfo vcmDecodeHit(Hit hq, float3 org, float3 dir, float pathLen, float lam
     uint texSheenCol = uint(materials[mi + 38u]);
     uint texSheenRough = uint(materials[mi + 39u]);
     uint texTrans = uint(materials[mi + 40u]);
+    uint texIrid = uint(materials[mi + 46u]);
+    uint texIridThick = uint(materials[mi + 47u]);
 
     float2 texRM = float2(1.0);
     float3 texEmission = float3(1.0);
@@ -605,10 +613,12 @@ VcmHitInfo vcmDecodeHit(Hit hq, float3 org, float3 dir, float pathLen, float lam
     float3 texSheenColMul = float3(1.0);
     float texSheenRoughMul = 1.0;
     float texTransMul = 1.0;
+    float texIridMul = 1.0;
+    float texIridThickVal = 1.0;
     float3 uvTg = float3(0.0);
     bool hasUvTg = false;
 
-    if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans > 0u || aniso > 1.0e-4)
+    if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texIrid + texIridThick > 0u || aniso > 1.0e-4)
     {
         float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
         float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
@@ -646,6 +656,10 @@ VcmHitInfo vcmDecodeHit(Hit hq, float3 org, float3 dir, float pathLen, float lam
             texSheenRoughMul = sampleTexture(texSheenRough - 1u, uv, footprint).x;
         if (texTrans > 0u)
             texTransMul = sampleTexture(texTrans - 1u, uv, footprint).x;
+        if (texIrid > 0u)
+            texIridMul = sampleTexture(texIrid - 1u, uv, footprint).x;
+        if (texIridThick > 0u)
+            texIridThickVal = sampleTexture(texIridThick - 1u, uv, footprint).y;
         if (texNm > 0u || aniso > 1.0e-4)
         {
             float det = d1.x * d2.y - d2.x * d1.y;
@@ -679,8 +693,8 @@ VcmHitInfo vcmDecodeHit(Hit hq, float3 org, float3 dir, float pathLen, float lam
     float transmission = clamp(materials[mi + 8u] * texTransMul, 0.0, 1.0);
     float ior = materials[mi + 9u];
     float dispersion = materials[mi + 21u];
-    if (dispersion > 0.0 && transmission > 0.0 && lambdaDisp >= 0.0)
-        ior = dispersiveIor(ior, dispersion, lambdaDisp);
+    if (dispersion > 0.0 && transmission > 0.0 && lambdaDisp > 0.0)
+        ior = dispersiveIorNm(ior, dispersion, lambdaDisp);
 
     float alpha = max(rough * rough, 1.0e-3);
     float3 T, B;
@@ -750,6 +764,11 @@ VcmHitInfo vcmDecodeHit(Hit hq, float3 org, float3 dir, float pathLen, float lam
     hi.coatRough = clamp(materials[mi + 16u] * texCoatRoughMul, 0.0, 1.0);
     hi.sheenColor = outside ? (float3(materials[mi + 18u], materials[mi + 19u], materials[mi + 20u]) * texSheenColMul) : float3(0.0);
     hi.sheenRough = max(materials[mi + 17u] * texSheenRoughMul, 0.07);
+    hi.iridescence = outside ? clamp(materials[mi + 42u] * texIridMul, 0.0, 1.0) : 0.0;
+    hi.iridescenceIor = max(materials[mi + 43u], 1.0);
+    hi.iridescenceThickness = lerp(materials[mi + 44u], materials[mi + 45u], texIridThickVal);
+    hi.volAbs = clamp(float3(materials[mi + 28u], materials[mi + 29u], materials[mi + 30u]), float3(0.0), float3(1.0));
+    hi.volDensity = max(materials[mi + 31u], 0.0);
     hi.outside = outside;
     hi.matIdx = matIdx;
     return hi;
@@ -787,6 +806,16 @@ Surface vcmMakeSurface(VcmHitInfo hi, float3 woW, out float3 woL)
     float sheenMax = max(s.sheenColor.x, max(s.sheenColor.y, s.sheenColor.z));
     s.sheenAlpha = hi.sheenRough * hi.sheenRough;
     s.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, hi.sheenRough) : 0.0;
+    s.iridescence = hi.iridescence;
+    s.iridescenceIor = hi.iridescenceIor;
+    s.iridescenceThickness = hi.iridescenceThickness;
+    if (s.iridescence > 0.0 && hi.metallic < 1.0 && hi.transmission < 1.0)
+    {
+        float3 fIridV = evalThinFilmFresnelRgb(woL.z, s.iridescenceIor, s.iridescenceThickness, hi.ior, 0.0, hi.albedo);
+        float fIridMax = clamp(max(fIridV.x, max(fIridV.y, fIridV.z)), 0.02, 0.99);
+        s.fSel = lerp(s.fSel, fIridMax, s.iridescence);
+        s.fSelEval = (params[29] != 0u) ? (s.fSel * ggxAlbedo(woL.z, alphaEff)) : s.fSel;
+    }
     return s;
 }
 
@@ -796,7 +825,7 @@ Surface vcmMakeLightVertSurface(VcmLightVertex lv, float3 woCamW, out float3 T, 
     basis(lv.ns, T, B);
     woCamL = float3(dot(woCamW, T), dot(woCamW, B), max(dot(woCamW, lv.ns), 1.0e-4));
     bool outside = (lv.flags & VCM_FLAG_OUTSIDE) != 0u;
-    uint mi = lv.matIdx * 44u;
+    uint mi = lv.matIdx * 48u;
     float alpha = max(lv.rough * lv.rough, 1.0e-3);
     float transmission = clamp(materials[mi + 8u], 0.0, 1.0);
     Surface s;
@@ -827,6 +856,16 @@ Surface vcmMakeLightVertSurface(VcmLightVertex lv, float3 woCamW, out float3 T, 
     float sheenR = max(materials[mi + 17u], 0.07);
     s.sheenAlpha = sheenR * sheenR;
     s.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woCamL.z, sheenR) : 0.0;
+    s.iridescence = outside ? clamp(materials[mi + 42u], 0.0, 1.0) : 0.0;
+    s.iridescenceIor = max(materials[mi + 43u], 1.0);
+    s.iridescenceThickness = materials[mi + 45u];
+    if (s.iridescence > 0.0 && lv.metallic < 1.0 && transmission < 1.0)
+    {
+        float3 fIridV = evalThinFilmFresnelRgb(woCamL.z, s.iridescenceIor, s.iridescenceThickness, lv.ior, 0.0, lv.albedo);
+        float fIridMax = clamp(max(fIridV.x, max(fIridV.y, fIridV.z)), 0.02, 0.99);
+        s.fSel = lerp(s.fSel, fIridMax, s.iridescence);
+        s.fSelEval = (params[29] != 0u) ? (s.fSel * ggxAlbedo(woCamL.z, alpha)) : s.fSel;
+    }
     return s;
 }
 
@@ -897,17 +936,24 @@ VcmBsdfSample vcmSampleBsdf(VcmHitInfo hi, float3 woW, bool isLightPath, inout R
         float woh = dot(woL, h);
         wiL = 2.0 * woh * h - woL;
         ok = wiL.z > 0.0;
-        w = schlick(surf.albedo, woh) * multiscatterFactor(surf, woL.z) * G1Aniso(wiL, surf.alphaX, surf.alphaY) * coatBaseScale;
+        float3 fM = schlick(surf.albedo, woh);
+        if (surf.iridescence > 0.0)
+            fM = lerp(fM, evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, surf.ior, 1.0, surf.albedo), surf.iridescence);
+        w = fM * multiscatterFactor(surf, woL.z) * G1Aniso(wiL, surf.alphaX, surf.alphaY) * coatBaseScale;
     }
     else if (lobe < surf.metallic + (1.0 - surf.metallic) * surf.transmission)
     {
         float3 h = sampleVndfAniso(woL, surf.alphaX, surf.alphaY, u1, u2);
         float woh = dot(woL, h);
-        if (u3 < fresnelDielectric(woh, surf.eta))
+        float fDie = fresnelDielectric(woh, surf.eta);
+        float3 fTint = (surf.iridescence > 0.0)
+            ? lerp(float3(fDie), evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, surf.ior, 0.0, surf.albedo), surf.iridescence)
+            : float3(fDie);
+        if (u3 < fDie)
         {
             wiL = 2.0 * woh * h - woL;
             ok = wiL.z > 0.0;
-            w = float3(G1Aniso(wiL, surf.alphaX, surf.alphaY) * surf.tComp * coatBaseScale);
+            w = (fTint / max(fDie, 1.0e-4)) * (G1Aniso(wiL, surf.alphaX, surf.alphaY) * surf.tComp * coatBaseScale);
         }
         else
         {
@@ -920,7 +966,7 @@ VcmBsdfSample vcmSampleBsdf(VcmHitInfo hi, float3 woW, bool isLightPath, inout R
             // Camera paths transport radiance (scales by (n_i/n_t)^2 = r^2 across interface).
             // Light paths transport flux (etendue invariant: factor is 1.0, NOT r^2!).
             float etaScale = isLightPath ? 1.0 : (r * r);
-            w = surf.albedo * G1Aniso(wiL, surf.alphaX, surf.alphaY) * etaScale * surf.tComp * coatBaseScale;
+            w = surf.albedo * ((1.0 - fTint) / max(1.0 - fDie, 1.0e-4)) * (G1Aniso(wiL, surf.alphaX, surf.alphaY) * etaScale * surf.tComp * coatBaseScale);
         }
     }
     else if (u3 < surf.fSel)
@@ -929,7 +975,10 @@ VcmBsdfSample vcmSampleBsdf(VcmHitInfo hi, float3 woW, bool isLightPath, inout R
         float woh = dot(woL, h);
         wiL = 2.0 * woh * h - woL;
         ok = wiL.z > 0.0;
-        w = float3(fresnelDielectric(woh, surf.ior) / max(surf.fSel, 1.0e-5) * G1Aniso(wiL, surf.alphaX, surf.alphaY) * coatBaseScale);
+        float3 fD = float3(fresnelDielectric(woh, surf.ior));
+        if (surf.iridescence > 0.0)
+            fD = lerp(fD, evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, surf.ior, 0.0, surf.albedo), surf.iridescence);
+        w = (fD / max(surf.fSel, 1.0e-5)) * (G1Aniso(wiL, surf.alphaX, surf.alphaY) * coatBaseScale);
     }
     else
     {
@@ -988,6 +1037,29 @@ VcmBsdfSample vcmSampleBsdf(VcmHitInfo hi, float3 woW, bool isLightPath, inout R
     res.refracted = refracted;
     res.lobeCls = lobeCls;
     return res;
+}
+
+// Henyey-Greenstein phase function (normalized to integral = 1 over the unit sphere).
+float vcmHgPhase(float cosTheta, float g)
+{
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1.0e-4);
+    return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+// Physical Beer-Lambert absorption coefficient sigma_a (m^-1) from per-meter transmittance color
+// `volAbs` and optical density `volDensity`. Clear white (1,1,1) -> sigma_a = 0.
+float3 vcmBeerLambertSigmaA(float3 volAbs, float volDensity)
+{
+    return -log(max(volAbs, float3(0.002))) * volDensity;
+}
+
+// Camera projection for a 3D volumetric scatter vertex (omnidirectional: no surface normal check).
+VcmCamProj vcmProjectVolumeToCamera(float3 worldPos, inout Rng rng)
+{
+    float3 cp = float3(pf(11), pf(15), pf(19));
+    float3 toCam = normalize(cp - worldPos);
+    return vcmProjectToCamera(worldPos, toCam, rng);
 }
 
 // Camera projection for t=1 Light Tracing (supports Perspective, Thin-Lens DoF, Lens Shift,

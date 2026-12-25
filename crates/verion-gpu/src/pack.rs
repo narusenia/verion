@@ -17,7 +17,7 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
 pub const PARAM_WORDS: usize = 112;
-pub const MATERIAL_WORDS: usize = 44;
+pub const MATERIAL_WORDS: usize = 48;
 pub const LIGHT_WORDS: usize = 20;
 /// Interleaved per-vertex UV & color attribute stride (`[u0, v0, u1, v1, r, g, b, a]`).
 pub const VERTEX_UV_ATTR_FLOATS: usize = 8;
@@ -684,6 +684,8 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         let sheen_roughness_texture = texture(b.sheen_roughness_texture)?;
         let transmission_texture = texture(b.transmission_texture)?;
         let subsurface_texture = texture(b.subsurface_texture)?;
+        let iridescence_texture = texture(b.iridescence_texture)?;
+        let iridescence_thickness_texture = texture(b.iridescence_thickness_texture)?;
         let mat_flags = u32::from(b.use_vertex_color) | (u32::from(b.base_color_uv_set == 1) << 1);
         materials.extend([
             c[0],
@@ -728,8 +730,12 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
             sheen_roughness_texture,
             transmission_texture,
             subsurface_texture,
-            0.0,
-            0.0,
+            b.iridescence.clamp(0.0, 1.0),
+            b.iridescence_ior.max(1.0),
+            b.iridescence_thickness_min.max(0.0),
+            b.iridescence_thickness_max.max(0.0),
+            iridescence_texture,
+            iridescence_thickness_texture,
         ]);
     }
     debug_assert_eq!(materials.len(), scene.materials().len() * MATERIAL_WORDS);

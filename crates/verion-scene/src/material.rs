@@ -32,6 +32,19 @@ pub struct BaseBsdf {
     /// Spreads the IOR of the transmission per color channel: red `ior - h`, green `ior`, blue
     /// `ior + h` with `h = (ior - 1) * 0.025 * dispersion`.
     pub dispersion: f32,
+    /// Thin-film iridescence blend weight in `0..=1` (`KHR_materials_iridescence`, Belcour & Barla
+    /// 2017). 0 = none.
+    pub iridescence: f32,
+    /// Index of refraction of the dielectric thin-film layer (`>= 1.0`, default `1.3`).
+    pub iridescence_ior: f32,
+    /// Minimum thickness of the thin-film layer in nanometers (default `100.0`).
+    pub iridescence_thickness_min: f32,
+    /// Maximum thickness of the thin-film layer in nanometers (default `400.0`).
+    pub iridescence_thickness_max: f32,
+    /// Multiplies `iridescence` by red channel (`KHR_materials_iridescence`).
+    pub iridescence_texture: Option<ImageId>,
+    /// Interpolates thin-film thickness between `min` and `max` via green channel (`KHR_materials_iridescence`).
+    pub iridescence_thickness_texture: Option<ImageId>,
     /// Chance that a ray is stopped by the surface, in `0..=1`; otherwise it passes straight through
     /// (alpha). 1 = opaque. Stochastic, so it converges with the samples. Shadow rays follow the same
     /// rule, so a translucent surface casts a partial shadow.
@@ -99,6 +112,12 @@ impl Default for BaseBsdf {
             sheen_color: [0.0; 3],
             sheen_roughness: 0.0,
             dispersion: 0.0,
+            iridescence: 0.0,
+            iridescence_ior: 1.3,
+            iridescence_thickness_min: 100.0,
+            iridescence_thickness_max: 400.0,
+            iridescence_texture: None,
+            iridescence_thickness_texture: None,
             opacity: 1.0,
             opacity_texture: None,
             emission: [0.0; 3],

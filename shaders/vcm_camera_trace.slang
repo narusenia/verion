@@ -51,7 +51,12 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
     mis.dVM = 0.0;
 
     float pathLen = 0.0;
-    float lambdaDisp = -1.0;
+    float heroLam = 0.0; // > 0 when camera path entered dispersive glass (Hero Wavelength in nm)
+    bool inVolume = false;
+    float3 volSigmaA = float3(0.0);
+    float3 volTint = float3(1.0);
+    float volDensity = 0.0;
+    bool hasSpecularCam = false;
     uint prevInst = 0u;
     uint cls = 0u;
     float3 radiance = float3(0.0);
@@ -112,17 +117,85 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
 
         pathLen += hq.t;
 
-        // Lock continuous dispersion wavelength on first dispersive glass hit.
-        uint miCheck = instances[hq.inst * 16u + 2u] * 44u;
-        if (lambdaDisp < 0.0 && materials[miCheck + 21u] > 0.0 && materials[miCheck + 8u] > 0.0)
+        // UPBP Volumetric Caustics (Krivánek et al. 2014): 3D spherical photon gathering along
+        // camera segments traversing a scattering/absorbing volume + exact Beer-Lambert extinction.
+        if (inVolume && volDensity > 0.0)
+        {
+            float segLen = min(hq.t, 32.0);
+            float sigmaS = clamp(volDensity * 0.25, 0.0, 2.0);
+            if (vmOn && sigmaS > 1.0e-4 && segLen > 1.0e-4)
+            {
+                float rVol = mergeRadius;
+                float rVol2 = rVol * rVol;
+                // Normalized 3D Epanechnikov spherical kernel: 15 / (8 * pi * r^3) * (1 - d^2/r^2).
+                float k3dScale = 15.0 / max(8.0 * PI * rVol * rVol * rVol * float(lightPathCount), 1.0e-8);
+                static const uint VOL_STEPS = 4u;
+                float dt = segLen / float(VOL_STEPS);
+                float3 volRad = float3(0.0);
+                for (uint ms = 0u; ms < VOL_STEPS; ms++)
+                {
+                    float tm = (float(ms) + rng.next()) * dt;
+                    float3 pCam = org + dir * tm;
+                    float3 trCam = exp(-(volSigmaA + float3(sigmaS)) * tm);
+                    float3 cellF = pCam * invCellSize;
+                    int3 baseCell = int3(floor(cellF - 0.5));
+                    for (int dz = 0; dz <= 1; dz++)
+                    for (int dy = 0; dy <= 1; dy++)
+                    for (int dx = 0; dx <= 1; dx++)
+                    {
+                        uint cellH = vcmCellHash(baseCell + int3(dx, dy, dz));
+                        uint cStart = vcmGridCounts[VCM_GRID_SIZE + cellH];
+                        uint cEnd = vcmGridCounts[VCM_GRID_SIZE + cellH + 1u];
+                        for (uint si = cStart; si < cEnd; si++)
+                        {
+                            VcmLightVertex lv = vcmLoadLightVertex(vcmGridSorted[si]);
+                            if ((lv.flags & VCM_FLAG_VOLUME) == 0u)
+                                continue;
+                            float3 diff = pCam - lv.pos;
+                            float d2 = dot(diff, diff);
+                            if (d2 >= rVol2)
+                                continue;
+                            float phase = vcmHgPhase(dot(-dir, lv.wo), 0.45);
+                            float k3d = (1.0 - d2 / rVol2) * k3dScale;
+                            float3 pContrib = (lv.lambdaHero > 0.0)
+                                ? (spectralCmfRgb(lv.lambdaHero) * (lv.thr.x * phase * k3d))
+                                : (lv.thr.xyz * (phase * k3d));
+                            // Note: volumetric photon density sum(lv.thr * K_3D) / N_light already
+                            // carries sigma_s * fluence (W/m^3), so integrating along dt requires
+                            // only `* dt` (no duplicate sigma_s!).
+                            volRad += trCam * pContrib * dt;
+                        }
+                    }
+                }
+                radiance += clampIndirect(depth + 1u, thr * volRad);
+            }
+            // Beer-Lambert + out-scattering transmittance across the segment.
+            if (heroLam > 0.0)
+            {
+                float saLam = -log(max(spectralUpsample(volTint, heroLam), 0.002)) * volDensity;
+                thr *= exp(-(saLam + sigmaS) * segLen);
+            }
+            else
+            {
+                thr *= exp(-(volSigmaA + float3(sigmaS)) * segLen);
+            }
+            if (max(thr.x, max(thr.y, thr.z)) <= 1.0e-7)
+                break;
+        }
+
+        // Hero Wavelength spectral transport (Wilkie et al. 2014):
+        // Lock onto golden-ratio stratified Hero Wavelength in [380, 720] nm on first dispersive hit.
+        uint miCheck = instances[hq.inst * 16u + 2u] * 48u;
+        if (heroLam == 0.0 && vcmSpectralEnabled() && materials[miCheck + 21u] > 0.0 && materials[miCheck + 8u] > 0.0)
         {
             uint wHash = pixel ^ (params[43] * 0x9E3779B9u) ^ 0x517CC1B7u;
             float u0 = float(pcg(wHash)) * (1.0 / 4294967296.0);
-            lambdaDisp = frac(u0 + float(iteration) * 0.61803398875);
-            thr *= spectralWeight(lambdaDisp);
+            float4 lam4 = sampleHeroWavelengths(frac(u0 + float(iteration) * 0.61803398875));
+            heroLam = lam4.x;
+            thr *= spectralCmfRgb(heroLam);
         }
 
-        VcmHitInfo hi = vcmDecodeHit(hq, org, dir, pathLen, lambdaDisp);
+        VcmHitInfo hi = vcmDecodeHit(hq, org, dir, pathLen, heroLam);
         float3 wo = -dir;
         float cosIn = max(abs(dot(hi.n, wo)), 1.0e-4);
 
@@ -369,6 +442,8 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                 for (uint vi = 0u; vi < lvCount; vi++)
                 {
                     VcmLightVertex lv = vcmLoadLightVertex(lvStart + vi);
+                    if ((lv.flags & VCM_FLAG_VOLUME) != 0u)
+                        continue;
                     if (lv.pathLen + t - 1u > maxDepth)
                         break; // light vertices are stored in ascending pathLen order
 
@@ -430,9 +505,19 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                     // Geometry term: fCamCos has cosCam, fLightCos has (lv.wo . lv.ns).
                     // Exact adjoint factor: cosLightGeo / |lv.wo . lv.ng| / d2.
                     float geom = cosLightGeo / max(abs(dot(lv.wo, lv.ng)) * d2, 1.0e-8);
-                    float3 contrib = thr * lv.thr.xyz * fCamCos * fLightCos * (geom * misWeight);
+                    float3 contrib;
+                    if (lv.lambdaHero > 0.0)
+                    {
+                        float fC = spectralUpsample(fCamCos, lv.lambdaHero);
+                        float fL = spectralUpsample(fLightCos, lv.lambdaHero);
+                        contrib = thr * spectralCmfRgb(lv.lambdaHero) * (lv.thr.x * fC * fL * geom * misWeight);
+                    }
+                    else
+                    {
+                        contrib = thr * lv.thr.xyz * fCamCos * fLightCos * (geom * misWeight);
+                    }
                     radiance += clampIndirect(depth + 1u, contrib);
-                    vcmRecordGuideFeedback(lv.guideKey, contrib);
+                    vcmRecordGuideFeedback(lv.guideKey, max(contrib, float3(0.0)));
                 }
             }
 
@@ -459,6 +544,8 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                     {
                         uint vIdx = vcmGridSorted[si];
                         VcmLightVertex lv = vcmLoadLightVertex(vIdx);
+                        if ((lv.flags & VCM_FLAG_VOLUME) != 0u)
+                            continue;
                         // Merged path has (lv.pathLen - 1) + (t - 1) = lv.pathLen + t - 2 segments.
                         if (lv.pathLen + t - 2u > maxDepth)
                             continue;
@@ -495,9 +582,19 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
 
                         // Normalized Epanechnikov cone kernel K(d) / N_light = 2 * (1 - d^2/r^2) / etaVCM.
                         float kernelNorm = 2.0 * (1.0 - dist2 / r2) / max(etaHere, 1.0e-8);
-                        float3 contrib = lv.thr.xyz * (fCos / cosLightGeo) * (kernelNorm * misWeight);
+                        float3 contrib;
+                        if (lv.lambdaHero > 0.0)
+                        {
+                            // Continuous Hero Wavelength spectral photon merging (resolves SDS rainbows!).
+                            float fLam = spectralUpsample(fCos, lv.lambdaHero);
+                            contrib = spectralCmfRgb(lv.lambdaHero) * (lv.thr.x * (fLam / cosLightGeo) * (kernelNorm * misWeight));
+                        }
+                        else
+                        {
+                            contrib = lv.thr.xyz * (fCos / cosLightGeo) * (kernelNorm * misWeight);
+                        }
                         vmSum += contrib;
-                        vcmRecordGuideFeedback(lv.guideKey, thr * contrib);
+                        vcmRecordGuideFeedback(lv.guideKey, max(thr * contrib, float3(0.0)));
                     }
                 }
                 radiance += clampIndirect(depth + 1u, thr * vmSum);
@@ -520,6 +617,7 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
 
         if (bs.isDelta)
         {
+            hasSpecularCam = true;
             mis.dVCM = 0.0;
             float cMis = vcmMis(bs.cosOut);
             mis.dVC *= cMis;
@@ -535,14 +633,34 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
             mis.dVCM = vcmMis(invPdf);
         }
 
-        // Russian roulette (starts at params[82]): keep RR outside MIS ratios so MIS weights
-        // remain exact across all bidirectional strategies regardless of path throughput.
+        // EARS-inspired Caustic-Aware Adaptive Russian Roulette (Rath et al. 2022).
         if (depth >= params[82])
         {
-            float pr = clamp(max(thr.x, max(thr.y, thr.z)), 0.05, 0.95);
+            float peak = max(thr.x, max(thr.y, thr.z));
+            float pr = (bs.isDelta || hasSpecularCam)
+                ? clamp(peak, 0.85, 0.98)
+                : clamp(peak, 0.10, 0.95);
             if (rng.next() > pr)
                 break;
             thr /= pr;
+        }
+
+        // Track interior participating medium across refractive boundaries.
+        if (bs.refracted)
+        {
+            if (hi.outside && hi.volDensity > 0.0)
+            {
+                inVolume = true;
+                volDensity = hi.volDensity;
+                volTint = hi.volAbs;
+                volSigmaA = vcmBeerLambertSigmaA(hi.volAbs, hi.volDensity);
+            }
+            else if (!hi.outside)
+            {
+                inVolume = false;
+                volDensity = 0.0;
+                volSigmaA = float3(0.0);
+            }
         }
 
         prevInst = hq.inst + 1u;

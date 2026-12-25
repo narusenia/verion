@@ -13,7 +13,7 @@ use verion_scene::{
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
-const SUPPORTED: [&str; 9] = [
+const SUPPORTED: [&str; 10] = [
     stylization_ext::NAME,
     "KHR_lights_punctual",
     "KHR_materials_transmission",
@@ -23,6 +23,7 @@ const SUPPORTED: [&str; 9] = [
     "KHR_materials_sheen",
     "KHR_materials_dispersion",
     "KHR_materials_anisotropy",
+    "KHR_materials_iridescence",
 ];
 
 pub struct Import {
@@ -420,6 +421,42 @@ impl Importer<'_> {
                 .get("dispersion")
                 .and_then(|v| v.as_f64())
                 .map_or(0.0, |v| v.max(0.0) as f32);
+        }
+        if let Some(ir) = m.extension_value("KHR_materials_iridescence") {
+            base.iridescence = ir
+                .get("iridescenceFactor")
+                .and_then(|v| v.as_f64())
+                .map_or(0.0, |v| v.clamp(0.0, 1.0) as f32);
+            base.iridescence_ior = ir
+                .get("iridescenceIor")
+                .and_then(|v| v.as_f64())
+                .map_or(1.3, |v| v.max(1.0) as f32);
+            base.iridescence_thickness_min = ir
+                .get("iridescenceThicknessMinimum")
+                .and_then(|v| v.as_f64())
+                .map_or(100.0, |v| v.max(0.0) as f32);
+            base.iridescence_thickness_max = ir
+                .get("iridescenceThicknessMaximum")
+                .and_then(|v| v.as_f64())
+                .map_or(400.0, |v| v.max(0.0) as f32);
+            if let Some(ti) = ir.get("iridescenceTexture")
+                && let Some(tex_idx) = ti.get("index").and_then(|v| v.as_u64())
+            {
+                let tc = ti.get("texCoord").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if let Some(&src_idx) = self.texture_sources.get(tex_idx as usize) {
+                    base.iridescence_texture =
+                        self.texture(&name, "iridescence", tc, src_idx, false);
+                }
+            }
+            if let Some(ti) = ir.get("iridescenceThicknessTexture")
+                && let Some(tex_idx) = ti.get("index").and_then(|v| v.as_u64())
+            {
+                let tc = ti.get("texCoord").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                if let Some(&src_idx) = self.texture_sources.get(tex_idx as usize) {
+                    base.iridescence_thickness_texture =
+                        self.texture(&name, "iridescence thickness", tc, src_idx, false);
+                }
+            }
         }
         if let Some(an) = m.extension_value("KHR_materials_anisotropy") {
             base.anisotropy = an
@@ -1029,6 +1066,31 @@ mod tests {
         } = load_gltf_slice(&glb(&json, &[])).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(scene.materials()[0].base.dispersion, 0.36);
+    }
+
+    #[test]
+    fn imports_iridescence() {
+        let json = JSON
+            .replace("KHR_materials_volume", "KHR_materials_iridescence")
+            .replace(
+                r#""roughnessFactor": 0.25}"#,
+                r#""roughnessFactor": 0.25},
+                "extensions": {"KHR_materials_iridescence": {
+                    "iridescenceFactor": 0.85,
+                    "iridescenceIor": 1.42,
+                    "iridescenceThicknessMinimum": 180.0,
+                    "iridescenceThicknessMaximum": 520.0
+                }}"#,
+            );
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &[])).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let b = &scene.materials()[0].base;
+        assert_eq!(b.iridescence, 0.85);
+        assert_eq!(b.iridescence_ior, 1.42);
+        assert_eq!(b.iridescence_thickness_min, 180.0);
+        assert_eq!(b.iridescence_thickness_max, 520.0);
     }
 
     #[test]

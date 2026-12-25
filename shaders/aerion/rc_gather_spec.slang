@@ -352,7 +352,7 @@ float iesFactor(uint po, float3 d)
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
     uint inst = instIdx * 16u;
-    uint mi = instances[inst + 2u] * 44u;
+    uint mi = instances[inst + 2u] * 48u;
     float op = materials[mi + 22u];
     uint texOp = uint(materials[mi + 23u]);
     if (texOp == 0u)
@@ -534,7 +534,7 @@ float3 shadeSpecOpaqueHit(uint instIdx, float3 hitP, float3 nOut, float3 hitN, f
             uint binst = bi * 16u;
             uint bvo = instances[binst];
             uint btri = instances[binst + 1u] + 3u * bp;
-            uint bmi = instances[binst + 2u] * 44u;
+            uint bmi = instances[binst + 2u] * 48u;
             uint bi0 = indices[btri] + bvo;
             uint bi1 = indices[btri + 1u] + bvo;
             uint bi2 = indices[btri + 2u] + bvo;
@@ -588,7 +588,7 @@ float3 traceSpecularChain(float3 curOrg, float3 curDir, float3 thr, float3 camOr
         uint inst = instIdx * 16u;
         uint vo = instances[inst];
         uint tri = instances[inst + 1u] + 3u * prim;
-        uint mi = instances[inst + 2u] * 44u;
+        uint mi = instances[inst + 2u] * 48u;
         uint i0 = indices[tri] + vo;
         uint i1 = indices[tri + 1u] + vo;
         uint i2 = indices[tri + 2u] + vo;
@@ -732,7 +732,7 @@ void rc_gather_spec(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
     uint2 ids = curIds[tid.xy];
     if (ids.x == 0u)
         return;
-    uint mi = (ids.y - 1u) * 44u;
+    uint mi = (ids.y - 1u) * 48u;
     float4 prevS = texSpecOut[tid.xy];
     float metallic = materials[mi + 6u];
     float rough = materials[mi + 7u];
