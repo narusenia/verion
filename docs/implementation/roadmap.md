@@ -12,8 +12,9 @@ Progress for each milestone is tracked solely in the status table of its `M{n}-*
 | M6 | Blender integration (IPR, UDIM, IES, Cryptomatte, etc.) | Editing, previewing, and final rendering of real production scenes |
 | M7 | NRC, Adaptive Integrator | Demonstrated net speedup including training/inference overhead |
 | M8 | Temporal reuse, Motion Blur, outlines, face shadow, hair highlight, bloom, chromatic aberration | Temporally stable animation rendering |
-| M9 | Cinema 4D, Maya, etc. | Quality and performance comparison across multiple DCCs |
-| M10 | Volumes, SSS, hair/curves, displacement, out-of-core, multi-GPU | Close remaining production feature gaps |
+| M9 | **Verion RT**: GPU VCM (BDPT + Progressive Photon Merging + `t=1` Light Tracing), Caustic Emission Guiding, Hero Wavelength 4-wavelength spectral dispersion, Belcour Thin-Film Iridescence (`KHR_materials_iridescence`), UPBP volumetric caustics ([ADR-0031](../adr/0031-verion-rt-vcm-spectral-architecture.md), [M9-verion-rt/README.md](M9-verion-rt/README.md)) | Cornell Box `MAE < 0.008` vs PT; crisp direct, SDS underwater, prism rainbow, thin-film, and volumetric caustics on Metal & Vulkan |
+| M10 | Cinema 4D, Maya, etc. | Quality and performance comparison across multiple DCCs |
+| M11 | Hair/curves, displacement, out-of-core, multi-GPU | Close remaining production feature gaps |
 | Research | Integrated Stylization, Style-aware Neural Rendering, spectral rendering (Dispersion) | Gradual adoption gated by measured quality, stability, and performance |
 
 For the companion real-time hybrid renderer **Aerion**, see [aerion/roadmap.md](aerion/roadmap.md).
