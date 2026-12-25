@@ -3,9 +3,11 @@
 // image equals one dispatch per sample. The path code lives in include/pt_core.slang, shared with the wavefront kernels.
 
 #define HAS_GUIDE_GRID 1
+#define HAS_SCENE_EXT 1
 #include "include/pt_core.slang"
 
 RWStructuredBuffer<uint> guideGrid; // 20 (Metal) / 19 (Vulkan): online spatial-hash path guiding table
+StructuredBuffer<uint> sceneExt;    // 21 (Metal) / 20 (Vulkan): heterogeneous volumes & procedural shader graphs
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -26,7 +28,7 @@ void pathtrace(uint3 tid : SV_DispatchThreadID)
         for (uint depth = 0; depth < params[7]; depth++)
         {
             Hit h = (depth == 0) ? tracePrimary(st.org, st.dir) : traceBounce(st.org, st.dir, st.cls);
-            if (!shadePathGuided(st, h, depth, pixel, sampleIdx, guideGrid))
+            if (!shadePathGuided(st, h, depth, pixel, sampleIdx, guideGrid, sceneExt))
                 break;
         }
         finishPathInto(st, pixel, accRad);

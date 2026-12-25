@@ -108,7 +108,12 @@ impl Renderer {
         let nrc = self.nrc.is_some();
         let sss = self.has_sss;
         let lighting = acc.lighting.is_some();
-        let deferred_shadow = !restir && !nrc && !sss && !lighting && !self.info.has_shadow_catcher;
+        let deferred_shadow = !restir
+            && !nrc
+            && !sss
+            && !lighting
+            && !self.info.has_shadow_catcher
+            && self.info.volume_count == 0;
         let spec = PipelineSpec {
             restir,
             nrc,
@@ -118,6 +123,8 @@ impl Renderer {
             layered: self.info.has_layered,
             alpha: self.info.has_translucent,
             deferred_shadow,
+            volumes: self.info.volume_count > 0,
+            shader_graph: self.info.shader_graph_count > 0,
         };
         let key = spec.key();
         let p = {
@@ -179,6 +186,7 @@ impl Renderer {
                         &enc,
                         b,
                         acc.guide_grid.as_deref().unwrap_or(&self.no_lighting),
+                        &self.scene_ext,
                         params,
                         d,
                     );
@@ -252,11 +260,12 @@ fn size(n: usize) -> MTLSize {
 }
 
 /// Binds the wavefront buffers (`shaders/include/wf_state.slang`, 20..26), `guideGrid` (27),
-/// the queues of depth `d`, and the parameter block (`[[buffer(7)]]`).
+/// `sceneExt` (28), the queues of depth `d`, and the parameter block (`[[buffer(7)]]`).
 fn bind(
     enc: &Encoder,
     b: &Buffers,
     guide_grid: &objc2::runtime::ProtocolObject<dyn MTLBuffer>,
+    scene_ext: &objc2::runtime::ProtocolObject<dyn MTLBuffer>,
     params: &[u32; PARAM_WORDS],
     d: usize,
 ) {
@@ -270,6 +279,7 @@ fn bind(
         enc.setBuffer_offset_atIndex(Some(&b.args), 0, 25);
         enc.setBuffer_offset_atIndex(Some(&b.shadows), 0, 26);
         enc.setBuffer_offset_atIndex(Some(guide_grid), 0, 27);
+        enc.setBuffer_offset_atIndex(Some(scene_ext), 0, 28);
         enc.setBytes_length_atIndex(
             std::ptr::NonNull::from(params).cast(),
             size_of_val(params),

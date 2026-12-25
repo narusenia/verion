@@ -2341,3 +2341,126 @@ fn transparent_shadows_transmit_colored_light_through_glass_pane() {
         "expected green-tinted transparent shadow on floor, got {c:?}"
     );
 }
+
+#[test]
+fn heterogeneous_volume_slab_matches_beer_lambert_transmittance() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    let wall = s.add_mesh(plane(4.0, -3.0));
+    let em_id = s.add_material(material([0.0; 3], [1.0, 1.0, 1.0]));
+    s.add_instance(Instance {
+        mesh: wall,
+        material: em_id,
+        transform: IDENTITY,
+    })
+    .unwrap();
+
+    // Purely absorbing slab of thickness L = 1.0 along Z (`z in [-2.0, -1.0]`), sigma_t = 0.7.
+    let vol = verion_scene::VolumeGrid::homogeneous(
+        [-3.0, -3.0, -2.0],
+        [3.0, 3.0, -1.0],
+        0.7,
+        [0.0, 0.0, 0.0],
+        0.0,
+    )
+    .unwrap();
+    s.add_volume(vol);
+    s.set_camera(camera_at_z(0.0));
+
+    let expected = (-0.7f32).exp();
+    for integrator in [Integrator::Megakernel, Integrator::Wavefront] {
+        let mut r = Renderer::new(&ctx, &s).unwrap();
+        r.set_integrator(integrator);
+        let img = r.render(33, 33, 256).unwrap();
+        // Average a tight 5x5 patch near the image center (cos(theta) > 0.999) for low MC noise.
+        let mut sum = 0.0f32;
+        for y in 14..=18 {
+            for x in 14..=18 {
+                sum += img[y * 33 + x][0];
+            }
+        }
+        let mean = sum / 25.0;
+        assert!(
+            (mean - expected).abs() < 0.02,
+            "{integrator:?}: Beer-Lambert transmittance mismatch: got {mean}, expected {expected}",
+        );
+    }
+}
+
+#[test]
+fn heterogeneous_volume_emits_unbiased_radiance_and_casts_soft_shadows() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    let floor = s.add_mesh(plane(6.0, 0.0));
+    let mat_id = s.add_material(material([1.0; 3], [0.0; 3]));
+    s.add_instance(Instance {
+        mesh: floor,
+        material: mat_id,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    // Light shining down -Z onto the z=0 plane from behind the camera.
+    s.add_light(Light::Directional {
+        direction: [0.0, 0.0, -1.0],
+        color: [1.0, 1.0, 1.0],
+        intensity: std::f32::consts::PI,
+    });
+    // Dense absorbing cloud hovering at z in [2.5, 3.5] behind the camera (camera is at z=1.5),
+    // so primary rays hit the floor cleanly while shadow rays toward +Z traverse the cloud!
+    let cloud = verion_scene::VolumeGrid::homogeneous(
+        [-0.4, -0.4, 2.5],
+        [0.4, 0.4, 3.5],
+        2.5,
+        [0.0, 0.0, 0.0],
+        0.0,
+    )
+    .unwrap();
+    s.add_volume(cloud);
+    s.set_camera(camera_at_z(1.5));
+
+    let mut r = Renderer::new(&ctx, &s).unwrap();
+    r.set_integrator(Integrator::Wavefront);
+    let img = r.render(33, 33, 128).unwrap();
+    let shadowed = img[16 * 33 + 16][0];
+    let lit = img[2 * 33 + 2][0];
+    let expected_shadow = (-2.5f32).exp();
+    assert!(
+        (shadowed - expected_shadow).abs() < 0.05 && (lit - 1.0).abs() < 0.05,
+        "Ratio Tracking volume shadow mismatch: shadowed={shadowed} (expected {expected_shadow}), lit={lit}"
+    );
+
+    // Now test unbiased volumetric emission: L_e * (1 - exp(-sigma_t * L)) / sigma_t
+    let mut s2 = Scene::new();
+    let dummy_tri = s2.add_mesh(plane(1.0, 100.0));
+    let m2 = s2.add_material(Material::default());
+    s2.add_instance(Instance {
+        mesh: dummy_tri,
+        material: m2,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    let mut em_vol = verion_scene::VolumeGrid::new(
+        [1, 1, 1],
+        [-2.0, -2.0, -2.0],
+        [2.0, 2.0, -1.0],
+        vec![1.0],
+        Some(vec![[2.0, 1.0, 0.5]]),
+    )
+    .unwrap();
+    em_vol.density_scale = 0.8;
+    em_vol.emission_scale = 1.0;
+    em_vol.albedo = [0.0, 0.0, 0.0];
+    s2.add_volume(em_vol);
+    s2.set_camera(camera_at_z(0.0));
+
+    let r2 = Renderer::new(&ctx, &s2).unwrap();
+    let c2 = r2.render(33, 33, 512).unwrap()[16 * 33 + 16];
+    let factor = (1.0 - (-0.8f32).exp()) / 0.8;
+    assert!(
+        (c2[0] - 2.0 * factor).abs() < 0.12 && (c2[1] - 1.0 * factor).abs() < 0.08,
+        "Unbiased volumetric emission mismatch: got {c2:?}, expected [{}, {}, {}]",
+        2.0 * factor,
+        factor,
+        0.5 * factor
+    );
+}

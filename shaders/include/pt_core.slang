@@ -13,6 +13,9 @@
 #ifdef HAS_GUIDE_GRID
 #include "guiding.slang"
 #endif
+#ifdef HAS_SCENE_EXT
+#include "volume.slang"
+#endif
 
 RaytracingAccelerationStructure scene;
 StructuredBuffer<float> positions;  // xyz per vertex, all meshes concatenated
@@ -75,6 +78,8 @@ RWStructuredBuffer<float> pixelStats; // used only when params[32] != 0; 3 float
 [SpecializationConstant] const bool layeredBsdfCompiled = true;
 [SpecializationConstant] const bool alphaCompiled = true;
 [SpecializationConstant] const bool deferredShadowCompiled = false;
+[SpecializationConstant] const bool volumesCompiled = false;
+[SpecializationConstant] const bool shaderGraphCompiled = false;
 
 RWStructuredBuffer<float> restir;   // used only when params[36] != 0 (ReSTIR, REQ-ACC-002): 80 floats per pixel: two halves of
                                     // 28, the current frame's and the previous one's, swapped by sample parity, then 24 of scratch.
@@ -1964,7 +1969,11 @@ void restirClear(uint pixel)
 // When `deferredShadowCompiled` is true, NEE populates `shadowOut` for `wf_shadow` instead of
 // tracing shadow rays inline inside `wf_shade`. Returns false when the path ends here.
 #ifdef HAS_GUIDE_GRID
+#ifdef HAS_SCENE_EXT
+bool shadePathCoreGuided(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, out ShadowRay shadowOut, RWStructuredBuffer<uint> guideGrid, StructuredBuffer<uint> sceneExt)
+#else
 bool shadePathCoreGuided(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, out ShadowRay shadowOut, RWStructuredBuffer<uint> guideGrid)
+#endif
 #else
 bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, out ShadowRay shadowOut)
 #endif
@@ -1991,6 +2000,231 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
     bool alive = true;
     for (uint once = 0; once < 1; once++) // `break` ends the path, as in the megakernel's loop
     {
+#ifdef HAS_SCENE_EXT
+        if (volumesCompiled && params[116] > 0u)
+        {
+            uint volCount = params[116];
+            uint volBase = params[117];
+            float tSurf = hq.hit ? hq.t : 1.0e30;
+            VolumeScatter vol = volumeSampleAll(sceneExt, volCount, volBase, org, dir, tSurf, rng.state);
+            if (any(vol.emitted > 0.0))
+            {
+                float3 emC = clampIndirect(depth, thr * vol.emitted);
+                st.parts.add(depth, cls, emC);
+                if (lightingOn)
+                    addLightGroup(pixel, 0u, emC);
+            }
+            if (vol.scattered)
+            {
+                float3 pVol = org + dir * vol.tScatter;
+                st.pathLen += vol.tScatter;
+                thr *= vol.albedo;
+
+                // Volumetric Next-Event Estimation (SAOH Light Tree + Distant + Env) with Ratio Tracking.
+                uint treeNodes = params[111];
+                uint distantCount = params[113];
+                uint treeBase = 2u * emitterCount;
+                float3 nDummy = float3(0.0, 1.0, 0.0);
+                float wTree = (treeNodes > 0u) ? lightTreeImportance(treeBase, 0u, pVol, nDummy, true) : 0.0;
+                float wDistant = 0.0;
+                if (distantCount > 0u)
+                {
+                    for (uint li = 0u; li < lightCount; li++)
+                    {
+                        uint o = li * 20u;
+                        if (lights[o] != 1u)
+                            continue;
+                        float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                        wDistant += lum(col);
+                    }
+                }
+                float wEnv = hasEnv ? max(pf(112), 1.0e-4) : 0.0;
+                float wSum = wTree + wDistant + wEnv;
+                float pTree = 0.0;
+                float pDistant = 0.0;
+                float pEnvCat = 0.0;
+                if (wSum > 0.0)
+                {
+                    pTree = wTree / wSum;
+                    pDistant = wDistant / wSum;
+                    pEnvCat = wEnv / wSum;
+                    uint nActive = (wTree > 0.0 ? 1u : 0u) + (wDistant > 0.0 ? 1u : 0u) + (wEnv > 0.0 ? 1u : 0u);
+                    if (nActive > 1u)
+                    {
+                        float floorP = 0.15;
+                        float freeMass = 1.0 - floorP * float(nActive);
+                        pTree = wTree > 0.0 ? (floorP + freeMass * pTree) : 0.0;
+                        pDistant = wDistant > 0.0 ? (floorP + freeMass * pDistant) : 0.0;
+                        pEnvCat = wEnv > 0.0 ? (floorP + freeMass * pEnvCat) : 0.0;
+                    }
+                }
+                st.prevN = packOct16(nDummy);
+                st.prevPTree = pTree;
+                st.prevPEnv = pEnvCat;
+                st.prevTransmissive = true;
+
+                if (wSum > 0.0)
+                {
+                    float chooseCat = rng.next();
+                    float3 vDir = float3(0.0);
+                    float vTMax = 0.0;
+                    float3 vContrib = float3(0.0);
+                    bool vHave = false;
+
+                    if (chooseCat < pTree)
+                    {
+                        uint taggedId = 0u;
+                        float leafPdf = 0.0;
+                        if (lightTreeSample(treeBase, pVol, nDummy, true, rng.next(), taggedId, leafPdf) && leafPdf > 0.0)
+                        {
+                            float selPdf = pTree * leafPdf;
+                            if ((taggedId & LT_ANALYTIC_TAG) != 0u)
+                            {
+                                uint li = taggedId & 0x7FFFFFFFu;
+                                uint o = li * 20u;
+                                float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                                float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+                                float3 toL = vec - pVol;
+                                float d2 = max(dot(toL, toL), 1.0e-8);
+                                float dist = sqrt(d2);
+                                float3 wi = toL / dist;
+                                float atten = 1.0;
+                                if (lights[o] == 2u)
+                                {
+                                    float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                                    float ang = saturate(dot(-wi, axis) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                                    atten = ang * ang;
+                                }
+                                atten *= iesFactor(lights[o + 15u], -wi);
+                                if (atten > 0.0)
+                                {
+                                    float phase = evalHG(dot(dir, wi), vol.anisotropy);
+                                    vDir = wi;
+                                    vTMax = dist * (1.0 - 1.0e-3);
+                                    vContrib = thr * col * (atten * phase / (d2 * selPdf));
+                                    vHave = true;
+                                }
+                            }
+                            else
+                            {
+                                uint e = taggedId * 16u;
+                                float3 a = float3(emitters[e], emitters[e + 1u], emitters[e + 2u]);
+                                float3 b = float3(emitters[e + 3u], emitters[e + 4u], emitters[e + 5u]);
+                                float3 c = float3(emitters[e + 6u], emitters[e + 7u], emitters[e + 8u]);
+                                float su = sqrt(rng.next());
+                                float sv = rng.next();
+                                float3 x = a * (1.0 - su) + b * (su * (1.0 - sv)) + c * (su * sv);
+                                float3 nl = normalize(cross(b - a, c - a));
+                                float3 toL = x - pVol;
+                                float d2 = dot(toL, toL);
+                                float dist = sqrt(max(d2, 1.0e-12));
+                                float3 wi = toL / dist;
+                                float cosl = abs(dot(nl, -wi));
+                                float sp = areaSpreadFactor(cosl, emitters[e + 15u]);
+                                if (cosl > 1.0e-4 && sp > 0.0)
+                                {
+                                    float area = max(emitters[e + 12u], 1.0e-12);
+                                    float pl = selPdf * d2 / (area * cosl);
+                                    float phase = evalHG(dot(dir, wi), vol.anisotropy);
+                                    float wL = (pl * pl) / max(pl * pl + phase * phase, 1.0e-30);
+                                    float3 le = float3(emitters[e + 9u], emitters[e + 10u], emitters[e + 11u]) * sp;
+                                    vDir = wi;
+                                    vTMax = dist * (1.0 - 1.0e-3);
+                                    vContrib = thr * le * (phase * wL / max(pl, 1.0e-30));
+                                    vHave = true;
+                                }
+                            }
+                        }
+                    }
+                    else if (chooseCat < pTree + pDistant && wDistant > 0.0)
+                    {
+                        float uDist = rng.next() * wDistant;
+                        float accW = 0.0;
+                        for (uint li = 0u; li < lightCount; li++)
+                        {
+                            uint o = li * 20u;
+                            if (lights[o] != 1u)
+                                continue;
+                            float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                            float wl = lum(col);
+                            accW += wl;
+                            if (uDist <= accW || li + 1u == lightCount)
+                            {
+                                float3 wi = -normalize(float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u])));
+                                float lRadius = asfloat(lights[o + 16u]);
+                                if (lRadius > 1.0e-5)
+                                {
+                                    float cosMax = cos(min(lRadius, 0.5 * PI - 1.0e-3));
+                                    float cosT = lerp(1.0, cosMax, rng.next());
+                                    float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+                                    float phi = 2.0 * PI * rng.next();
+                                    float3 lt, lb;
+                                    basis(wi, lt, lb);
+                                    wi = normalize((lt * cos(phi) + lb * sin(phi)) * sinT + wi * cosT);
+                                }
+                                float pPick = pDistant * (wl / max(wDistant, 1.0e-30));
+                                float phase = evalHG(dot(dir, wi), vol.anisotropy);
+                                vDir = wi;
+                                vTMax = 1.0e30;
+                                vContrib = thr * col * (phase / max(pPick, 1.0e-30));
+                                vHave = true;
+                                break;
+                            }
+                        }
+                    }
+                    else if (hasEnv && pEnvCat > 0.0)
+                    {
+                        float pdfE;
+                        float3 leE;
+                        float3 wi = envSample(rng.next(), rng.next(), rng.next(), rng.next(), pdfE, leE);
+                        float pl = pEnvCat * pdfE;
+                        if (pl > 1.0e-12)
+                        {
+                            float phase = evalHG(dot(dir, wi), vol.anisotropy);
+                            float wL = (pl * pl) / max(pl * pl + phase * phase, 1.0e-30);
+                            vDir = wi;
+                            vTMax = 1.0e30;
+                            vContrib = thr * leE * (phase * wL / pl);
+                            vHave = true;
+                        }
+                    }
+
+                    if (vHave && any(vContrib > 0.0))
+                    {
+                        float3 sTr = shadowTransmittance(pVol, vDir, vTMax)
+                            * volumeRatioTransmittanceAll(sceneExt, volCount, volBase, pVol, vDir, vTMax, rng.state);
+                        if (any(sTr > 0.0))
+                        {
+                            st.parts.add(depth, cls, clampIndirect(depth, vContrib * sTr));
+                        }
+                    }
+                }
+
+                // Unbiased Russian roulette inside multiple-scattering volumes.
+                if (depth >= params[82])
+                {
+                    float pr = clamp(max(thr.x, max(thr.y, thr.z)), 0.05, 0.95);
+                    if (rng.next() >= pr)
+                    {
+                        alive = false;
+                        break;
+                    }
+                    thr /= pr;
+                }
+
+                float phasePdf;
+                float3 nextDir = sampleHG(dir, vol.anisotropy, rng.next(), rng.next(), phasePdf);
+                st.org = pVol;
+                st.dir = nextDir;
+                st.thr = thr;
+                st.rng = rng.state;
+                st.qPrev = phasePdf;
+                st.misPrev = true;
+                st.cls = 0u;
+                return true;
+            }
+        }
+#endif
         if (!hq.hit)
         {
             if (restirCompiled && depth == 0 && params[36] != 0)
@@ -2908,6 +3142,10 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                     if (haveShadow)
                     {
                         float3 sTr = shadowTransmittance(sOrg, sDir, sTMax);
+#ifdef HAS_SCENE_EXT
+                        if (volumesCompiled && params[116] > 0u && any(sTr > 0.0))
+                            sTr *= volumeRatioTransmittanceAll(sceneExt, params[116], params[117], sOrg, sDir, sTMax, rng.state);
+#endif
                         float unlitL = lum(sContrib);
                         if (unlitL > 1.0e-6)
                             shadowRatio = saturate(lum(sContrib * sTr) / unlitL);
@@ -2929,6 +3167,10 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                     else
                     {
                         float3 sTr = shadowTransmittance(sOrg, sDir, sTMax);
+#ifdef HAS_SCENE_EXT
+                        if (volumesCompiled && params[116] > 0u && any(sTr > 0.0))
+                            sTr *= volumeRatioTransmittanceAll(sceneExt, params[116], params[117], sOrg, sDir, sTMax, rng.state);
+#endif
                         if (any(sTr > 0.0))
                         {
                             float3 litContrib = sContrib * sTr;
@@ -3446,11 +3688,19 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
 }
 
 #ifdef HAS_GUIDE_GRID
+#ifdef HAS_SCENE_EXT
+bool shadePathGuided(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, RWStructuredBuffer<uint> guideGrid, StructuredBuffer<uint> sceneExt)
+{
+    ShadowRay unusedShadow;
+    return shadePathCoreGuided(st, hq, depth, pixel, sampleIdx, unusedShadow, guideGrid, sceneExt);
+}
+#else
 bool shadePathGuided(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, RWStructuredBuffer<uint> guideGrid)
 {
     ShadowRay unusedShadow;
     return shadePathCoreGuided(st, hq, depth, pixel, sampleIdx, unusedShadow, guideGrid);
 }
+#endif
 #else
 bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx)
 {

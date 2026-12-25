@@ -80,6 +80,7 @@ pub struct Renderer {
     lights: Buffer,
     emitters: Buffer,
     emit_cdf: Buffer,
+    scene_ext: Buffer,
     env_pixels: Buffer,
     env_marginal: Buffer,
     env_conditional: Buffer,
@@ -101,7 +102,7 @@ pub struct Renderer {
     aov: Pipeline,
     gbuffer: Pipeline,
     /// Lazily compiled megakernel pipelines keyed by `PipelineSpec::key()`.
-    pathtrace: RefCell<HashMap<u8, Rc<Pipeline>>>,
+    pathtrace: RefCell<HashMap<u16, Rc<Pipeline>>>,
     has_sss: bool,
     integrator: Integrator,
     /// Wavefront only: time extend and shade separately.
@@ -110,7 +111,7 @@ pub struct Renderer {
     restir: Option<Restir>,
     seed: u32,
     /// Lazily compiled wavefront pipelines keyed by `PipelineSpec::key()`.
-    wavefront: RefCell<HashMap<u8, Rc<wavefront::Pipelines>>>,
+    wavefront: RefCell<HashMap<u16, Rc<wavefront::Pipelines>>>,
     vcm_config: VcmConfig,
     vcm_scene: vcm_pack::VcmSceneData,
     vcm_weights: Buffer,
@@ -170,6 +171,7 @@ impl Renderer {
             lights,
             emitters,
             emit_cdf,
+            scene_ext: put(ctx, &packed.scene_ext, STORAGE, "scene ext")?,
             env_pixels,
             env_marginal,
             env_conditional,
@@ -436,6 +438,7 @@ fn wf_resources<'a>(
     parity: usize,
     out: &'a Buffer,
     guide_grid: &'a Buffer,
+    scene_ext: &'a Buffer,
 ) -> Vec<(u32, Res<'a>)> {
     let mut r = path.to_vec();
     r.extend([
@@ -447,6 +450,7 @@ fn wf_resources<'a>(
         (24, Res::Buffer(&w.args)),
         (25, Res::Buffer(&w.shadows)),
         (26, Res::Buffer(guide_grid)),
+        (27, Res::Buffer(scene_ext)),
     ]);
     r
 }
@@ -676,6 +680,15 @@ impl RayTracingBackend for Renderer {
                 report.tlas_built = true;
             }
         }
+        if plan.scene_ext {
+            let ext = verion_gpu::volume::pack_scene_ext(scene);
+            report.bytes_uploaded += size(ext.words.len());
+            self.scene_ext = put(&ctx, &ext.words, STORAGE, "scene ext")?;
+            self.info.volume_count = ext.volume_count;
+            self.info.volume_word_offset = ext.volume_word_offset;
+            self.info.shader_graph_word_offset = ext.shader_graph_word_offset;
+            self.info.shader_graph_count = ext.shader_graph_count;
+        }
         if !plan.vertices {
             self.prev_positions = None;
         }
@@ -820,8 +833,12 @@ impl RayTracingBackend for Renderer {
         let restir_on = self.restir.is_some();
         let sss_on = self.has_sss;
         let lighting_on = acc.lighting.is_some();
-        let deferred_shadow =
-            wavefront && !restir_on && !sss_on && !lighting_on && !self.info.has_shadow_catcher;
+        let deferred_shadow = wavefront
+            && !restir_on
+            && !sss_on
+            && !lighting_on
+            && !self.info.has_shadow_catcher
+            && self.info.volume_count == 0;
 
         // The plan: parameter blocks (words 6, 30, 31 and 35 differ) and the dispatches that read them.
         let mut blocks: Vec<[u32; PARAM_WORDS]> = Vec::new();
@@ -908,6 +925,8 @@ impl RayTracingBackend for Renderer {
             layered: self.info.has_layered,
             alpha: self.info.has_translucent,
             deferred_shadow,
+            volumes: self.info.volume_count > 0,
+            shader_graph: self.info.shader_graph_count > 0,
         };
         let key = spec.key();
         let mega_pipe = if wavefront {
@@ -949,7 +968,14 @@ impl RayTracingBackend for Renderer {
         let guide_buf = acc.guide_grid.as_ref().unwrap_or(&self.dummy);
         if let (Some(p), Some(w)) = (wf_pipes.as_ref(), acc.wavefront.as_ref()) {
             for (parity, sets) in wf_sets.iter_mut().enumerate() {
-                let r = wf_resources(&path, w, parity, &w.queues[1 - parity], guide_buf);
+                let r = wf_resources(
+                    &path,
+                    w,
+                    parity,
+                    &w.queues[1 - parity],
+                    guide_buf,
+                    &self.scene_ext,
+                );
                 *sets = [
                     desc.set(&p.args, &r)?,
                     desc.set(&p.extend, &r)?,
@@ -960,11 +986,12 @@ impl RayTracingBackend for Renderer {
             // wf_select fills the depth-0 queue, which depth 0 then reads as its input.
             select_set = desc.set(
                 &p.select,
-                &wf_resources(&path, w, 0, &w.queues[0], guide_buf),
+                &wf_resources(&path, w, 0, &w.queues[0], guide_buf, &self.scene_ext),
             )?;
         } else {
             let mut mega_res = path.clone();
             mega_res.push((19, Res::Buffer(guide_buf)));
+            mega_res.push((20, Res::Buffer(&self.scene_ext)));
             mega_set = desc.set(
                 mega_pipe
                     .as_deref()

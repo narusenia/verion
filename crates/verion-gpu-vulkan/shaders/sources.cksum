@@ -8,7 +8,7 @@ shaders/nrc_collect.slang 2076796589 3286
 shaders/nrc_infer.slang 3072844272 815
 shaders/nrc_train.slang 2193531265 1455
 shaders/nrc_validate.slang 2932669522 2592
-shaders/pathtrace.slang 3174064880 1522
+shaders/pathtrace.slang 3735135951 1670
 shaders/postprocess.slang 3208054739 26072
 shaders/restir_reproject.slang 788603052 3063
 shaders/stylize_ambient.slang 1084414754 2524
@@ -21,7 +21,7 @@ shaders/vcm_resolve.slang 3242222920 2133
 shaders/wf_args.slang 1374312277 1279
 shaders/wf_extend.slang 536260159 890
 shaders/wf_select.slang 3332485939 496
-shaders/wf_shade.slang 716709575 3286
+shaders/wf_shade.slang 373935834 3434
 shaders/wf_shadow.slang 881012265 1194
 shaders/include/dielectric_albedo.slang 2765503094 331
 shaders/include/ggx_albedo.slang 3601325883 275
@@ -29,7 +29,7 @@ shaders/include/guiding.slang 3588438393 5700
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 4090861060 6915
-shaders/include/pt_core.slang 3927211944 160916
+shaders/include/pt_core.slang 2335038357 173763
 shaders/include/rc_common.slang 2332081604 16031
 shaders/include/rc_restir_common.slang 2046645980 5768
 shaders/include/sheen_albedo.slang 2304031180 281
@@ -38,4 +38,5 @@ shaders/include/stylize_core.slang 629056729 26979
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
 shaders/include/vcm_core.slang 2025606043 58256
+shaders/include/volume.slang 1757168637 17589
 shaders/include/wf_state.slang 408616795 4964

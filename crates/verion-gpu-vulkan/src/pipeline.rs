@@ -26,7 +26,7 @@ pub struct Pipeline {
     pub raw: vk::Pipeline,
 }
 
-/// Specialization constants (`SpecId 0..7`) matching `shaders/include/pt_core.slang`.
+/// Specialization constants (`SpecId 0..9`) matching `shaders/include/pt_core.slang`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct PipelineSpec {
     pub restir: bool,
@@ -36,17 +36,21 @@ pub struct PipelineSpec {
     pub layered: bool,
     pub alpha: bool,
     pub deferred_shadow: bool,
+    pub volumes: bool,
+    pub shader_graph: bool,
 }
 
 impl PipelineSpec {
-    pub fn key(self) -> u8 {
-        u8::from(self.restir)
-            | (u8::from(self.sss) << 1)
-            | (u8::from(self.lighting) << 2)
-            | (u8::from(self.transmission) << 3)
-            | (u8::from(self.layered) << 4)
-            | (u8::from(self.alpha) << 5)
-            | (u8::from(self.deferred_shadow) << 6)
+    pub fn key(self) -> u16 {
+        u16::from(self.restir)
+            | (u16::from(self.sss) << 1)
+            | (u16::from(self.lighting) << 2)
+            | (u16::from(self.transmission) << 3)
+            | (u16::from(self.layered) << 4)
+            | (u16::from(self.alpha) << 5)
+            | (u16::from(self.deferred_shadow) << 6)
+            | (u16::from(self.volumes) << 7)
+            | (u16::from(self.shader_graph) << 8)
     }
 }
 
@@ -74,6 +78,8 @@ impl Pipeline {
                 layered: true,
                 alpha: true,
                 deferred_shadow: false,
+                volumes: false,
+                shader_graph: false,
             },
         )
     }
@@ -101,6 +107,8 @@ impl Pipeline {
                 layered: true,
                 alpha: true,
                 deferred_shadow: false,
+                volumes: false,
+                shader_graph: false,
             },
         )
     }
@@ -194,8 +202,16 @@ impl Pipeline {
                     .constant_id(7)
                     .offset(24)
                     .size(4),
+                vk::SpecializationMapEntry::default()
+                    .constant_id(8)
+                    .offset(28)
+                    .size(4),
+                vk::SpecializationMapEntry::default()
+                    .constant_id(9)
+                    .offset(32)
+                    .size(4),
             ];
-            let mut data = [0u8; 28];
+            let mut data = [0u8; 36];
             data[0..4].copy_from_slice(&u32::from(spec.restir).to_ne_bytes());
             data[4..8].copy_from_slice(&u32::from(spec.sss).to_ne_bytes());
             data[8..12].copy_from_slice(&u32::from(spec.lighting).to_ne_bytes());
@@ -203,6 +219,8 @@ impl Pipeline {
             data[16..20].copy_from_slice(&u32::from(spec.layered).to_ne_bytes());
             data[20..24].copy_from_slice(&u32::from(spec.alpha).to_ne_bytes());
             data[24..28].copy_from_slice(&u32::from(spec.deferred_shadow).to_ne_bytes());
+            data[28..32].copy_from_slice(&u32::from(spec.volumes).to_ne_bytes());
+            data[32..36].copy_from_slice(&u32::from(spec.shader_graph).to_ne_bytes());
             let spec_info = vk::SpecializationInfo::default()
                 .map_entries(&entries)
                 .data(&data);

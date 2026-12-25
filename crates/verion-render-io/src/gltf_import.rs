@@ -9,7 +9,7 @@ use crate::{
 use gltf::{Document, camera::Projection, khr_lights_punctual::Kind, mesh::Mode};
 use verion_scene::{
     BaseBsdf, Camera, ColorSpace, IDENTITY, Image, ImageId, Instance, Light, LightId, Material,
-    MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform, instance_flags,
+    MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform, VolumeGrid, instance_flags,
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
@@ -108,7 +108,7 @@ pub fn load_gltf(path: &Path) -> Result<Import, Error> {
 /// Like [`load_gltf`], converting colors (glTF is Rec.709 linear) into `space`.
 pub fn load_gltf_in(path: &Path, space: ColorSpace) -> Result<Import, Error> {
     let (doc, buffers, images) = gltf::import(path).map_err(|e| Error::Gltf(e.to_string()))?;
-    convert(&doc, &buffers, &images, space)
+    convert(&doc, &buffers, &images, space, path.parent())
 }
 
 /// Loads a self-contained `.glb` or `.gltf` (embedded buffers) from memory.
@@ -120,7 +120,7 @@ pub fn load_gltf_slice(bytes: &[u8]) -> Result<Import, Error> {
 pub fn load_gltf_slice_in(bytes: &[u8], space: ColorSpace) -> Result<Import, Error> {
     let (doc, buffers, images) =
         gltf::import_slice(bytes).map_err(|e| Error::Gltf(e.to_string()))?;
-    convert(&doc, &buffers, &images, space)
+    convert(&doc, &buffers, &images, space, None)
 }
 
 /// Column-major 4x4, as glTF stores it.
@@ -178,11 +178,127 @@ struct Importer<'a> {
     morph_meshes: Vec<MorphMesh>,
 }
 
+fn parse_scene_volumes(
+    extras: &gltf::json::Extras,
+    base_dir: Option<&Path>,
+    scene: &mut Scene,
+    warnings: &mut Vec<String>,
+) {
+    let Some(raw) = extras.as_ref() else {
+        return;
+    };
+    let Ok(val) = gltf::json::deserialize::from_str::<gltf::json::Value>(raw.get()) else {
+        return;
+    };
+    let Some(list) = val.get("verion_volumes").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let read_vec3 = |item: &gltf::json::Value, key: &str, default: [f32; 3]| -> [f32; 3] {
+        item.get(key)
+            .and_then(|v| v.as_array())
+            .filter(|a| a.len() == 3)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(default[0] as f64) as f32,
+                    a[1].as_f64().unwrap_or(default[1] as f64) as f32,
+                    a[2].as_f64().unwrap_or(default[2] as f64) as f32,
+                ]
+            })
+            .unwrap_or(default)
+    };
+    let read_u32_3 = |item: &gltf::json::Value, key: &str, default: [u32; 3]| -> [u32; 3] {
+        item.get(key)
+            .and_then(|v| v.as_array())
+            .filter(|a| a.len() == 3)
+            .map(|a| {
+                [
+                    a[0].as_u64().unwrap_or(default[0] as u64) as u32,
+                    a[1].as_u64().unwrap_or(default[1] as u64) as u32,
+                    a[2].as_u64().unwrap_or(default[2] as u64) as u32,
+                ]
+            })
+            .unwrap_or(default)
+    };
+    for (idx, item) in list.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let kind = obj.get("kind").and_then(|v| v.as_str()).unwrap_or("cloud");
+        let bmin = read_vec3(item, "bounds_min", [-1.0, 0.0, -1.0]);
+        let bmax = read_vec3(item, "bounds_max", [1.0, 2.0, 1.0]);
+        let dims = read_u32_3(item, "dims", [48, 48, 48]);
+        let density_scale = obj
+            .get("density_scale")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(3.0) as f32;
+        let emission_scale = obj
+            .get("emission_scale")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32;
+        let seed = obj.get("seed").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+
+        let built = match kind {
+            "file" => {
+                let Some(rel) = obj.get("path").and_then(|v| v.as_str()) else {
+                    warnings.push(format!("verion_volumes[{idx}]: missing `path`"));
+                    continue;
+                };
+                let full = match base_dir {
+                    Some(dir) if !Path::new(rel).is_absolute() => dir.join(rel),
+                    _ => Path::new(rel).to_path_buf(),
+                };
+                crate::volume_io::load_volume(&full).map_err(|e| e.to_string())
+            }
+            "homogeneous" => VolumeGrid::homogeneous(
+                bmin,
+                bmax,
+                density_scale,
+                read_vec3(item, "albedo", [0.9, 0.9, 0.9]),
+                obj.get("anisotropy")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0) as f32,
+            )
+            .map_err(|e| e.to_string()),
+            "plume" => VolumeGrid::procedural_plume(
+                dims,
+                bmin,
+                bmax,
+                density_scale,
+                emission_scale.max(0.0),
+                seed,
+            )
+            .map_err(|e| e.to_string()),
+            _ => VolumeGrid::procedural_cloud(dims, bmin, bmax, density_scale, seed)
+                .map_err(|e| e.to_string()),
+        };
+
+        match built {
+            Ok(mut vol) => {
+                if obj.contains_key("albedo") {
+                    vol.albedo = read_vec3(item, "albedo", vol.albedo);
+                }
+                if let Some(g) = obj.get("anisotropy").and_then(|v| v.as_f64()) {
+                    vol.anisotropy = (g as f32).clamp(-0.95, 0.95);
+                }
+                if obj.contains_key("density_scale") {
+                    vol.density_scale = density_scale.max(0.0);
+                }
+                if obj.contains_key("emission_scale") {
+                    vol.emission_scale = emission_scale.max(0.0);
+                }
+                scene.add_volume(vol);
+            }
+            Err(e) => warnings.push(format!("verion_volumes[{idx}]: {e}")),
+        }
+    }
+}
+
 fn convert(
     doc: &Document,
     buffers: &[gltf::buffer::Data],
     images: &[gltf::image::Data],
     space: ColorSpace,
+    base_dir: Option<&Path>,
 ) -> Result<Import, Error> {
     let node_count = doc.nodes().len();
     let mut imp = Importer {
@@ -214,6 +330,7 @@ fn convert(
     }
     match doc.default_scene().or_else(|| doc.scenes().next()) {
         Some(scene) => {
+            parse_scene_volumes(scene.extras(), base_dir, &mut imp.scene, &mut imp.warnings);
             for node in scene.nodes() {
                 imp.node(&node, None, &MAT4_IDENTITY)?;
             }

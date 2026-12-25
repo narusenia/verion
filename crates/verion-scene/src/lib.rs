@@ -8,6 +8,7 @@ mod material;
 mod mesh;
 mod scene;
 mod shading;
+mod volume;
 
 pub use color::{ColorSpace, Oetf, OutputTransform, ToneMap};
 pub use ies::{HORIZONTAL as IES_HORIZONTAL, IesError, IesProfile, VERTICAL as IES_VERTICAL};
@@ -21,6 +22,7 @@ pub use mesh::{Mesh, MeshError};
 pub use scene::{
     Camera, Changes, FrameTime, IDENTITY, ImageId, Instance, InstanceId, Light, LightExtra,
     LightId, MaterialId, MeshId, PrevFrame, Revisions, Scene, SceneError, StylizationWorld,
-    Transform, instance_flags,
+    Transform, VolumeId, instance_flags,
 };
 pub use shading::{LIGHT_SLOTS, LightComponents, ShadingContext};
+pub use volume::{VolumeError, VolumeGrid, blackbody_rgb};

@@ -87,6 +87,14 @@ pub struct SceneInfo {
     pub has_sss: bool,
     /// Any instance in the scene is marked `instance_flags::SHADOW_CATCHER`.
     pub has_shadow_catcher: bool,
+    /// Number of heterogeneous 3D volumes in `sceneExt`.
+    pub volume_count: u32,
+    /// Word offset of volume headers in `sceneExt`.
+    pub volume_word_offset: u32,
+    /// Word offset of procedural shader graph bytecode in `sceneExt`.
+    pub shader_graph_word_offset: u32,
+    /// Number of procedural shader graph instructions in `sceneExt`.
+    pub shader_graph_count: u32,
     /// Number of SAOH Spatial Light Tree nodes appended after the emitter alias table in `emit_cdf`.
     pub light_tree_nodes: u32,
     /// Number of directional (`kind == 1`) analytic lights.
@@ -303,6 +311,8 @@ pub struct Packed {
     pub meshes: Vec<MeshRange>,
     /// Per instance, in table order: mesh index, object-to-world transform, and hardware ray mask.
     pub tlas: Vec<(usize, Transform, u8)>,
+    /// Shared extension storage buffer (heterogeneous volumes + procedural shader graphs).
+    pub scene_ext: Vec<u32>,
     pub info: SceneInfo,
     pub view: View,
 }
@@ -1058,6 +1068,10 @@ pub fn scene_info(
         has_layered: materials.has_layered,
         has_sss: materials.has_sss,
         has_shadow_catcher: scene.has_shadow_catchers(),
+        volume_count: scene.volumes().len() as u32,
+        volume_word_offset: 0,
+        shader_graph_word_offset: 0,
+        shader_graph_count: 0,
         light_tree_nodes: tree.node_count,
         distant_light_count: tree.distant_count,
         env_avg_irradiance: env.avg_irradiance,
@@ -1091,7 +1105,12 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
     let env = build_env(scene)?;
     let tree = crate::light_tree::build_light_tree(&emitters, &light_table);
     let emit_cdf = crate::light_tree::pack_emit_cdf_with_tree(&emitters, &tree);
-    let info = scene_info(scene, &light_table, &emitters, &env, &m, &tree);
+    let ext = crate::volume::pack_scene_ext(scene);
+    let mut info = scene_info(scene, &light_table, &emitters, &env, &m, &tree);
+    info.volume_count = ext.volume_count;
+    info.volume_word_offset = ext.volume_word_offset;
+    info.shader_graph_word_offset = ext.shader_graph_word_offset;
+    info.shader_graph_count = ext.shader_graph_count;
     Ok(Packed {
         positions: g.positions,
         indices: g.indices,
@@ -1108,6 +1127,7 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
         texture_images: m.images,
         meshes: g.meshes,
         tlas,
+        scene_ext: ext.words,
         info,
         view: View::new(scene.camera()),
     })
@@ -1138,6 +1158,7 @@ pub struct UpdatePlan {
     pub blases: Vec<usize>,
     pub tlas: bool,
     pub camera: bool,
+    pub scene_ext: bool,
 }
 
 impl UpdatePlan {
@@ -1145,6 +1166,7 @@ impl UpdatePlan {
         let mut p = Self {
             camera: changes.camera,
             lights: changes.lights,
+            scene_ext: changes.volumes,
             ..Self::default()
         };
         if changes.geometry {
@@ -1155,6 +1177,7 @@ impl UpdatePlan {
             p.instances = true;
             p.vertices = true;
             p.tlas = true;
+            p.scene_ext = true;
             return p;
         }
         if !changes.materials.is_empty() {
@@ -1237,6 +1260,10 @@ pub fn base_params(
     params[111] = info.light_tree_nodes;
     params[112] = info.env_avg_irradiance.to_bits();
     params[113] = info.distant_light_count;
+    params[116] = info.volume_count;
+    params[117] = info.volume_word_offset;
+    params[118] = info.shader_graph_word_offset;
+    params[119] = info.shader_graph_count;
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();
@@ -1446,6 +1473,10 @@ mod tests {
             has_layered: false,
             has_sss: false,
             has_shadow_catcher: false,
+            volume_count: 0,
+            volume_word_offset: 0,
+            shader_graph_word_offset: 0,
+            shader_graph_count: 0,
             light_tree_nodes: 0,
             distant_light_count: 0,
             env_avg_irradiance: 0.0,

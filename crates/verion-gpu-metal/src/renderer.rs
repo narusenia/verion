@@ -89,7 +89,7 @@ pub(crate) struct Pipeline {
     tex_cache: RefCell<Option<(u64, Obj<dyn MTLBuffer>)>>,
 }
 
-/// Specialization constants (`function_constant(0..7)`) for path-tracing and VCM kernels.
+/// Specialization constants (`function_constant(0..9)`) for path-tracing and VCM kernels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct PipelineSpec {
     pub(crate) restir: bool,
@@ -100,18 +100,22 @@ pub(crate) struct PipelineSpec {
     pub(crate) layered: bool,
     pub(crate) alpha: bool,
     pub(crate) deferred_shadow: bool,
+    pub(crate) volumes: bool,
+    pub(crate) shader_graph: bool,
 }
 
 impl PipelineSpec {
-    pub(crate) fn key(self) -> u8 {
-        u8::from(self.restir)
-            | (u8::from(self.nrc) << 1)
-            | (u8::from(self.sss) << 2)
-            | (u8::from(self.lighting) << 3)
-            | (u8::from(self.transmission) << 4)
-            | (u8::from(self.layered) << 5)
-            | (u8::from(self.alpha) << 6)
-            | (u8::from(self.deferred_shadow) << 7)
+    pub(crate) fn key(self) -> u16 {
+        u16::from(self.restir)
+            | (u16::from(self.nrc) << 1)
+            | (u16::from(self.sss) << 2)
+            | (u16::from(self.lighting) << 3)
+            | (u16::from(self.transmission) << 4)
+            | (u16::from(self.layered) << 5)
+            | (u16::from(self.alpha) << 6)
+            | (u16::from(self.deferred_shadow) << 7)
+            | (u16::from(self.volumes) << 8)
+            | (u16::from(self.shader_graph) << 9)
     }
 }
 
@@ -129,13 +133,14 @@ pub(crate) fn pipeline(ctx: &MetalContext, msl: &str, entry: &str) -> Result<Pip
             layered: true,
             alpha: true,
             deferred_shadow: false,
+            volumes: false,
+            shader_graph: false,
         },
     )
 }
 
-/// Compiles `entry` from `msl` with function constants `0..7` (`restirCompiled`, `nrcCompiled`,
-/// `sssCompiled`, `lightingCompiled`, `transmissionCompiled`, `layeredBsdfCompiled`,
-/// `alphaCompiled`, `deferredShadowCompiled`) so scenes pay zero register cost for unused lobes.
+/// Compiles `entry` from `msl` with function constants `0..9` so scenes pay zero register cost
+/// for unused lobes, volumes, or procedural shader graphs.
 pub(crate) fn pipeline_spec(
     ctx: &MetalContext,
     msl: &str,
@@ -158,6 +163,8 @@ pub(crate) fn pipeline_spec(
             (5, "function_constant(5)", spec.layered),
             (6, "function_constant(6)", spec.alpha),
             (7, "function_constant(7)", spec.deferred_shadow),
+            (8, "function_constant(8)", spec.volumes),
+            (9, "function_constant(9)", spec.shader_graph),
         ];
         // SAFETY: each bool pointer is valid for the one byte Metal copies.
         unsafe {
@@ -217,6 +224,7 @@ pub struct Renderer {
     lights: Obj<dyn MTLBuffer>,
     emitters: Obj<dyn MTLBuffer>,
     emit_cdf: Obj<dyn MTLBuffer>,
+    pub(crate) scene_ext: Obj<dyn MTLBuffer>,
     env: EnvMap,
     uvs: Obj<dyn MTLBuffer>,
     vnormals: Obj<dyn MTLBuffer>,
@@ -235,7 +243,7 @@ pub struct Renderer {
     aov: OnceCell<Result<Pipeline, Error>>,
     gbuffer: OnceCell<Result<Pipeline, Error>>,
     /// Lazily compiled megakernel pipelines keyed by `PipelineSpec::key()`.
-    pathtrace: RefCell<HashMap<u8, Rc<Pipeline>>>,
+    pathtrace: RefCell<HashMap<u16, Rc<Pipeline>>>,
     /// True when any scene material uses subsurface scattering or volume absorption.
     has_sss: bool,
     /// Bound in place of the lighting buffer when an accumulation has none.
@@ -247,12 +255,12 @@ pub struct Renderer {
     restir: Option<Restir>,
     seed: u32,
     /// Lazily compiled wavefront pipelines keyed by `PipelineSpec::key()`.
-    wavefront: RefCell<HashMap<u8, Rc<wavefront::Pipelines>>>,
+    wavefront: RefCell<HashMap<u16, Rc<wavefront::Pipelines>>>,
     vcm_config: VcmConfig,
     vcm_scene: vcm_pack::VcmSceneData,
     vcm_weights: Obj<dyn MTLBuffer>,
     /// Lazily compiled VCM pipelines keyed by `PipelineSpec::key()`.
-    vcm_pipes: RefCell<HashMap<u8, Rc<vcm::Pipelines>>>,
+    vcm_pipes: RefCell<HashMap<u16, Rc<vcm::Pipelines>>>,
     nrc: Option<NrcSettings>,
     /// The cache's network, made when the first accumulation needs it and dropped when the scene is edited.
     nrc_net: RefCell<Option<NrcNet>>,
@@ -345,6 +353,7 @@ impl Renderer {
             tex_info: upload(ctx, &packed.tex_info)?,
             emitters: upload(ctx, &packed.emitters)?,
             emit_cdf: upload(ctx, &packed.emit_cdf)?,
+            scene_ext: upload(ctx, &packed.scene_ext)?,
             info: packed.info,
             view: packed.view,
             prev_view: scene.prev_frame().map(|p| View::new(&p.camera)),
@@ -622,6 +631,15 @@ impl Renderer {
                 self.tlas = Tlas::build(&self.ctx, &refs, &insts)?;
                 report.tlas_built = true;
             }
+        }
+        if plan.scene_ext {
+            let ext = verion_gpu::volume::pack_scene_ext(scene);
+            report.bytes_uploaded += size_of_val(&ext.words[..]);
+            self.scene_ext = upload(&self.ctx, &ext.words)?;
+            self.info.volume_count = ext.volume_count;
+            self.info.volume_word_offset = ext.volume_word_offset;
+            self.info.shader_graph_word_offset = ext.shader_graph_word_offset;
+            self.info.shader_graph_count = ext.shader_graph_count;
         }
         if !plan.vertices {
             self.prev_positions = None;
@@ -1658,6 +1676,8 @@ impl RayTracingBackend for Renderer {
                         layered: self.info.has_layered,
                         alpha: self.info.has_translucent,
                         deferred_shadow: false,
+                        volumes: self.info.volume_count > 0,
+                        shader_graph: self.info.shader_graph_count > 0,
                     };
                     let key = spec.key();
                     let pipe = {
@@ -1676,13 +1696,14 @@ impl RayTracingBackend for Renderer {
                         }
                     };
                     let (cb, enc) = self.open_encoder(acc, &pipe)?;
-                    // SAFETY: binding 20 is `guideGrid` in `shaders/pathtrace.slang`.
+                    // SAFETY: binding 20 is `guideGrid`, binding 21 is `sceneExt` in `shaders/pathtrace.slang`.
                     unsafe {
                         enc.setBuffer_offset_atIndex(
                             Some(acc.guide_grid.as_deref().unwrap_or(&self.no_lighting)),
                             0,
                             20,
                         );
+                        enc.setBuffer_offset_atIndex(Some(&self.scene_ext), 0, 21);
                         self.encode_megakernel(&enc, acc, &mut params, batch);
                     }
                     enc.endEncoding();

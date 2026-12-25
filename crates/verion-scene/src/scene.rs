@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{ColorSpace, Image, Material, Mesh};
+use crate::{ColorSpace, Image, Material, Mesh, VolumeGrid};
 
 /// Row-major 3x4 affine transform.
 pub type Transform = [[f32; 4]; 3];
@@ -21,11 +21,13 @@ pub struct InstanceId(u32);
 pub struct LightId(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageId(u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VolumeId(u32);
 
 macro_rules! id_index {
     ($($t:ty),*) => {$(impl $t { pub fn index(self) -> usize { self.0 as usize } })*};
 }
-id_index!(MeshId, MaterialId, InstanceId, LightId, ImageId);
+id_index!(MeshId, MaterialId, InstanceId, LightId, ImageId, VolumeId);
 
 /// Per-instance ray visibility and matte flags (`u8` bitmask).
 pub mod instance_flags {
@@ -208,6 +210,7 @@ pub struct Changes {
     pub materials: Vec<MaterialId>,
     pub lights: bool,
     pub camera: bool,
+    pub volumes: bool,
 }
 
 impl Changes {
@@ -218,7 +221,11 @@ impl Changes {
     /// True when the change can be carried across frames by motion reprojection rather than
     /// discarding temporal history (camera, rigid instance motion, or vertex deformation only).
     pub fn temporal_reprojectable(&self) -> bool {
-        !self.geometry && !self.instance_materials && self.materials.is_empty() && !self.lights
+        !self.geometry
+            && !self.instance_materials
+            && self.materials.is_empty()
+            && !self.lights
+            && !self.volumes
     }
 
     /// Accumulates `other` into `self` so multiple backends sharing one `Scene` can each consume
@@ -237,6 +244,7 @@ impl Changes {
         }
         self.lights |= other.lights;
         self.camera |= other.camera;
+        self.volumes |= other.volumes;
     }
 }
 
@@ -318,6 +326,7 @@ pub struct Scene {
     materials: Vec<Material>,
     images: Vec<Image>,
     instances: Vec<Instance>,
+    volumes: Vec<VolumeGrid>,
     lights: Vec<Light>,
     light_extras: Vec<LightExtra>,
     instance_masks: Vec<u32>,
@@ -369,6 +378,28 @@ impl Scene {
 
     pub fn instances(&self) -> &[Instance] {
         &self.instances
+    }
+
+    pub fn volumes(&self) -> &[VolumeGrid] {
+        &self.volumes
+    }
+
+    pub fn has_volumes(&self) -> bool {
+        !self.volumes.is_empty()
+    }
+
+    pub fn add_volume(&mut self, volume: VolumeGrid) -> VolumeId {
+        self.revisions.geometry += 1;
+        self.changes.volumes = true;
+        let id = VolumeId(self.volumes.len() as u32);
+        self.volumes.push(volume);
+        id
+    }
+
+    pub fn set_volume(&mut self, id: VolumeId, volume: VolumeGrid) {
+        self.revisions.geometry += 1;
+        self.changes.volumes = true;
+        self.volumes[id.index()] = volume;
     }
 
     /// Corners of the box around every instance in world space, or `None` for a scene without geometry.
