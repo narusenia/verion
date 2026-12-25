@@ -226,6 +226,9 @@ impl ThreadState {
 
     fn ensure_aerion(&mut self) -> Result<&mut AerionState, String> {
         if self.aerion.is_none() {
+            #[cfg(target_os = "macos")]
+            let ctx = self.session.context().clone();
+            #[cfg(not(target_os = "macos"))]
             let ctx = AerionContext::new().map_err(|e| format!("aerion context: {e}"))?;
             let renderer =
                 AerionRenderer::new(&ctx).map_err(|e| format!("aerion renderer: {e:?}"))?;
@@ -410,6 +413,7 @@ fn aerion_build_frame(
     height: u32,
     samples: u32,
     lut: Option<&verion_stylization::LutConfig>,
+    include_aovs: bool,
 ) -> Frame {
     let pixels = (width as usize) * (height as usize);
     let mut beauty = renderer.read_beauty();
@@ -419,7 +423,7 @@ fn aerion_build_frame(
     if let Some(l) = lut {
         l.lut.apply_image(&mut beauty, l.strength, l.log_shaper);
     }
-    let (normal, albedo, depth, object_id, material_id, coverage, motion) =
+    let (normal, albedo, depth, object_id, material_id, coverage, motion) = if include_aovs {
         match renderer.read_aovs() {
             Some((n, a)) if n.len() == pixels => (
                 n,
@@ -431,7 +435,10 @@ fn aerion_build_frame(
                 a.motion,
             ),
             _ => Default::default(),
-        };
+        }
+    } else {
+        Default::default()
+    };
     Frame {
         width,
         height,
@@ -486,6 +493,7 @@ fn run_aerion_final(
         js.render.height,
         done,
         js.render.lut.as_ref(),
+        true,
     ))
 }
 
@@ -614,6 +622,7 @@ fn run_aerion_interactive(
         js.render.height,
         done,
         js.render.lut.as_ref(),
+        false,
     ))
 }
 

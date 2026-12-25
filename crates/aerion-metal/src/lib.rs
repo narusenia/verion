@@ -1,6 +1,7 @@
 //! Metal real-time backend for Aerion. Empty on non-macOS targets.
 #![cfg(target_os = "macos")]
 
+mod cache;
 mod graph;
 mod rc;
 mod renderer;

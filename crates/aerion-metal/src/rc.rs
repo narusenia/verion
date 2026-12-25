@@ -3,15 +3,13 @@
 use std::ptr::NonNull;
 
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::NSString;
 use objc2_metal::{
     MTLArgumentEncoder, MTLBuffer, MTLCommandEncoder, MTLComputeCommandEncoder,
-    MTLComputePipelineState, MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues,
-    MTLLibrary, MTLPixelFormat, MTLResourceOptions, MTLResourceUsage, MTLSize, MTLStorageMode,
-    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLComputePipelineState, MTLDevice, MTLPixelFormat, MTLResourceOptions, MTLResourceUsage,
+    MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
-use crate::{Error, MetalContext, MetalRenderScene, Obj, PassContext, upload_shared};
+use crate::{Error, MetalContext, MetalRenderScene, Obj, PassContext, cache, upload_shared};
 
 const RC_RESTIR_INIT_MSL: &str = include_str!("../shaders/rc_restir_init.metal");
 const RC_RESTIR_SPATIAL_MSL: &str = include_str!("../shaders/rc_restir_spatial.metal");
@@ -37,8 +35,8 @@ const RC_WRC_ATLAS_DIM: u32 = 512; // 64 * 8
 const RC_SHARC_CAPACITY: usize = 262_144;
 
 pub(crate) struct RcPipelines {
-    restir_init: Obj<dyn MTLComputePipelineState>,
-    restir_spatial: Obj<dyn MTLComputePipelineState>,
+    restir_init: Option<Obj<dyn MTLComputePipelineState>>,
+    restir_spatial: Option<Obj<dyn MTLComputePipelineState>>,
     place: Obj<dyn MTLComputePipelineState>,
     world_mark: Obj<dyn MTLComputePipelineState>,
     world_trace: Obj<dyn MTLComputePipelineState>,
@@ -50,110 +48,34 @@ pub(crate) struct RcPipelines {
     filter: Obj<dyn MTLComputePipelineState>,
     sh: Obj<dyn MTLComputePipelineState>,
     gather: Obj<dyn MTLComputePipelineState>,
-    gather_spec_opaque: Obj<dyn MTLComputePipelineState>,
-    gather_spec_trans: Obj<dyn MTLComputePipelineState>,
-    gather_spec_tex_enc: Obj<dyn MTLArgumentEncoder>,
+    gather_spec_opaque: Option<Obj<dyn MTLComputePipelineState>>,
+    gather_spec_trans: Option<Obj<dyn MTLComputePipelineState>>,
+    gather_spec_tex_enc: Option<Obj<dyn MTLArgumentEncoder>>,
     sharc_resolve: Obj<dyn MTLComputePipelineState>,
     world_trace_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     trace_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     gather_spec_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
 }
 
-fn compile_compute(
-    ctx: &MetalContext,
-    source: &str,
-    entry: &str,
-) -> Result<Obj<dyn MTLComputePipelineState>, Error> {
-    let lib = ctx
-        .device()
-        .newLibraryWithSource_options_error(&NSString::from_str(source), None)
-        .map_err(|e| Error::Shader(format!("{entry}: {e}")))?;
-    let func = lib
-        .newFunctionWithName(&NSString::from_str(entry))
-        .ok_or_else(|| Error::Shader(format!("{entry} entry point not found")))?;
-    ctx.device()
-        .newComputePipelineStateWithFunction_error(&func)
-        .map_err(|e| Error::Shader(format!("{entry} PSO: {e}")))
-}
-
-type ComputeWithTexHeap = (
-    Obj<dyn MTLComputePipelineState>,
-    Obj<dyn MTLArgumentEncoder>,
-);
-
-fn compile_compute_with_tex_heap(
-    ctx: &MetalContext,
-    source: &str,
-    entry: &str,
-) -> Result<ComputeWithTexHeap, Error> {
-    let lib = ctx
-        .device()
-        .newLibraryWithSource_options_error(&NSString::from_str(source), None)
-        .map_err(|e| Error::Shader(format!("{entry}: {e}")))?;
-    let func = lib
-        .newFunctionWithName(&NSString::from_str(entry))
-        .ok_or_else(|| Error::Shader(format!("{entry} entry point not found")))?;
-    // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-    let tex_enc = unsafe { func.newArgumentEncoderWithBufferIndex(0) };
-    let pipe = ctx
-        .device()
-        .newComputePipelineStateWithFunction_error(&func)
-        .map_err(|e| Error::Shader(format!("{entry} PSO: {e}")))?;
-    Ok((pipe, tex_enc))
-}
-
 impl RcPipelines {
     pub(crate) fn new(ctx: &MetalContext) -> Result<Self, Error> {
-        let restir_init = compile_compute(ctx, RC_RESTIR_INIT_MSL, "rc_restir_init")?;
-        let restir_spatial = compile_compute(ctx, RC_RESTIR_SPATIAL_MSL, "rc_restir_spatial")?;
-        let place = compile_compute(ctx, RC_PROBE_PLACE_MSL, "rc_probe_place")?;
-        let world_mark = compile_compute(ctx, RC_WORLD_MARK_MSL, "rc_world_mark")?;
+        let place = cache::get_or_compile_compute(ctx, RC_PROBE_PLACE_MSL, "rc_probe_place")?;
+        let world_mark = cache::get_or_compile_compute(ctx, RC_WORLD_MARK_MSL, "rc_world_mark")?;
         let (world_trace, world_trace_tex_enc) =
-            compile_compute_with_tex_heap(ctx, RC_WORLD_TRACE_MSL, "rc_world_trace")?;
-        let world_filter = compile_compute(ctx, RC_WORLD_FILTER_MSL, "rc_world_filter")?;
-        let probe_pdf = compile_compute(ctx, RC_PROBE_PDF_MSL, "rc_probe_pdf")?;
+            cache::get_or_compile_compute_with_tex_heap(ctx, RC_WORLD_TRACE_MSL, "rc_world_trace")?;
+        let world_filter =
+            cache::get_or_compile_compute(ctx, RC_WORLD_FILTER_MSL, "rc_world_filter")?;
+        let probe_pdf = cache::get_or_compile_compute(ctx, RC_PROBE_PDF_MSL, "rc_probe_pdf")?;
         let (trace, trace_tex_enc) =
-            compile_compute_with_tex_heap(ctx, RC_PROBE_TRACE_MSL, "rc_probe_trace")?;
-        let filter = compile_compute(ctx, RC_PROBE_FILTER_MSL, "rc_probe_filter")?;
-        let sh = compile_compute(ctx, RC_PROBE_SH_MSL, "rc_probe_sh")?;
-        let gather = compile_compute(ctx, RC_GATHER_MSL, "rc_gather")?;
-        let gs_lib = ctx
-            .device()
-            .newLibraryWithSource_options_error(&NSString::from_str(RC_GATHER_SPEC_MSL), None)
-            .map_err(|e| Error::Shader(format!("rc_gather_spec: {e}")))?;
-        let make_gs_fn = |has_trans: bool| -> Result<Obj<dyn MTLFunction>, Error> {
-            let fcv = MTLFunctionConstantValues::new();
-            // SAFETY: function constant 0 is `bool hasTranslucentCompiled` in `rc_gather_spec.metal`.
-            unsafe {
-                fcv.setConstantValue_type_atIndex(
-                    NonNull::from(&has_trans).cast(),
-                    MTLDataType::Bool,
-                    0,
-                );
-            }
-            gs_lib
-                .newFunctionWithName_constantValues_error(
-                    &NSString::from_str("rc_gather_spec"),
-                    &fcv,
-                )
-                .map_err(|e| Error::Shader(format!("rc_gather_spec fn: {e}")))
-        };
-        let gs_fn_trans = make_gs_fn(true)?;
-        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-        let gather_spec_tex_enc = unsafe { gs_fn_trans.newArgumentEncoderWithBufferIndex(0) };
-        let gather_spec_trans = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&gs_fn_trans)
-            .map_err(|e| Error::Shader(format!("rc_gather_spec trans PSO: {e}")))?;
-        let gs_fn_opaque = make_gs_fn(false)?;
-        let gather_spec_opaque = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&gs_fn_opaque)
-            .map_err(|e| Error::Shader(format!("rc_gather_spec opaque PSO: {e}")))?;
-        let sharc_resolve = compile_compute(ctx, RC_SHARC_RESOLVE_MSL, "rc_sharc_resolve")?;
+            cache::get_or_compile_compute_with_tex_heap(ctx, RC_PROBE_TRACE_MSL, "rc_probe_trace")?;
+        let filter = cache::get_or_compile_compute(ctx, RC_PROBE_FILTER_MSL, "rc_probe_filter")?;
+        let sh = cache::get_or_compile_compute(ctx, RC_PROBE_SH_MSL, "rc_probe_sh")?;
+        let gather = cache::get_or_compile_compute(ctx, RC_GATHER_MSL, "rc_gather")?;
+        let sharc_resolve =
+            cache::get_or_compile_compute(ctx, RC_SHARC_RESOLVE_MSL, "rc_sharc_resolve")?;
         Ok(Self {
-            restir_init,
-            restir_spatial,
+            restir_init: None,
+            restir_spatial: None,
             place,
             world_mark,
             world_trace,
@@ -165,9 +87,9 @@ impl RcPipelines {
             filter,
             sh,
             gather,
-            gather_spec_opaque,
-            gather_spec_trans,
-            gather_spec_tex_enc,
+            gather_spec_opaque: None,
+            gather_spec_trans: None,
+            gather_spec_tex_enc: None,
             sharc_resolve,
             world_trace_tex_cache: None,
             trace_tex_cache: None,
@@ -175,11 +97,57 @@ impl RcPipelines {
         })
     }
 
+    pub(crate) fn ensure_restir(&mut self, ctx: &MetalContext) -> Result<(), Error> {
+        if self.restir_init.is_none() {
+            self.restir_init = Some(cache::get_or_compile_compute(
+                ctx,
+                RC_RESTIR_INIT_MSL,
+                "rc_restir_init",
+            )?);
+        }
+        if self.restir_spatial.is_none() {
+            self.restir_spatial = Some(cache::get_or_compile_compute(
+                ctx,
+                RC_RESTIR_SPATIAL_MSL,
+                "rc_restir_spatial",
+            )?);
+        }
+        Ok(())
+    }
+
     pub(crate) fn ensure_tex_args(
         &mut self,
         ctx: &MetalContext,
         rscene: &MetalRenderScene,
     ) -> Result<(), Error> {
+        let has_trans = rscene.info().has_translucent;
+        if has_trans && self.gather_spec_trans.is_none() {
+            let (pipe, enc) = cache::get_or_compile_specialized_with_tex_heap(
+                ctx,
+                "rc_gather_spec",
+                RC_GATHER_SPEC_MSL,
+                "rc_gather_spec",
+                "rc_gather_spec_trans",
+                &[(0, true)],
+            )?;
+            self.gather_spec_trans = Some(pipe);
+            if self.gather_spec_tex_enc.is_none() {
+                self.gather_spec_tex_enc = Some(enc);
+            }
+        } else if !has_trans && self.gather_spec_opaque.is_none() {
+            let (pipe, enc) = cache::get_or_compile_specialized_with_tex_heap(
+                ctx,
+                "rc_gather_spec",
+                RC_GATHER_SPEC_MSL,
+                "rc_gather_spec",
+                "rc_gather_spec_opaque",
+                &[(0, false)],
+            )?;
+            self.gather_spec_opaque = Some(pipe);
+            if self.gather_spec_tex_enc.is_none() {
+                self.gather_spec_tex_enc = Some(enc);
+            }
+        }
         let rev = rscene.textures().rev();
         if self
             .world_trace_tex_cache
@@ -201,10 +169,9 @@ impl RcPipelines {
             .gather_spec_tex_cache
             .as_ref()
             .is_none_or(|(r, _)| *r != rev)
+            && let Some(enc) = self.gather_spec_tex_enc.as_ref()
         {
-            let arg = rscene
-                .textures()
-                .encode_argument_buffer(ctx, &self.gather_spec_tex_enc)?;
+            let arg = rscene.textures().encode_argument_buffer(ctx, enc)?;
             self.gather_spec_tex_cache = Some((rev, arg));
         }
         Ok(())
@@ -531,7 +498,7 @@ pub(crate) fn encode_restir_init(
 ) -> Result<(), Error> {
     let prev = rc.prev_slot();
     let enc = pass.compute_encoder()?;
-    enc.setComputePipelineState(&pipes.restir_init);
+    enc.setComputePipelineState(pipes.restir_init.as_ref().expect("restir_init pipeline"));
     // SAFETY: texture(0..4) and buffer(0..8) match `rc_restir_init.metal`.
     unsafe {
         enc.setTexture_atIndex(Some(cur_guide), 0);
@@ -588,7 +555,12 @@ pub(crate) fn encode_restir_spatial(
 ) -> Result<(), Error> {
     let cur = rc.cur_slot();
     let enc = pass.compute_encoder()?;
-    enc.setComputePipelineState(&pipes.restir_spatial);
+    enc.setComputePipelineState(
+        pipes
+            .restir_spatial
+            .as_ref()
+            .expect("restir_spatial pipeline"),
+    );
     // SAFETY: texture(0..3) and buffer(0..8) match `rc_restir_spatial.metal`.
     unsafe {
         enc.setTexture_atIndex(Some(cur_guide), 0);
@@ -1071,9 +1043,15 @@ pub(crate) fn encode_gather_spec(
 ) -> Result<(), Error> {
     let enc = pass.compute_encoder()?;
     let pipe = if rscene.info().has_translucent {
-        &pipes.gather_spec_trans
+        pipes
+            .gather_spec_trans
+            .as_ref()
+            .expect("gather_spec_trans pipeline")
     } else {
-        &pipes.gather_spec_opaque
+        pipes
+            .gather_spec_opaque
+            .as_ref()
+            .expect("gather_spec_opaque pipeline")
     };
     enc.setComputePipelineState(pipe);
     // SAFETY: texture(0..3) and buffer(0..20) match `rc_gather_spec.metal`.

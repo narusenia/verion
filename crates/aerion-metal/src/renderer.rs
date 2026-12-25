@@ -10,16 +10,14 @@ use aerion_core::{
     ResourceKind, TextureFormat, halton_jitter,
 };
 use objc2::runtime::ProtocolObject;
-use objc2_foundation::{NSRange, NSString};
+use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLArgumentEncoder, MTLBarrierScope, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor,
-    MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
-    MTLComputeCommandEncoder, MTLComputePipelineState, MTLCullMode, MTLDataType,
-    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLFunction,
-    MTLFunctionConstantValues, MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
-    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLResourceUsage,
-    MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder,
+    MTLComputePipelineState, MTLCullMode, MTLDepthStencilState, MTLDevice, MTLIndexType,
+    MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLResourceUsage, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
     MTLTextureUsage,
 };
 use verion_gpu::{
@@ -30,7 +28,8 @@ use verion_gpu::{
 use verion_scene::Scene;
 
 use crate::{
-    Error, MetalContext, MetalGraphExecutor, MetalRenderScene, Obj, PassContext, upload_shared,
+    Error, MetalContext, MetalGraphExecutor, MetalRenderScene, Obj, PassContext, cache,
+    upload_shared,
 };
 
 const CULL_INDIRECT_MSL: &str = include_str!("../shaders/cull_indirect.metal");
@@ -386,13 +385,25 @@ impl FrameOutputs {
     }
 }
 
+struct PostPipelines {
+    bloom_h: Obj<dyn MTLComputePipelineState>,
+    postprocess: Obj<dyn MTLComputePipelineState>,
+}
+
+impl PostPipelines {
+    fn new(ctx: &MetalContext) -> Result<Self, Error> {
+        Ok(Self {
+            bloom_h: compile_compute(ctx, BLOOM_H_MSL, "bloom_h")?,
+            postprocess: compile_compute(ctx, POSTPROCESS_MSL, "postprocess")?,
+        })
+    }
+}
+
 struct StylizePipelines {
     ambient: Obj<dyn MTLComputePipelineState>,
     ambient_tex: Obj<dyn MTLComputePipelineState>,
     stylize: Obj<dyn MTLComputePipelineState>,
     upsample_stylize: Obj<dyn MTLComputePipelineState>,
-    bloom_h: Obj<dyn MTLComputePipelineState>,
-    postprocess: Obj<dyn MTLComputePipelineState>,
 }
 
 impl StylizePipelines {
@@ -402,8 +413,6 @@ impl StylizePipelines {
             ambient_tex: compile_compute(ctx, STYLIZE_AMBIENT_TEX_MSL, "stylize_ambient_tex")?,
             stylize: compile_compute(ctx, STYLIZE_MSL, "stylize")?,
             upsample_stylize: compile_compute(ctx, UPSAMPLE_STYLIZE_MSL, "upsample_stylize")?,
-            bloom_h: compile_compute(ctx, BLOOM_H_MSL, "bloom_h")?,
-            postprocess: compile_compute(ctx, POSTPROCESS_MSL, "postprocess")?,
         })
     }
 }
@@ -418,19 +427,11 @@ struct TemporalPipelines {
 
 impl TemporalPipelines {
     fn new(ctx: &MetalContext) -> Result<Self, Error> {
-        let glib = ctx
-            .device()
-            .newLibraryWithSource_options_error(&NSString::from_str(RESOLVE_GBUFFER_MSL), None)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        let gfn = glib
-            .newFunctionWithName(&NSString::from_str("resolve_gbuffer"))
-            .ok_or_else(|| Error::Shader("resolve_gbuffer entry point not found".into()))?;
-        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-        let gbuffer_tex_enc = unsafe { gfn.newArgumentEncoderWithBufferIndex(0) };
-        let gbuffer = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&gfn)
-            .map_err(|e| Error::Shader(e.to_string()))?;
+        let (gbuffer, gbuffer_tex_enc) = cache::get_or_compile_compute_with_tex_heap(
+            ctx,
+            RESOLVE_GBUFFER_MSL,
+            "resolve_gbuffer",
+        )?;
         Ok(Self {
             gbuffer,
             gbuffer_tex_enc,
@@ -449,19 +450,8 @@ struct GiPipelines {
 
 impl GiPipelines {
     fn new(ctx: &MetalContext) -> Result<Self, Error> {
-        let lib = ctx
-            .device()
-            .newLibraryWithSource_options_error(&NSString::from_str(GI_TRACE_MSL), None)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        let tfn = lib
-            .newFunctionWithName(&NSString::from_str("gi_trace"))
-            .ok_or_else(|| Error::Shader("gi_trace entry point not found".into()))?;
-        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-        let trace_tex_enc = unsafe { tfn.newArgumentEncoderWithBufferIndex(0) };
-        let trace = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&tfn)
-            .map_err(|e| Error::Shader(e.to_string()))?;
+        let (trace, trace_tex_enc) =
+            cache::get_or_compile_compute_with_tex_heap(ctx, GI_TRACE_MSL, "gi_trace")?;
         let cache_resolve = compile_compute(ctx, GI_CACHE_RESOLVE_MSL, "gi_cache_resolve")?;
         Ok(Self {
             trace,
@@ -547,14 +537,12 @@ pub struct AerionRenderer {
     depth_state: Obj<dyn MTLDepthStencilState>,
     vbuf_tex_enc: Obj<dyn MTLArgumentEncoder>,
     vbuf_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
-    resolve_pipe_phys_opaque: Obj<dyn MTLComputePipelineState>,
-    resolve_pipe_phys_trans: Obj<dyn MTLComputePipelineState>,
-    resolve_pipe_lit_opaque: Obj<dyn MTLComputePipelineState>,
-    resolve_pipe_lit_trans: Obj<dyn MTLComputePipelineState>,
-    resolve_tex_enc: Obj<dyn MTLArgumentEncoder>,
+    resolve_pipes: [Option<Obj<dyn MTLComputePipelineState>>; 4],
+    resolve_tex_enc: Option<Obj<dyn MTLArgumentEncoder>>,
     resolve_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     gbuf_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     gi_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
+    post_pipes: OnceCell<Result<PostPipelines, Error>>,
     stylize_pipes: OnceCell<Result<StylizePipelines, Error>>,
     temporal_pipes: OnceCell<Result<TemporalPipelines, Error>>,
     gi_pipes: OnceCell<Result<GiPipelines, Error>>,
@@ -587,88 +575,7 @@ pub struct AerionRenderer {
 
 impl AerionRenderer {
     pub fn new(ctx: &MetalContext) -> Result<Self, Error> {
-        let vlib = ctx
-            .device()
-            .newLibraryWithSource_options_error(&NSString::from_str(VBUFFER_MSL), None)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        let vs = vlib
-            .newFunctionWithName(&NSString::from_str("vsMain"))
-            .ok_or_else(|| Error::Shader("vbuffer vsMain not found".into()))?;
-        let fs = vlib
-            .newFunctionWithName(&NSString::from_str("fsMain"))
-            .ok_or_else(|| Error::Shader("vbuffer fsMain not found".into()))?;
-        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-        let vbuf_tex_enc = unsafe { fs.newArgumentEncoderWithBufferIndex(0) };
-
-        let rdesc = MTLRenderPipelineDescriptor::new();
-        rdesc.setVertexFunction(Some(&vs));
-        rdesc.setFragmentFunction(Some(&fs));
-        // SAFETY: color attachment 0 always exists on a newly allocated descriptor.
-        let ca0 = unsafe { rdesc.colorAttachments().objectAtIndexedSubscript(0) };
-        ca0.setPixelFormat(MTLPixelFormat::RG32Uint);
-        rdesc.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
-        let vbuf_pipe = ctx
-            .device()
-            .newRenderPipelineStateWithDescriptor_error(&rdesc)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-
-        let ddesc = MTLDepthStencilDescriptor::new();
-        ddesc.setDepthCompareFunction(MTLCompareFunction::Less);
-        ddesc.setDepthWriteEnabled(true);
-        let depth_state = ctx
-            .device()
-            .newDepthStencilStateWithDescriptor(&ddesc)
-            .ok_or(Error::Resource("depth stencil state"))?;
-
-        let rlib = ctx
-            .device()
-            .newLibraryWithSource_options_error(&NSString::from_str(RESOLVE_DIRECT_MSL), None)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        let make_resolve_fn =
-            |write_lit: bool, has_trans: bool| -> Result<Obj<dyn MTLFunction>, Error> {
-                let fcv = MTLFunctionConstantValues::new();
-                // SAFETY: function constants 0 and 1 are `bool writeLightingCompiled` and
-                // `bool hasTranslucentCompiled` in `resolve_direct.metal`.
-                unsafe {
-                    fcv.setConstantValue_type_atIndex(
-                        NonNull::from(&write_lit).cast(),
-                        MTLDataType::Bool,
-                        0,
-                    );
-                    fcv.setConstantValue_type_atIndex(
-                        NonNull::from(&has_trans).cast(),
-                        MTLDataType::Bool,
-                        1,
-                    );
-                }
-                rlib.newFunctionWithName_constantValues_error(
-                    &NSString::from_str("resolve_direct"),
-                    &fcv,
-                )
-                .map_err(|e| Error::Shader(e.to_string()))
-            };
-        let rfn_lit_trans = make_resolve_fn(true, true)?;
-        let resolve_pipe_lit_trans = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&rfn_lit_trans)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        let rfn_lit_opaque = make_resolve_fn(true, false)?;
-        let resolve_pipe_lit_opaque = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&rfn_lit_opaque)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        let rfn_phys_trans = make_resolve_fn(false, true)?;
-        let resolve_pipe_phys_trans = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&rfn_phys_trans)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        let rfn_phys_opaque = make_resolve_fn(false, false)?;
-        let resolve_pipe_phys_opaque = ctx
-            .device()
-            .newComputePipelineStateWithFunction_error(&rfn_phys_opaque)
-            .map_err(|e| Error::Shader(e.to_string()))?;
-        // SAFETY: `TexHeap_default_0` is compiled at `[[buffer(0)]]` by Slang.
-        let resolve_tex_enc = unsafe { rfn_lit_trans.newArgumentEncoderWithBufferIndex(0) };
+        let (vbuf_pipe, depth_state, vbuf_tex_enc) = cache::get_or_compile_vbuf(ctx, VBUFFER_MSL)?;
 
         let dummy_stats = upload_shared::<u32>(ctx, &[])?;
         let cull_counters = upload_shared::<u32>(ctx, &[0u32; 4])?;
@@ -680,14 +587,12 @@ impl AerionRenderer {
             depth_state,
             vbuf_tex_enc,
             vbuf_tex_cache: None,
-            resolve_pipe_phys_opaque,
-            resolve_pipe_phys_trans,
-            resolve_pipe_lit_opaque,
-            resolve_pipe_lit_trans,
-            resolve_tex_enc,
+            resolve_pipes: [None, None, None, None],
+            resolve_tex_enc: None,
             resolve_tex_cache: None,
             gbuf_tex_cache: None,
             gi_tex_cache: None,
+            post_pipes: OnceCell::new(),
             stylize_pipes: OnceCell::new(),
             temporal_pipes: OnceCell::new(),
             gi_pipes: OnceCell::new(),
@@ -772,11 +677,13 @@ impl AerionRenderer {
             if stale {
                 self.stylize_tables = Some(StylizeTables::from_scene(&self.ctx, scene)?);
             }
-            let _ = self
-                .stylize_pipes
-                .get_or_init(|| StylizePipelines::new(&self.ctx))
-                .as_ref()
-                .map_err(Clone::clone)?;
+            if opts.stylized {
+                let _ = self
+                    .stylize_pipes
+                    .get_or_init(|| StylizePipelines::new(&self.ctx))
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+            }
         }
         let needs_outline = opts.stylized
             && self
@@ -784,6 +691,13 @@ impl AerionRenderer {
                 .as_ref()
                 .is_some_and(|t| t.needs_outline);
         let post_on = post_effects || needs_outline;
+        if post_on {
+            let _ = self
+                .post_pipes
+                .get_or_init(|| PostPipelines::new(&self.ctx))
+                .as_ref()
+                .map_err(Clone::clone)?;
+        }
         let atrous_iters = if temporal_on {
             opts.temporal.atrous_iterations.min(3)
         } else {
@@ -826,6 +740,39 @@ impl AerionRenderer {
             }
         }
 
+        let has_trans = rscene.info().has_translucent;
+        let resolve_idx = (usize::from(opts.write_lighting) << 1) | usize::from(has_trans);
+        let mut ensure_resolve_variant = |idx: usize| -> Result<(), Error> {
+            if self.resolve_pipes[idx].is_some() {
+                return Ok(());
+            }
+            let write_lit = (idx & 2) != 0;
+            let trans = (idx & 1) != 0;
+            const KEYS: [&str; 4] = [
+                "resolve_direct_phys_opaque",
+                "resolve_direct_phys_trans",
+                "resolve_direct_lit_opaque",
+                "resolve_direct_lit_trans",
+            ];
+            let (pipe, enc) = cache::get_or_compile_specialized_with_tex_heap(
+                &self.ctx,
+                "resolve_direct",
+                RESOLVE_DIRECT_MSL,
+                "resolve_direct",
+                KEYS[idx],
+                &[(0, write_lit), (1, trans)],
+            )?;
+            self.resolve_pipes[idx] = Some(pipe);
+            if self.resolve_tex_enc.is_none() {
+                self.resolve_tex_enc = Some(enc);
+            }
+            Ok(())
+        };
+        ensure_resolve_variant(resolve_idx)?;
+        if upscaling && motion_blur_on {
+            ensure_resolve_variant(0)?;
+        }
+
         let tex_rev = rscene.textures().rev();
         if self
             .vbuf_tex_cache
@@ -842,9 +789,8 @@ impl AerionRenderer {
             .as_ref()
             .is_none_or(|(rev, _)| *rev != tex_rev)
         {
-            let buf = rscene
-                .textures()
-                .encode_argument_buffer(&self.ctx, &self.resolve_tex_enc)?;
+            let enc = self.resolve_tex_enc.as_ref().expect("resolve tex enc");
+            let buf = rscene.textures().encode_argument_buffer(&self.ctx, enc)?;
             self.resolve_tex_cache = Some((tex_rev, buf));
         }
 
@@ -867,20 +813,22 @@ impl AerionRenderer {
             }
         }
         if gi_on {
-            let gp = self
-                .gi_pipes
-                .get_or_init(|| GiPipelines::new(&self.ctx))
-                .as_ref()
-                .map_err(Clone::clone)?;
-            if self
-                .gi_tex_cache
-                .as_ref()
-                .is_none_or(|(rev, _)| *rev != tex_rev)
-            {
-                let buf = rscene
-                    .textures()
-                    .encode_argument_buffer(&self.ctx, &gp.trace_tex_enc)?;
-                self.gi_tex_cache = Some((tex_rev, buf));
+            if !rc_on {
+                let gp = self
+                    .gi_pipes
+                    .get_or_init(|| GiPipelines::new(&self.ctx))
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                if self
+                    .gi_tex_cache
+                    .as_ref()
+                    .is_none_or(|(rev, _)| *rev != tex_rev)
+                {
+                    let buf = rscene
+                        .textures()
+                        .encode_argument_buffer(&self.ctx, &gp.trace_tex_enc)?;
+                    self.gi_tex_cache = Some((tex_rev, buf));
+                }
             }
             if self.gi_cache.is_none() {
                 self.gi_cache = Some(GiCacheBuffers::allocate(&self.ctx)?);
@@ -891,10 +839,11 @@ impl AerionRenderer {
             if self.rc_pipes.is_none() {
                 self.rc_pipes = Some(crate::rc::RcPipelines::new(&self.ctx)?);
             }
-            self.rc_pipes
-                .as_mut()
-                .expect("rc pipes")
-                .ensure_tex_args(&self.ctx, rscene)?;
+            let rcp = self.rc_pipes.as_mut().expect("rc pipes");
+            if restir_di_on {
+                rcp.ensure_restir(&self.ctx)?;
+            }
+            rcp.ensure_tex_args(&self.ctx, rscene)?;
             let tile = opts.gi.rc.probe_spacing;
             if self
                 .rc_res
@@ -1144,23 +1093,10 @@ impl AerionRenderer {
         let slot_mask = rscene.active_slot_mask();
         let vbuf_pipe = &self.vbuf_pipe;
         let depth_state = &self.depth_state;
-        let has_trans = rscene.info().has_translucent;
-        let resolve_pipe_phys = if has_trans {
-            &self.resolve_pipe_phys_trans
-        } else {
-            &self.resolve_pipe_phys_opaque
-        };
-        let resolve_pipe_lit = if has_trans {
-            &self.resolve_pipe_lit_trans
-        } else {
-            &self.resolve_pipe_lit_opaque
-        };
-        let resolve_pipe_gbuf_mb = &self.resolve_pipe_phys_opaque;
-        let resolve_pipe = if opts.write_lighting {
-            resolve_pipe_lit
-        } else {
-            resolve_pipe_phys
-        };
+        let resolve_pipe = self.resolve_pipes[resolve_idx]
+            .as_ref()
+            .expect("resolve pipe");
+        let resolve_pipe_gbuf_mb = self.resolve_pipes[0].as_ref().unwrap_or(resolve_pipe);
         let gi_pipes = self.gi_pipes.get().and_then(|r| r.as_ref().ok());
         let gi_cache = self.gi_cache.as_ref();
         let rc_pipes = self.rc_pipes.as_ref();
@@ -1169,6 +1105,7 @@ impl AerionRenderer {
         let indirect_args = self.indirect_args.as_ref().map(|(_, b)| b);
         let cull_counters = &self.cull_counters;
         let temp_pipes = self.temporal_pipes.get().and_then(|r| r.as_ref().ok());
+        let post_pipes = self.post_pipes.get().and_then(|r| r.as_ref().ok());
         let sty_pipes = self.stylize_pipes.get().and_then(|r| r.as_ref().ok());
         let bloom_on = opts.grade.bloom_intensity > 0.0;
         if post_on && bloom_on {
@@ -2109,7 +2046,7 @@ impl AerionRenderer {
                     enc.endEncoding();
                 }
             } else if Some(pass.pass_id) == fg.p_post {
-                let pipes = sty_pipes.ok_or(Error::Resource("stylize pipelines"))?;
+                let pipes = post_pipes.ok_or(Error::Resource("post pipelines"))?;
                 let tables = sty_tables.ok_or(Error::Resource("stylize tables"))?;
                 let fin_gbuf = select_native_gbuf(outs, cur_slot);
                 let post_in = if opts.stylized {
@@ -3037,18 +2974,9 @@ fn f16_to_f32(bits: u16) -> f32 {
 fn compile_compute(
     ctx: &MetalContext,
     msl: &str,
-    entry: &str,
+    entry: &'static str,
 ) -> Result<Obj<dyn MTLComputePipelineState>, Error> {
-    let lib = ctx
-        .device()
-        .newLibraryWithSource_options_error(&NSString::from_str(msl), None)
-        .map_err(|e| Error::Shader(e.to_string()))?;
-    let func = lib
-        .newFunctionWithName(&NSString::from_str(entry))
-        .ok_or_else(|| Error::Shader(format!("entry point `{entry}` not found")))?;
-    ctx.device()
-        .newComputePipelineStateWithFunction_error(&func)
-        .map_err(|e| Error::Shader(e.to_string()))
+    cache::get_or_compile_compute(ctx, msl, entry)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -220,9 +220,10 @@ class Viewport:
     def update(self, depsgraph, view, settings):
         """`view_update`: follows the depsgraph and the view. Returns True when the image will change."""
         w, h = self._render_size(settings, view)
-        if self.engine is None or self.key != settings_key(settings) or self.size != (w, h):
+        if self.engine is None:
             self._build(depsgraph, view, settings)
             return True
+        settings_or_size_changed = self.key != settings_key(settings) or self.size != (w, h)
         bscene = depsgraph.scene
         fps = max(1.0, bscene.render.fps / max(bscene.render.fps_base, 1e-6))
         f = int(bscene.frame_current)
@@ -238,7 +239,10 @@ class Viewport:
             return True
         self._apply_view(view)
         self.last_edit = time.monotonic()
-        if getattr(settings, "viewport_engine", "VERION") == "AUTO" and self._can_aerion():
+        if settings_or_size_changed:
+            self.handed_off = False
+            self._start(settings, w, h, engine=self._initial_engine(settings))
+        elif getattr(settings, "viewport_engine", "VERION") == "AUTO" and self._can_aerion():
             self.handed_off = False
             if self.active_engine != "aerion":
                 self._start(settings, *self.size, engine="aerion")
