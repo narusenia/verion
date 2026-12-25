@@ -28,7 +28,7 @@ shaders/include/ggx_albedo.slang 3601325883 275
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 3802022860 6915
-shaders/include/pt_core.slang 4234421585 122965
+shaders/include/pt_core.slang 749464230 151860
 shaders/include/rc_common.slang 2332081604 16031
 shaders/include/rc_restir_common.slang 2046645980 5768
 shaders/include/sheen_albedo.slang 2304031180 281
@@ -37,4 +37,4 @@ shaders/include/stylize_core.slang 629056729 26979
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
 shaders/include/vcm_core.slang 781531114 56829
-shaders/include/wf_state.slang 3922508815 4131
+shaders/include/wf_state.slang 408616795 4964

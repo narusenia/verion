@@ -1,4 +1,5 @@
 // Wavefront: indirect dispatch size for the depth's queue, so the CPU never waits for the count.
+// When bit 31 of `params[30]` is set, sizes the deferred shadow queue dispatch instead.
 // At depth 0 it also starts a sample: the later queues are empty, and every pixel's path is live
 // unless adaptive sampling filled the depth-0 queue (wf_select). At the last depth it clears that
 // queue's count for the next sample's wf_select (counts[0] is no longer read in this sample).
@@ -8,7 +9,15 @@
 [numthreads(1, 1, 1)]
 void wf_args(uint3 tid : SV_DispatchThreadID)
 {
-    uint d = params[30];
+    uint mode = params[30];
+    if ((mode & 0x80000000u) != 0u)
+    {
+        args[WF_SHADOW_ARGS_BASE] = (counts[WF_SHADOW_COUNT_SLOT] + WF_GROUP - 1) / WF_GROUP;
+        args[WF_SHADOW_ARGS_BASE + 1] = 1;
+        args[WF_SHADOW_ARGS_BASE + 2] = 1;
+        return;
+    }
+    uint d = mode;
     if (d == 0)
     {
         if (params[32] == 0)
@@ -16,6 +25,7 @@ void wf_args(uint3 tid : SV_DispatchThreadID)
         for (uint k = 1; k <= params[7]; k++)
             counts[k] = 0;
     }
+    counts[WF_SHADOW_COUNT_SLOT] = 0;
     args[3 * d] = (counts[d] + WF_GROUP - 1) / WF_GROUP;
     args[3 * d + 1] = 1;
     args[3 * d + 2] = 1;

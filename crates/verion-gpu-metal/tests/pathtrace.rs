@@ -1114,7 +1114,11 @@ fn glossy_metal_reflects_a_large_area_light_without_gain_or_loss() {
             ..BaseBsdf::default()
         });
         let scene = floor_with_emitter(metal, plane(25.0, 0.0), up, 1.0);
-        let got = center_pixel_radiance(&ctx, &scene);
+        let img = Renderer::new(&ctx, &scene)
+            .unwrap()
+            .render(65, 65, 256)
+            .unwrap();
+        let got = center_mean(&img, 65, 5);
         assert!(got > lo && got < 1.005, "roughness {roughness}: {got}");
     }
 }

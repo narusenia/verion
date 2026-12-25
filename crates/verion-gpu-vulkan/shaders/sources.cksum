@@ -17,16 +17,17 @@ shaders/vcm_grid_prefix.slang 3547868959 6374
 shaders/vcm_grid_scatter.slang 3964562020 1690
 shaders/vcm_light_trace.slang 627328378 17112
 shaders/vcm_resolve.slang 3242222920 2133
-shaders/wf_args.slang 4231570597 886
-shaders/wf_extend.slang 636433197 779
+shaders/wf_args.slang 1374312277 1279
+shaders/wf_extend.slang 536260159 890
 shaders/wf_select.slang 3332485939 496
-shaders/wf_shade.slang 3324333010 931
+shaders/wf_shade.slang 3630239219 3139
+shaders/wf_shadow.slang 2725357118 1196
 shaders/include/dielectric_albedo.slang 2765503094 331
 shaders/include/ggx_albedo.slang 3601325883 275
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 3802022860 6915
-shaders/include/pt_core.slang 4234421585 122965
+shaders/include/pt_core.slang 749464230 151860
 shaders/include/rc_common.slang 2332081604 16031
 shaders/include/rc_restir_common.slang 2046645980 5768
 shaders/include/sheen_albedo.slang 2304031180 281
@@ -35,4 +36,4 @@ shaders/include/stylize_core.slang 629056729 26979
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
 shaders/include/vcm_core.slang 781531114 56829
-shaders/include/wf_state.slang 3922508815 4131
+shaders/include/wf_state.slang 408616795 4964

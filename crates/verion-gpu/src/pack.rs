@@ -16,7 +16,7 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 /// Maximum number of material textures in `TexHeap` (`shaders/include/tex_heap.slang`).
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
-pub const PARAM_WORDS: usize = 112;
+pub const PARAM_WORDS: usize = 128;
 pub const MATERIAL_WORDS: usize = 48;
 pub const LIGHT_WORDS: usize = 20;
 /// Interleaved per-vertex UV & color attribute stride (`[u0, v0, u1, v1, r, g, b, a]`).
@@ -48,6 +48,8 @@ pub struct Env {
     pub height: u32,
     /// `w * h / (2 pi^2 W)`: turns a texel luminance into a solid-angle density.
     pub pdf_scale: f32,
+    /// Average hemispherical irradiance `0.25 * integral(L dOmega)` for balancing against local lights.
+    pub avg_irradiance: f32,
 }
 
 /// Where one mesh sits in the concatenated vertex and index tables.
@@ -77,6 +79,18 @@ pub struct SceneInfo {
     pub env_light_group: u8,
     /// Any material in the scene has `opacity < 1` or an opacity texture (skips `opacityAt` when false).
     pub has_translucent: bool,
+    /// Any material in the scene has `transmission > 0` or `dispersion > 0`.
+    pub has_transmission: bool,
+    /// Any material in the scene uses clearcoat, sheen, iridescence, or anisotropy.
+    pub has_layered: bool,
+    /// Any material in the scene uses random-walk SSS or homogeneous volume absorption.
+    pub has_sss: bool,
+    /// Number of SAOH Spatial Light Tree nodes appended after the emitter alias table in `emit_cdf`.
+    pub light_tree_nodes: u32,
+    /// Number of directional (`kind == 1`) analytic lights.
+    pub distant_light_count: u32,
+    /// Average hemispherical irradiance of the environment map (`0.0` when absent).
+    pub env_avg_irradiance: f32,
 }
 
 /// The camera as the shaders read it, replaceable without touching the rest of the scene.
@@ -391,6 +405,7 @@ fn build_env(scene: &Scene) -> Result<Env, String> {
     }
     let marginal = build_alias_table(&rows);
     let pdf_scale = ((w * h) as f64 / (2.0 * std::f64::consts::PI.powi(2) * total)) as f32;
+    let avg_irradiance = (total * 0.5 * std::f64::consts::PI.powi(2) / (w * h) as f64) as f32;
     Ok(Env {
         pixels,
         marginal,
@@ -398,6 +413,7 @@ fn build_env(scene: &Scene) -> Result<Env, String> {
         width: w as u32,
         height: h as u32,
         pdf_scale,
+        avg_irradiance,
     })
 }
 
@@ -626,6 +642,12 @@ pub struct Materials {
     pub images: Vec<usize>,
     /// Whether any material has `opacity < 1` or an opacity texture.
     pub has_translucent: bool,
+    /// Whether any material has `transmission > 0`, a transmission texture, or `dispersion > 0`.
+    pub has_transmission: bool,
+    /// Whether any material uses clearcoat, sheen, iridescence, or anisotropy.
+    pub has_layered: bool,
+    /// Whether any material uses random-walk SSS or homogeneous volume absorption.
+    pub has_sss: bool,
 }
 
 /// Packs material parameters and texture dimensions. Texture pixel upload and mipmap generation
@@ -664,10 +686,30 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
     };
     let mut materials = Vec::with_capacity(scene.materials().len() * MATERIAL_WORDS);
     let mut has_translucent = false;
+    let mut has_transmission = false;
+    let mut has_layered = false;
+    let mut has_sss = false;
     for m in scene.materials() {
         let b = &m.base;
         if b.opacity < 1.0 || b.opacity_texture.is_some() {
             has_translucent = true;
+        }
+        if b.transmission > 0.0 || b.transmission_texture.is_some() || b.dispersion > 0.0 {
+            has_transmission = true;
+        }
+        if b.clearcoat > 0.0
+            || b.clearcoat_texture.is_some()
+            || b.sheen_color.iter().any(|&c| c > 0.0)
+            || b.sheen_color_texture.is_some()
+            || b.iridescence > 0.0
+            || b.iridescence_texture.is_some()
+            || b.anisotropy > 1e-4
+            || b.anisotropy_texture.is_some()
+        {
+            has_layered = true;
+        }
+        if b.subsurface > 0.0 || b.subsurface_texture.is_some() || b.volume_density > 0.0 {
+            has_sss = true;
         }
         let (c, e) = (b.base_color, b.emission);
         let tex = [
@@ -744,6 +786,9 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         tex_info,
         images,
         has_translucent,
+        has_transmission,
+        has_layered,
+        has_sss,
     })
 }
 
@@ -978,7 +1023,8 @@ pub fn scene_info(
     light_table: &LightTable,
     emitters: &Emitters,
     env: &Env,
-    has_translucent: bool,
+    materials: &Materials,
+    tree: &crate::light_tree::LightTree,
 ) -> SceneInfo {
     SceneInfo {
         light_count: light_table.count as u32,
@@ -990,7 +1036,13 @@ pub fn scene_info(
         virtual_light: light_table.virtual_light,
         transparent_background: light_table.transparent_background,
         env_light_group: light_table.env_light_group,
-        has_translucent,
+        has_translucent: materials.has_translucent,
+        has_transmission: materials.has_transmission,
+        has_layered: materials.has_layered,
+        has_sss: materials.has_sss,
+        light_tree_nodes: tree.node_count,
+        distant_light_count: tree.distant_count,
+        env_avg_irradiance: env.avg_irradiance,
     }
 }
 
@@ -1019,7 +1071,9 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
     let m = pack_materials(scene, true)?;
     let light_table = pack_lights(scene);
     let env = build_env(scene)?;
-    let info = scene_info(&light_table, &emitters, &env, m.has_translucent);
+    let tree = crate::light_tree::build_light_tree(&emitters, &light_table);
+    let emit_cdf = crate::light_tree::pack_emit_cdf_with_tree(&emitters, &tree);
+    let info = scene_info(&light_table, &emitters, &env, &m, &tree);
     Ok(Packed {
         positions: g.positions,
         indices: g.indices,
@@ -1030,7 +1084,7 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
         materials: m.materials,
         lights: light_table.lights,
         emitters: emitters.words,
-        emit_cdf: emitters.cdf,
+        emit_cdf,
         env,
         tex_info: m.tex_info,
         texture_images: m.images,
@@ -1162,6 +1216,9 @@ pub fn base_params(
     params[108] = width; // full_width
     params[109] = height; // full_height
     params[110] = u32::from(info.env_light_group.min(7));
+    params[111] = info.light_tree_nodes;
+    params[112] = info.env_avg_irradiance.to_bits();
+    params[113] = info.distant_light_count;
     if let Some(a) = adaptive {
         params[32] = 1;
         params[33] = a.threshold.to_bits();
@@ -1367,6 +1424,12 @@ mod tests {
             virtual_light: false,
             transparent_background: false,
             has_translucent: false,
+            has_transmission: false,
+            has_layered: false,
+            has_sss: false,
+            light_tree_nodes: 0,
+            distant_light_count: 0,
+            env_avg_irradiance: 0.0,
             env_light_group: 0,
         };
         let view = View::new(&Camera::default());

@@ -26,9 +26,32 @@ pub struct Pipeline {
     pub raw: vk::Pipeline,
 }
 
+/// Specialization constants (`SpecId 0..7`) matching `shaders/include/pt_core.slang`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PipelineSpec {
+    pub restir: bool,
+    pub sss: bool,
+    pub lighting: bool,
+    pub transmission: bool,
+    pub layered: bool,
+    pub alpha: bool,
+    pub deferred_shadow: bool,
+}
+
+impl PipelineSpec {
+    pub fn key(self) -> u8 {
+        u8::from(self.restir)
+            | (u8::from(self.sss) << 1)
+            | (u8::from(self.lighting) << 2)
+            | (u8::from(self.transmission) << 3)
+            | (u8::from(self.layered) << 4)
+            | (u8::from(self.alpha) << 5)
+            | (u8::from(self.deferred_shadow) << 6)
+    }
+}
+
 impl Pipeline {
-    /// `dynamic` names the binding read through a dynamic offset, if any. `restir` is the
-    /// specialization constant `restirCompiled` (id 0) of `pt_core.slang`; kernels without it ignore it.
+    /// `dynamic` names the binding read through a dynamic offset, if any.
     pub fn new(
         ctx: &VulkanContext,
         name: &str,
@@ -38,15 +61,24 @@ impl Pipeline {
         sss: bool,
         lighting: bool,
     ) -> Result<Self, Error> {
-        let dyn_slice: &[u32] = match &dynamic {
-            Some(b) => std::slice::from_ref(b),
-            None => &[],
-        };
-        Self::new_with_dynamic(ctx, name, spv, dyn_slice, restir, sss, lighting)
+        Self::new_spec(
+            ctx,
+            name,
+            spv,
+            dynamic.as_slice(),
+            PipelineSpec {
+                restir,
+                sss,
+                lighting,
+                transmission: true,
+                layered: true,
+                alpha: true,
+                deferred_shadow: false,
+            },
+        )
     }
 
-    /// Like `new`, supporting multiple dynamic storage-buffer bindings (sorted ascending for
-    /// `vkCmdBindDescriptorSets` dynamic offsets).
+    /// Like `new`, supporting multiple dynamic storage-buffer bindings and full `PipelineSpec`.
     pub fn new_with_dynamic(
         ctx: &VulkanContext,
         name: &str,
@@ -55,6 +87,31 @@ impl Pipeline {
         restir: bool,
         sss: bool,
         lighting: bool,
+    ) -> Result<Self, Error> {
+        Self::new_spec(
+            ctx,
+            name,
+            spv,
+            dynamic,
+            PipelineSpec {
+                restir,
+                sss,
+                lighting,
+                transmission: true,
+                layered: true,
+                alpha: true,
+                deferred_shadow: false,
+            },
+        )
+    }
+
+    /// Creates a compute pipeline specialized with `spec` (`SpecId 0..7`).
+    pub fn new_spec(
+        ctx: &VulkanContext,
+        name: &str,
+        spv: &[u8],
+        dynamic: &[u32],
+        spec: PipelineSpec,
     ) -> Result<Self, Error> {
         let bindings = reflect::bindings(spv).map_err(|e| Error::Shader(format!("{name}: {e}")))?;
         let words = reflect::words(spv);
@@ -121,19 +178,39 @@ impl Pipeline {
                     .constant_id(3)
                     .offset(8)
                     .size(4),
+                vk::SpecializationMapEntry::default()
+                    .constant_id(4)
+                    .offset(12)
+                    .size(4),
+                vk::SpecializationMapEntry::default()
+                    .constant_id(5)
+                    .offset(16)
+                    .size(4),
+                vk::SpecializationMapEntry::default()
+                    .constant_id(6)
+                    .offset(20)
+                    .size(4),
+                vk::SpecializationMapEntry::default()
+                    .constant_id(7)
+                    .offset(24)
+                    .size(4),
             ];
-            let mut data = [0u8; 12];
-            data[0..4].copy_from_slice(&u32::from(restir).to_ne_bytes());
-            data[4..8].copy_from_slice(&u32::from(sss).to_ne_bytes());
-            data[8..12].copy_from_slice(&u32::from(lighting).to_ne_bytes());
-            let spec = vk::SpecializationInfo::default()
+            let mut data = [0u8; 28];
+            data[0..4].copy_from_slice(&u32::from(spec.restir).to_ne_bytes());
+            data[4..8].copy_from_slice(&u32::from(spec.sss).to_ne_bytes());
+            data[8..12].copy_from_slice(&u32::from(spec.lighting).to_ne_bytes());
+            data[12..16].copy_from_slice(&u32::from(spec.transmission).to_ne_bytes());
+            data[16..20].copy_from_slice(&u32::from(spec.layered).to_ne_bytes());
+            data[20..24].copy_from_slice(&u32::from(spec.alpha).to_ne_bytes());
+            data[24..28].copy_from_slice(&u32::from(spec.deferred_shadow).to_ne_bytes());
+            let spec_info = vk::SpecializationInfo::default()
                 .map_entries(&entries)
                 .data(&data);
             let stage = vk::PipelineShaderStageCreateInfo::default()
                 .stage(vk::ShaderStageFlags::COMPUTE)
                 .module(module)
                 .name(c"main")
-                .specialization_info(&spec);
+                .specialization_info(&spec_info);
             let made = d.create_compute_pipelines(
                 vk::PipelineCache::null(),
                 &[vk::ComputePipelineCreateInfo::default()

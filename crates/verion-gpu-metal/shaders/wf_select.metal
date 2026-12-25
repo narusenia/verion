@@ -13,53 +13,53 @@ struct KernelContext_0
 };
 
 
-#line 127 "shaders/include/pt_core.slang"
+#line 132 "shaders/include/pt_core.slang"
 float pf_0(uint i_0, KernelContext_0 thread* kernelContext_0)
 {
 
-#line 127
+#line 132
     return (as_type<float>((kernelContext_0->params_0[i_0])));
 }
 
 
-#line 2664
+#line 3259
 bool pixelActive_0(uint p_0, KernelContext_0 thread* kernelContext_1)
 {
 
-#line 2664
+#line 3259
     float _S1 = pf_0(33U, kernelContext_1);
 
     if(_S1 <= 0.0f)
     {
 
-#line 2667
+#line 3262
         return true;
     }
 
-#line 2668
+#line 3263
     uint _S2 = 3U * p_0;
 
-#line 2668
+#line 3263
     float device* _S3 = kernelContext_1->pixelStats_0+_S2;
 
-#line 2668
+#line 3263
     float n_0 = *_S3;
     if((*_S3) < float(kernelContext_1->params_0[int(34)]))
     {
 
-#line 2670
+#line 3265
         return true;
     }
 
-#line 2671
+#line 3266
     float mean_0 = *(kernelContext_1->pixelStats_0+(_S2 + 1U)) / n_0;
 
     float _S4 = sqrt(max(*(kernelContext_1->pixelStats_0+(_S2 + 2U)) / n_0 - mean_0 * mean_0, 0.0f) * n_0 / (n_0 - 1.0f) / n_0);
 
-#line 2673
+#line 3268
     float _S5 = pf_0(33U, kernelContext_1);
 
-#line 2673
+#line 3268
     return _S4 > (_S5 * max(mean_0, 0.05000000074505806f));
 }
 

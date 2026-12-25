@@ -4,6 +4,8 @@
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
     time::Instant,
 };
 
@@ -14,7 +16,7 @@ use verion_gpu::{
     RESTIR_FLOATS_PER_PIXEL, RayTracingBackend, Restir, UpdateReport, VcmConfig,
     pack::{self, MAX_DEPTH_CAP, PARAM_WORDS, SceneInfo, View},
     readback, vcm as vcm_pack,
-    wavefront::Stage,
+    wavefront::{SHADOW_ARGS_BYTE_OFFSET, Stage},
 };
 use verion_scene::{Camera, Changes, Scene};
 
@@ -23,7 +25,7 @@ use crate::{
     Error, VulkanContext,
     accel::{self, Accel},
     buffer::{Buffer, Upload, bytes_of},
-    pipeline::{Descriptors, PARAMS_BINDING, Pipeline, Res},
+    pipeline::{Descriptors, PARAMS_BINDING, Pipeline, PipelineSpec, Res},
     texture::TextureSet,
 };
 
@@ -98,9 +100,8 @@ pub struct Renderer {
     normals: Pipeline,
     aov: Pipeline,
     gbuffer: Pipeline,
-    /// Indexed by `restir` (bit 0), `has_sss` (bit 1), and `lighting` (bit 2), so scenes without
-    /// ReSTIR, SSS, or LightingAOVs run kernels without their registers. Compiled on first use.
-    pathtrace: [OnceCell<Result<Pipeline, Error>>; 8],
+    /// Lazily compiled megakernel pipelines keyed by `PipelineSpec::key()`.
+    pathtrace: RefCell<HashMap<u8, Rc<Pipeline>>>,
     has_sss: bool,
     integrator: Integrator,
     /// Wavefront only: time extend and shade separately.
@@ -108,8 +109,8 @@ pub struct Renderer {
     adaptive: Option<Adaptive>,
     restir: Option<Restir>,
     seed: u32,
-    /// Compiled on first use, so megakernel-only users skip the compile; indexed like `pathtrace`.
-    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 8],
+    /// Lazily compiled wavefront pipelines keyed by `PipelineSpec::key()`.
+    wavefront: RefCell<HashMap<u8, Rc<wavefront::Pipelines>>>,
     vcm_config: VcmConfig,
     vcm_scene: vcm_pack::VcmSceneData,
     vcm_weights: Buffer,
@@ -433,6 +434,7 @@ fn wf_resources<'a>(
         (22, Res::Buffer(out)),
         (23, Res::Buffer(&w.counts)),
         (24, Res::Buffer(&w.args)),
+        (25, Res::Buffer(&w.shadows)),
     ]);
     r
 }
@@ -593,6 +595,10 @@ impl RayTracingBackend for Renderer {
             report.bytes_uploaded += size(m.materials.len());
             self.materials = put(&ctx, &m.materials, STORAGE, "materials")?;
             self.info.has_translucent = m.has_translucent;
+            self.info.has_transmission = m.has_transmission;
+            self.info.has_layered = m.has_layered;
+            self.info.has_sss = m.has_sss;
+            self.has_sss = m.has_sss;
             if m.images != self.texture_images {
                 m = pack::pack_materials(scene, true).map_err(Error::Scene)?;
                 self.textures = TextureSet::from_scene(&ctx, scene, &m.images)?;
@@ -601,8 +607,8 @@ impl RayTracingBackend for Renderer {
                 self.texture_images = m.images;
             }
         }
+        let table = pack::pack_lights(scene);
         if plan.lights {
-            let table = pack::pack_lights(scene);
             report.bytes_uploaded += size(table.lights.len());
             self.lights = put(&ctx, &table.lights, STORAGE, "lights")?;
             self.info.light_count = table.count as u32;
@@ -620,17 +626,25 @@ impl RayTracingBackend for Renderer {
                 self.info.env_width = env.width;
                 self.info.env_height = env.height;
                 self.info.env_pdf_scale = env.pdf_scale;
+                self.info.env_avg_irradiance = env.avg_irradiance;
                 self.env_key = key;
             }
         }
         let mut bases = None;
-        if plan.emitters {
+        if plan.emitters || plan.lights {
             let e = pack::pack_emitters(scene);
-            report.bytes_uploaded += size(e.words.len() + e.cdf.len());
-            self.emitters = put(&ctx, &e.words, STORAGE, "emitters")?;
-            self.emit_cdf = put(&ctx, &e.cdf, STORAGE, "emitter cdf")?;
-            self.info.emitter_count = e.count();
-            bases = Some(e.bases);
+            let tree = verion_gpu::light_tree::build_light_tree(&e, &table);
+            let emit_cdf = verion_gpu::light_tree::pack_emit_cdf_with_tree(&e, &tree);
+            if plan.emitters {
+                report.bytes_uploaded += size(e.words.len());
+                self.emitters = put(&ctx, &e.words, STORAGE, "emitters")?;
+                self.info.emitter_count = e.count();
+                bases = Some(e.bases);
+            }
+            report.bytes_uploaded += size(emit_cdf.len());
+            self.emit_cdf = put(&ctx, &emit_cdf, STORAGE, "emitter cdf")?;
+            self.info.light_tree_nodes = tree.node_count;
+            self.info.distant_light_count = tree.distant_count;
         }
         if plan.instances {
             let bases = match bases {
@@ -771,6 +785,11 @@ impl RayTracingBackend for Renderer {
             )?);
         }
 
+        let restir_on = self.restir.is_some();
+        let sss_on = self.has_sss;
+        let lighting_on = acc.lighting.is_some();
+        let deferred_shadow = wavefront && !restir_on && !sss_on && !lighting_on;
+
         // The plan: parameter blocks (words 6, 30, 31 and 35 differ) and the dispatches that read them.
         let mut blocks: Vec<[u32; PARAM_WORDS]> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();
@@ -783,12 +802,30 @@ impl RayTracingBackend for Renderer {
                     b[6] = acc.samples + k;
                     b[30] = depth as u32;
                     b[31] = acc.width * acc.height;
+                    let main_block = blocks.len();
                     blocks.push(b);
-                    steps.extend(Stage::of_depth(depth, adaptive).map(|s| Step {
-                        stage: Some(s),
-                        block: blocks.len() - 1,
-                        depth,
-                    }));
+                    let shadow_block = if deferred_shadow {
+                        let mut bs = b;
+                        bs[30] = 0x8000_0000 | (depth as u32);
+                        let idx = blocks.len();
+                        blocks.push(bs);
+                        idx
+                    } else {
+                        main_block
+                    };
+                    steps.extend(
+                        Stage::of_depth_with_shadow(depth, adaptive, deferred_shadow).map(|s| {
+                            Step {
+                                stage: Some(s),
+                                block: if s == Stage::ShadowArgs {
+                                    shadow_block
+                                } else {
+                                    main_block
+                                },
+                                depth,
+                            }
+                        }),
+                    );
                 }
             }
         } else {
@@ -828,76 +865,87 @@ impl RayTracingBackend for Renderer {
             params.mapped()[at..at + PARAM_WORDS * 4].copy_from_slice(bytes_of(b));
         }
 
-        let desc = Descriptors::new(&self.ctx, 8)?;
+        let desc = Descriptors::new(&self.ctx, 10)?;
         let path = self.path_resources(acc, &params);
-        let restir_on = self.restir.is_some();
-        let sss_on = self.has_sss;
-        let lighting_on = acc.lighting.is_some();
-        let variant =
-            usize::from(restir_on) | (usize::from(sss_on) << 1) | (usize::from(lighting_on) << 2);
+        let spec = PipelineSpec {
+            restir: restir_on,
+            sss: sss_on,
+            lighting: lighting_on,
+            transmission: self.info.has_transmission,
+            layered: self.info.has_layered,
+            alpha: self.info.has_translucent,
+            deferred_shadow,
+        };
+        let key = spec.key();
         let mega_pipe = if wavefront {
             None
         } else {
-            Some(
-                self.pathtrace[variant]
-                    .get_or_init(|| {
-                        Pipeline::new(
-                            &self.ctx,
-                            "pathtrace",
-                            spirv("pathtrace"),
-                            Some(PARAMS_BINDING),
-                            restir_on,
-                            sss_on,
-                            lighting_on,
-                        )
-                    })
-                    .as_ref()
-                    .map_err(Clone::clone)?,
-            )
+            let mut map = self.pathtrace.borrow_mut();
+            let p = if let Some(existing) = map.get(&key) {
+                Rc::clone(existing)
+            } else {
+                let built = Rc::new(Pipeline::new_spec(
+                    &self.ctx,
+                    "pathtrace",
+                    spirv("pathtrace"),
+                    &[PARAMS_BINDING],
+                    spec,
+                )?);
+                map.insert(key, Rc::clone(&built));
+                built
+            };
+            Some(p)
         };
         let mut mega_set = vk::DescriptorSet::null();
-        // Per queue parity, then per stage (args, extend, shade); the select set is apart.
-        let mut wf_sets = [[vk::DescriptorSet::null(); 3]; 2];
+        // Per queue parity, then per stage (args, extend, shade, shadow); the select set is apart.
+        let mut wf_sets = [[vk::DescriptorSet::null(); 4]; 2];
         let mut select_set = vk::DescriptorSet::null();
         let wf_pipes = if wavefront {
-            Some(
-                self.wavefront[variant]
-                    .get_or_init(|| {
-                        wavefront::Pipelines::new(&self.ctx, restir_on, sss_on, lighting_on)
-                    })
-                    .as_ref()
-                    .map_err(Clone::clone)?,
-            )
+            let mut map = self.wavefront.borrow_mut();
+            let p = if let Some(existing) = map.get(&key) {
+                Rc::clone(existing)
+            } else {
+                let built = Rc::new(wavefront::Pipelines::new(&self.ctx, spec)?);
+                map.insert(key, Rc::clone(&built));
+                built
+            };
+            Some(p)
         } else {
             None
         };
-        if let (Some(p), Some(w)) = (wf_pipes, acc.wavefront.as_ref()) {
+        if let (Some(p), Some(w)) = (wf_pipes.as_ref(), acc.wavefront.as_ref()) {
             for (parity, sets) in wf_sets.iter_mut().enumerate() {
                 let r = wf_resources(&path, w, parity, &w.queues[1 - parity]);
                 *sets = [
                     desc.set(&p.args, &r)?,
                     desc.set(&p.extend, &r)?,
                     desc.set(&p.shade, &r)?,
+                    desc.set(&p.shadow, &r)?,
                 ];
             }
             // wf_select fills the depth-0 queue, which depth 0 then reads as its input.
             select_set = desc.set(&p.select, &wf_resources(&path, w, 0, &w.queues[0]))?;
         } else {
             mega_set = desc.set(
-                mega_pipe.expect("the megakernel runs without the wavefront"),
+                mega_pipe
+                    .as_deref()
+                    .expect("the megakernel runs without the wavefront"),
                 &path,
             )?;
         }
 
         let pipe_and_set = |s: &Step| -> (&Pipeline, vk::DescriptorSet) {
             let parity = s.depth % 2;
-            match (s.stage, wf_pipes) {
+            match (s.stage, wf_pipes.as_deref()) {
                 (Some(Stage::Select), Some(p)) => (&p.select, select_set),
-                (Some(Stage::Args), Some(p)) => (&p.args, wf_sets[parity][0]),
+                (Some(Stage::Args | Stage::ShadowArgs), Some(p)) => (&p.args, wf_sets[parity][0]),
                 (Some(Stage::Extend), Some(p)) => (&p.extend, wf_sets[parity][1]),
                 (Some(Stage::Shade), Some(p)) => (&p.shade, wf_sets[parity][2]),
+                (Some(Stage::Shadow), Some(p)) => (&p.shadow, wf_sets[parity][3]),
                 _ => (
-                    mega_pipe.expect("the megakernel runs without the wavefront"),
+                    mega_pipe
+                        .as_deref()
+                        .expect("the megakernel runs without the wavefront"),
                     mega_set,
                 ),
             }
@@ -966,7 +1014,12 @@ impl RayTracingBackend for Renderer {
                         (None | Some(Stage::Select), _) => {
                             d.cmd_dispatch(cmd, groups(w, 8), groups(h, 8), 1)
                         }
-                        (Some(Stage::Args), _) => d.cmd_dispatch(cmd, 1, 1, 1),
+                        (Some(Stage::Args | Stage::ShadowArgs), _) => d.cmd_dispatch(cmd, 1, 1, 1),
+                        (Some(Stage::Shadow), Some(wf)) => d.cmd_dispatch_indirect(
+                            cmd,
+                            wf.args.raw,
+                            SHADOW_ARGS_BYTE_OFFSET as u64,
+                        ),
                         (_, Some(wf)) => {
                             d.cmd_dispatch_indirect(cmd, wf.args.raw, 12 * s.depth as u64)
                         }

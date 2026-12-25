@@ -67,6 +67,11 @@ RWStructuredBuffer<float> pixelStats; // used only when params[32] != 0; 3 float
 // Likewise for Stylized / LightingAOV splitting: false compiles out the 5-way Parts accumulators
 // (15 live registers), visibility tracking, and slot writes in Physical / Reference renders.
 [SpecializationConstant] const bool lightingCompiled = true;
+// Scene-driven BSDF specialization constants (4..6) and deferred wavefront shadow queue (7).
+[SpecializationConstant] const bool transmissionCompiled = true;
+[SpecializationConstant] const bool layeredBsdfCompiled = true;
+[SpecializationConstant] const bool alphaCompiled = true;
+[SpecializationConstant] const bool deferredShadowCompiled = false;
 
 RWStructuredBuffer<float> restir;   // used only when params[36] != 0 (ReSTIR, REQ-ACC-002): 80 floats per pixel: two halves of
                                     // 28, the current frame's and the previous one's, swapped by sample parity, then 24 of scratch.
@@ -595,12 +600,14 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
     float3 hh = normalize(woL + wiL);
     float woh = max(dot(woL, hh), 0.0);
     // The cosine cancels against the 1 / (4 cos wi cos wo) of the microfacet BRDF.
-    float core = DAniso(hh, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY) / (4.0 * woL.z);
-    float t = s.transmission;
+    float core = layeredBsdfCompiled
+        ? (DAniso(hh, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY) / (4.0 * woL.z))
+        : (D(hh.z, s.alpha) * G1(woL.z, s.alpha) * G1(wiL.z, s.alpha) / (4.0 * woL.z));
+    float t = transmissionCompiled ? s.transmission : 0.0;
     float3 fMetal = schlick(s.albedo, woh);
     float3 fDielOpaque = float3(fresnelDielectric(woh, s.ior));
-    float3 fDielTrans = float3(fresnelDielectric(woh, s.eta));
-    if (s.iridescence > 0.0)
+    float3 fDielTrans = transmissionCompiled ? float3(fresnelDielectric(woh, s.eta)) : fDielOpaque;
+    if (layeredBsdfCompiled && s.iridescence > 0.0)
     {
         float3 fIrid = evalThinFilmFresnelRgb(woh, s.iridescenceIor, s.iridescenceThickness, s.ior, s.metallic, s.albedo);
         fMetal = lerp(fMetal, fIrid, s.iridescence);
@@ -612,12 +619,12 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
         + (1.0 - s.metallic) * (t * fDielTrans * s.tComp + (1.0 - t) * fDielOpaque) * core;
     l.diffuse = (1.0 - s.metallic) * (1.0 - t) * (1.0 - s.fSelEval) * s.albedo * (wiL.z / PI);
     // Layers, outermost last: base, sheen scaled so the pair keeps energy, then the coat.
-    if (s.sheenP > 0.0)
+    if (layeredBsdfCompiled && s.sheenP > 0.0)
     {
         l.specular = (1.0 - s.sheenP) * l.specular + s.sheenColor * sheenCore(woL.z, wiL.z, hh.z, s.sheenAlpha);
         l.diffuse *= 1.0 - s.sheenP;
     }
-    if (s.coat > 0.0)
+    if (layeredBsdfCompiled && s.coat > 0.0)
     {
         // Clear coat (IOR 1.5): energy-conserving base attenuation (`coatAtten`) plus GGX coat lobe.
         float coreC = D(hh.z, s.coatAlpha) * G1(woL.z, s.coatAlpha) * G1(wiL.z, s.coatAlpha) / (4.0 * woL.z);
@@ -631,7 +638,7 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
 // (1/eta)^2 for delta-light NEE when `wiL.z < 0` (backlit frosted glass, jade, lamp shades).
 float3 evalTransmissive(Surface s, float3 woL, float3 wiL)
 {
-    if (s.transmission <= 0.0 || s.metallic >= 1.0 || s.alpha < 0.002 || wiL.z >= 0.0)
+    if (!transmissionCompiled || s.transmission <= 0.0 || s.metallic >= 1.0 || s.alpha < 0.002 || wiL.z >= 0.0)
         return float3(0.0);
     if (abs(s.eta - 1.0) < 1.0e-4)
         return float3(0.0);
@@ -651,9 +658,12 @@ float3 evalTransmissive(Surface s, float3 woL, float3 wiL)
     if (denom2 < 1.0e-6)
         return float3(0.0);
     float F = fresnelDielectric(vh, s.eta);
-    float btdfCos = (vh * abs(lh) / max(woL.z, 1.0e-4))
-        * ((1.0 - F) * DAniso(ht, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY)) / denom2;
-    float layerAtten = (1.0 - s.metallic) * s.transmission * (1.0 - s.sheenP) * (1.0 - s.coatAtten);
+    float dg = layeredBsdfCompiled
+        ? (DAniso(ht, s.alphaX, s.alphaY) * G1Aniso(woL, s.alphaX, s.alphaY) * G1Aniso(wiL, s.alphaX, s.alphaY))
+        : (D(ht.z, s.alpha) * G1(woL.z, s.alpha) * G1(abs(wiL.z), s.alpha));
+    float btdfCos = (vh * abs(lh) / max(woL.z, 1.0e-4)) * ((1.0 - F) * dg) / denom2;
+    float layerAtten = (1.0 - s.metallic) * s.transmission
+        * (layeredBsdfCompiled ? ((1.0 - s.sheenP) * (1.0 - s.coatAtten)) : 1.0);
     return s.albedo * (layerAtten * s.tComp * btdfCos);
 }
 
@@ -723,14 +733,16 @@ float reflectivePdf(Surface s, float3 woL, float3 wiL)
 {
     float3 hh = normalize(woL + wiL);
     float woh = max(dot(woL, hh), 0.0);
-    float spec = G1Aniso(woL, s.alphaX, s.alphaY) * DAniso(hh, s.alphaX, s.alphaY) / (4.0 * woL.z); // visible-normal reflection pdf
-    float t = s.transmission;
-    float pSpec = s.metallic + (1.0 - s.metallic) * (t * fresnelDielectric(woh, s.eta) + (1.0 - t) * s.fSel);
+    float spec = layeredBsdfCompiled
+        ? (G1Aniso(woL, s.alphaX, s.alphaY) * DAniso(hh, s.alphaX, s.alphaY) / (4.0 * woL.z))
+        : (G1(woL.z, s.alpha) * D(hh.z, s.alpha) / (4.0 * woL.z));
+    float t = transmissionCompiled ? s.transmission : 0.0;
+    float pSpec = s.metallic + (1.0 - s.metallic) * (t * (transmissionCompiled ? fresnelDielectric(woh, s.eta) : 0.0) + (1.0 - t) * s.fSel);
     float pDiff = (1.0 - s.metallic) * (1.0 - t) * (1.0 - s.fSel) * wiL.z / PI;
     float q = pSpec * spec + pDiff;
-    if (s.sheenP > 0.0)
+    if (layeredBsdfCompiled && s.sheenP > 0.0)
         q = (1.0 - s.sheenP) * q + s.sheenP * wiL.z / PI; // the sheen lobe is sampled by cosine
-    if (s.coat > 0.0)
+    if (layeredBsdfCompiled && s.coat > 0.0)
     {
         float specC = G1(woL.z, s.coatAlpha) * D(hh.z, s.coatAlpha) / (4.0 * woL.z);
         q = (1.0 - s.coatP) * q + s.coatP * specC;
@@ -761,8 +773,7 @@ float opacityAt(uint instIdx, uint prim, float2 bary)
 // the ray, so it needs no random stream and differs between samples because the ray does.
 bool occluded(float3 o, float3 d, float tmax)
 {
-    bool noTranslucent = (params[81] == 0);
-    for (uint layer = 0; layer < 8; layer++)
+    if (!alphaCompiled || params[81] == 0)
     {
         RayDesc ray;
         ray.Origin = o;
@@ -772,10 +783,20 @@ bool occluded(float3 o, float3 d, float tmax)
         RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
         q.TraceRayInline(scene, 0, 0x10, ray);
         while (q.Proceed()) { }
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    }
+    for (uint layer = 0; layer < 8; layer++)
+    {
+        RayDesc ray;
+        ray.Origin = o;
+        ray.Direction = d;
+        ray.TMin = 0.0;
+        ray.TMax = tmax;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, 0, 0x10, ray);
+        while (q.Proceed()) { }
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return false;
-        if (noTranslucent)
-            return true;
         float opacity = opacityAt(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
         if (opacity >= 1.0)
             return true;
@@ -796,6 +817,214 @@ bool occluded(float3 o, float3 d, float tmax)
     }
     return true;
 }
+
+// Compact 16-bit octahedral unit normal encoding so Light Tree MIS PDF evaluation on the next
+// bounce uses the exact bit-identical normal as Light Tree sampling at the previous bounce.
+uint packOct16(float3 n)
+{
+    float inv = 1.0 / max(abs(n.x) + abs(n.y) + abs(n.z), 1.0e-8);
+    float2 p = n.xy * inv;
+    if (n.z < 0.0)
+    {
+        float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+        p = (1.0 - abs(p.yx)) * s;
+    }
+    int ix = int(round(clamp(p.x, -1.0, 1.0) * 32767.0));
+    int iy = int(round(clamp(p.y, -1.0, 1.0) * 32767.0));
+    return (uint(ix + 32767) & 0xFFFFu) | ((uint(iy + 32767) & 0xFFFFu) << 16u);
+}
+
+float3 unpackOct16(uint packed)
+{
+    float x = (float(int(packed & 0xFFFFu) - 32767)) * (1.0 / 32767.0);
+    float y = (float(int((packed >> 16u) & 0xFFFFu) - 32767)) * (1.0 / 32767.0);
+    float3 n = float3(x, y, 1.0 - abs(x) - abs(y));
+    if (n.z < 0.0)
+    {
+        float2 s = float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+        n.xy = (1.0 - abs(n.yx)) * s;
+    }
+    return normalize(n);
+}
+
+uint packUnorm2x16(float a, float b)
+{
+    uint ia = uint(round(saturate(a) * 65535.0));
+    uint ib = uint(round(saturate(b) * 65535.0));
+    return (ia & 0xFFFFu) | ((ib & 0xFFFFu) << 16u);
+}
+
+float2 unpackUnorm2x16(uint packed)
+{
+    return float2(float(packed & 0xFFFFu), float((packed >> 16u) & 0xFFFFu)) * (1.0 / 65535.0);
+}
+
+// SAOH Spatial Light Tree (Conty Estevez & Kulla 2018), packed in `emitCdf` starting at
+// `2 * emitterCount` (16 floats/node), followed by `emitterCount` 32-bit root-to-leaf trails.
+static const uint LT_NODE_WORDS = 16u;
+static const uint LT_LEAF_SENTINEL = 0x80000000u;
+static const uint LT_ANALYTIC_TAG = 0x80000000u;
+static const uint LT_FLAG_OMNI = 1u;
+static const uint LT_FLAG_TWO_SIDED = 2u;
+
+float lightTreeImportance(uint treeBase, uint nodeIdx, float3 p, float3 n, bool isTransmissive)
+{
+    uint o = treeBase + nodeIdx * LT_NODE_WORDS;
+    float3 bmin = float3(emitCdf[o], emitCdf[o + 1u], emitCdf[o + 2u]);
+    float energy = emitCdf[o + 3u];
+    float3 bmax = float3(emitCdf[o + 4u], emitCdf[o + 5u], emitCdf[o + 6u]);
+    float cosThetaO = emitCdf[o + 7u];
+    float3 axis = float3(emitCdf[o + 8u], emitCdf[o + 9u], emitCdf[o + 10u]);
+    float cosThetaE = emitCdf[o + 11u];
+    uint flags = asuint(emitCdf[o + 14u]);
+    float sinThetaO = emitCdf[o + 15u];
+
+    if (energy <= 0.0)
+        return 0.0;
+    float3 c = 0.5 * (bmin + bmax);
+    float3 ext = 0.5 * (bmax - bmin);
+    float r = length(ext) * 1.002 + 1.0e-4;
+    float3 dvec = c - p;
+    float dist2 = dot(dvec, dvec);
+    float dist = sqrt(max(dist2, 1.0e-12));
+    float invDist = 1.0 / dist;
+    float3 ddir = dvec * invDist;
+    float dMin2 = max(dist2, r * r);
+
+    float sinU = 1.0;
+    float cosU = 0.0;
+    if (dist > r)
+    {
+        sinU = min(r * invDist, 1.0);
+        cosU = sqrt(max(0.0, 1.0 - sinU * sinU));
+    }
+
+    float cosIPrime = 1.0;
+    if (!isTransmissive && dist > r)
+    {
+        float cosI = clamp(dot(n, ddir), -1.0, 1.0);
+        if (cosI < cosU)
+        {
+            float sinI = sqrt(max(0.0, 1.0 - cosI * cosI));
+            cosIPrime = max(cosI * cosU + sinI * sinU, 0.0);
+        }
+    }
+    if (cosIPrime <= 0.0)
+        return 0.0;
+
+    float emitFactor = 1.0;
+    if ((flags & LT_FLAG_OMNI) == 0u && dist > r)
+    {
+        float cosT = ((flags & LT_FLAG_TWO_SIDED) != 0u)
+            ? clamp(abs(dot(axis, ddir)), 0.0, 1.0)
+            : clamp(-dot(axis, ddir), -1.0, 1.0);
+        float cosT1 = 1.0;
+        float sinT1 = 0.0;
+        if (cosT < cosU)
+        {
+            float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+            cosT1 = clamp(cosT * cosU + sinT * sinU, -1.0, 1.0);
+            sinT1 = sqrt(max(0.0, 1.0 - cosT1 * cosT1));
+        }
+        float cosTPrime = 1.0;
+        if (cosT1 < cosThetaO)
+            cosTPrime = clamp(cosT1 * cosThetaO + sinT1 * sinThetaO, -1.0, 1.0);
+        if (cosTPrime <= cosThetaE)
+            return 0.0;
+        emitFactor = max(cosTPrime, 1.0e-4);
+    }
+    return energy * cosIPrime * emitFactor / dMin2;
+}
+
+bool lightTreeSample(uint treeBase, float3 p, float3 n, bool isTransmissive, float u, out uint taggedId, out float pdf)
+{
+    uint node = 0u;
+    pdf = 1.0;
+    taggedId = 0u;
+    for (uint step = 0u; step < 34u; step++)
+    {
+        uint o = treeBase + node * LT_NODE_WORDS;
+        uint rightOrLeaf = asuint(emitCdf[o + 13u]);
+        if ((rightOrLeaf & LT_LEAF_SENTINEL) != 0u)
+        {
+            float imp = lightTreeImportance(treeBase, node, p, n, isTransmissive);
+            if (imp <= 0.0)
+                return false;
+            taggedId = asuint(emitCdf[o + 12u]);
+            return true;
+        }
+        uint left = asuint(emitCdf[o + 12u]);
+        uint right = rightOrLeaf;
+        float wl = lightTreeImportance(treeBase, left, p, n, isTransmissive);
+        float wr = lightTreeImportance(treeBase, right, p, n, isTransmissive);
+        float sum = wl + wr;
+        if (sum <= 0.0)
+            return false;
+        float pl = wl / sum;
+        if (u < pl)
+        {
+            u = min(u / max(pl, 1.0e-12), 0.999999);
+            pdf *= pl;
+            node = left;
+        }
+        else
+        {
+            u = min((u - pl) / max(1.0 - pl, 1.0e-12), 0.999999);
+            pdf *= (1.0 - pl);
+            node = right;
+        }
+    }
+    return false;
+}
+
+float lightTreePdf(uint triIdx, float3 p, float3 n, bool isTransmissive)
+{
+    uint emitterCount = params[23];
+    uint treeNodes = params[111];
+    if (treeNodes == 0u || triIdx >= emitterCount)
+        return 0.0;
+    uint treeBase = 2u * emitterCount;
+    uint trailBase = treeBase + treeNodes * LT_NODE_WORDS;
+    uint trail = asuint(emitCdf[trailBase + triIdx]);
+    uint node = 0u;
+    float pdf = 1.0;
+    for (uint step = 0u; step < 34u; step++)
+    {
+        uint o = treeBase + node * LT_NODE_WORDS;
+        uint rightOrLeaf = asuint(emitCdf[o + 13u]);
+        if ((rightOrLeaf & LT_LEAF_SENTINEL) != 0u)
+            return pdf;
+        uint left = asuint(emitCdf[o + 12u]);
+        uint right = rightOrLeaf;
+        float wl = lightTreeImportance(treeBase, left, p, n, isTransmissive);
+        float wr = lightTreeImportance(treeBase, right, p, n, isTransmissive);
+        float sum = wl + wr;
+        if (sum <= 0.0)
+            return 0.0;
+        bool goRight = (trail & 1u) != 0u;
+        trail >>= 1u;
+        if (goRight)
+        {
+            pdf *= wr / sum;
+            node = right;
+        }
+        else
+        {
+            pdf *= wl / sum;
+            node = left;
+        }
+    }
+    return 0.0;
+}
+
+struct ShadowRay
+{
+    bool valid;
+    float3 org;
+    float tmax;
+    float3 dir;
+    float3 contrib;
+};
 
 // Everything one path carries between bounces.
 // Continuous visible-spectrum dispersion (660nm -> 440nm, Fraunhofer C/e/F Cauchy law).
@@ -840,6 +1069,10 @@ struct PathState
     bool restir;   // the first hit took its emitter sample from ReSTIR: light sampling then has probability 1 at the next hit
     float qPrev;   // its density
     uint prevInst; // instance index + 1 of the last surface that scattered the path (0: none), for light linking
+    uint prevN;    // packed oct16 shading normal at previous bounce for exact Light Tree MIS PDF
+    float prevPTree; // category probability of Light Tree at previous bounce
+    float prevPEnv;  // category probability of Environment Map at previous bounce
+    bool prevTransmissive; // whether previous bounce used omnidirectional transmissive Light Tree importance
     float visLit;
     float visTotal;
     Parts parts;
@@ -970,6 +1203,10 @@ PathState generatePathFor(uint px, uint py, uint sample)
     s.gi = false;
     s.qPrev = 0.0;
     s.prevInst = 0;
+    s.prevN = 0u;
+    s.prevPTree = 0.0;
+    s.prevPEnv = 0.0;
+    s.prevTransmissive = false;
     s.visLit = 0.0;
     s.visTotal = 0.0;
     s.parts = (Parts)0;
@@ -1649,15 +1886,21 @@ void restirClear(uint pixel)
 }
 
 // One bounce at `depth`: the miss or the hit's emission, light sampling and the next direction.
-// Returns false when the path ends here.
-bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx)
+// When `deferredShadowCompiled` is true, NEE populates `shadowOut` for `wf_shadow` instead of
+// tracing shadow rays inline inside `wf_shade`. Returns false when the path ends here.
+bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, out ShadowRay shadowOut)
 {
+    shadowOut.valid = false;
+    shadowOut.org = float3(0.0);
+    shadowOut.tmax = 0.0;
+    shadowOut.dir = float3(0.0);
+    shadowOut.contrib = float3(0.0);
     float3 sky = float3(pf(20), pf(21), pf(22));
     bool lightingOn = lightingCompiled && params[28] != 0;
     uint lightCount = params[5];
     uint emitterCount = params[23];
     bool hasEnv = params[24] > 0;
-    // Probability that next-event estimation samples the environment map instead of an emitter.
+    // Legacy probability used by Stylized lighting split and ReSTIR DI paths.
     float pEnv = hasEnv ? (emitterCount > 0 ? 0.5 : 1.0) : 0.0;
     Rng rng;
     rng.state = st.rng;
@@ -1688,7 +1931,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 float wB = 1.0;
                 if (st.misPrev)
                 {
-                    float pl = (st.restir && depth == 1 ? 1.0 : pEnv) * envPdf(dir);
+                    float envPickP = (st.restir && depth == 1)
+                        ? 1.0
+                        : (lightingOn ? pEnv : st.prevPEnv);
+                    float pl = envPickP * envPdf(dir);
                     float den = st.qPrev * st.qPrev + pl * pl;
                     wB = den > 0.0 ? st.qPrev * st.qPrev / den : 1.0;
                 }
@@ -1750,7 +1996,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         }
         float b0 = 1.0 - b1 - b2;
 
-        if (params[81] != 0)
+        if (alphaCompiled && params[81] != 0)
         {
             float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
             if (opacity < 1.0 && rng.next() >= opacity)
@@ -1868,17 +2114,17 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         uint texMR = uint(materials[mi + 11]);
         uint texEm = uint(materials[mi + 12]);
         uint texNm = uint(materials[mi + 13]);
-        float aniso = clamp(materials[mi + 32], 0.0, 1.0);
-        float anisoRot = materials[mi + 33];
-        uint texAniso = uint(materials[mi + 34]);
-        uint texCoat = uint(materials[mi + 36]);
-        uint texCoatRough = uint(materials[mi + 37]);
-        uint texSheenCol = uint(materials[mi + 38]);
-        uint texSheenRough = uint(materials[mi + 39]);
-        uint texTrans = uint(materials[mi + 40]);
-        uint texSss = uint(materials[mi + 41]);
-        uint texIrid = uint(materials[mi + 46]);
-        uint texIridThick = uint(materials[mi + 47]);
+        float aniso = layeredBsdfCompiled ? clamp(materials[mi + 32], 0.0, 1.0) : 0.0;
+        float anisoRot = layeredBsdfCompiled ? materials[mi + 33] : 0.0;
+        uint texAniso = layeredBsdfCompiled ? uint(materials[mi + 34]) : 0u;
+        uint texCoat = layeredBsdfCompiled ? uint(materials[mi + 36]) : 0u;
+        uint texCoatRough = layeredBsdfCompiled ? uint(materials[mi + 37]) : 0u;
+        uint texSheenCol = layeredBsdfCompiled ? uint(materials[mi + 38]) : 0u;
+        uint texSheenRough = layeredBsdfCompiled ? uint(materials[mi + 39]) : 0u;
+        uint texTrans = transmissionCompiled ? uint(materials[mi + 40]) : 0u;
+        uint texSss = sssCompiled ? uint(materials[mi + 41]) : 0u;
+        uint texIrid = layeredBsdfCompiled ? uint(materials[mi + 46]) : 0u;
+        uint texIridThick = layeredBsdfCompiled ? uint(materials[mi + 47]) : 0u;
         float2 texRM = float2(1.0); // x = roughness (green), y = metallic (blue)
         float3 texEmission = float3(1.0);
         float3 anisoTexVal = float3(1.0, 0.5, 1.0); // RG=(1,0) -> (1.0, 0.5), B=1.0
@@ -1918,25 +2164,25 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 texRM = sampleTexture(texMR - 1, uv, footprint).yz;
             if (texEm > 0)
                 texEmission = sampleTexture(texEm - 1, uv, footprint);
-            if (texAniso > 0)
+            if (layeredBsdfCompiled && texAniso > 0)
                 anisoTexVal = sampleTexture(texAniso - 1, uv, footprint);
-            if (texCoat > 0)
+            if (layeredBsdfCompiled && texCoat > 0)
                 texCoatMul = sampleTexture(texCoat - 1, uv, footprint).x;
-            if (texCoatRough > 0)
+            if (layeredBsdfCompiled && texCoatRough > 0)
                 texCoatRoughMul = sampleTexture(texCoatRough - 1, uv, footprint).y;
-            if (texSheenCol > 0)
+            if (layeredBsdfCompiled && texSheenCol > 0)
                 texSheenColMul = sampleTexture(texSheenCol - 1, uv, footprint);
-            if (texSheenRough > 0)
+            if (layeredBsdfCompiled && texSheenRough > 0)
                 texSheenRoughMul = sampleTexture(texSheenRough - 1, uv, footprint).x;
-            if (texTrans > 0)
+            if (transmissionCompiled && texTrans > 0)
                 texTransMul = sampleTexture(texTrans - 1, uv, footprint).x;
-            if (texSss > 0)
+            if (sssCompiled && texSss > 0)
                 texSssMul = sampleTexture(texSss - 1, uv, footprint).x;
-            if (texIrid > 0)
+            if (layeredBsdfCompiled && texIrid > 0)
                 texIridMul = sampleTexture(texIrid - 1, uv, footprint).x;
-            if (texIridThick > 0)
+            if (layeredBsdfCompiled && texIridThick > 0)
                 texIridThickVal = sampleTexture(texIridThick - 1, uv, footprint).y;
-            if (texNm > 0 || aniso > 1.0e-4)
+            if (texNm > 0 || (layeredBsdfCompiled && aniso > 1.0e-4))
             {
                 // Tangent frame from the UV derivatives of this triangle; green points up the image (-v).
                 float det = d1.x * d2.y - d2.x * d1.y;
@@ -1977,13 +2223,28 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             float spHit = 1.0;
             if (eb != 0)
             {
-                uint e = (eb - 1 + hq.prim) * 16;
-                float cosl = max(abs(dot(nOut, dir)), 1.0e-4);
+                uint triIdx = eb - 1u + hq.prim;
+                uint e = triIdx * 16u;
+                float coslFront = dot(nOut, -dir);
+                float cosl = max(abs(coslFront), 1.0e-4);
                 spHit = areaSpreadFactor(cosl, emitters[e + 15]);
                 if (st.misPrev)
                 {
-                    float pl = (st.restir && depth == 1 ? 1.0 : 1.0 - pEnv) * emitters[e + 13] * pHitT * pHitT / (emitters[e + 12] * cosl);
-                    wB = st.qPrev * st.qPrev / (st.qPrev * st.qPrev + pl * pl);
+                    if (!lightingOn && !(st.restir && depth == 1) && params[111] > 0u)
+                    {
+                        if (cosl > 1.0e-5 && spHit > 0.0)
+                        {
+                            float pTri = lightTreePdf(triIdx, org, unpackOct16(st.prevN), st.prevTransmissive);
+                            float pl = st.prevPTree * pTri * pHitT * pHitT / (max(emitters[e + 12], 1.0e-30) * cosl);
+                            float den = st.qPrev * st.qPrev + pl * pl;
+                            wB = den > 0.0 ? (st.qPrev * st.qPrev / den) : 1.0;
+                        }
+                    }
+                    else
+                    {
+                        float pl = (st.restir && depth == 1 ? 1.0 : 1.0 - pEnv) * emitters[e + 13] * pHitT * pHitT / (emitters[e + 12] * cosl);
+                        wB = st.qPrev * st.qPrev / (st.qPrev * st.qPrev + pl * pl);
+                    }
                 }
             }
             le *= spHit;
@@ -2005,10 +2266,10 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         }
         float metallic = materials[mi + 6] * texRM.y;
         float rough = materials[mi + 7] * texRM.x;
-        float transmission = clamp(materials[mi + 8] * texTransMul, 0.0, 1.0);
+        float transmission = transmissionCompiled ? clamp(materials[mi + 8] * texTransMul, 0.0, 1.0) : 0.0;
         float ior = materials[mi + 9];
-        float dispersion = materials[mi + 21];
-        if (dispersion > 0.0 && transmission > 0.0)
+        float dispersion = transmissionCompiled ? materials[mi + 21] : 0.0;
+        if (transmissionCompiled && dispersion > 0.0 && transmission > 0.0)
         {
             // Continuous spectral dispersion (700nm..400nm, Fraunhofer C/e/F Cauchy law):
             // at the first dispersive hit, pick a golden-ratio stratified wavelength u in [0, 1]
@@ -2039,7 +2300,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         float3 T, B;
         float alphaX = alpha;
         float alphaY = alpha;
-        if (aniso > 1.0e-4)
+        if (layeredBsdfCompiled && aniso > 1.0e-4)
         {
             if (hasUvTg)
             {
@@ -2101,32 +2362,49 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         // Rough transmission loses the energy that would scatter a second time on the microsurface;
         // scaling reflection and transmission by 1 / E gives it back and keeps their ratio.
         surf.tComp = 1.0;
-        if (params[29] != 0 && transmission > 0.0 && rough > 0.0)
+        if (transmissionCompiled && params[29] != 0 && transmission > 0.0 && rough > 0.0)
             surf.tComp = 1.0 / max(dielectricAlbedo(woL.z, rough, ior, outside), 0.1);
-        // The coat sits on the viewer's side of a surface, so it is skipped when seen from inside.
-        surf.coat = outside ? clamp(materials[mi + 15] * texCoatMul, 0.0, 1.0) : 0.0;
-        float coatR = clamp(materials[mi + 16] * texCoatRoughMul, 0.0, 1.0);
-        surf.coatAlpha = max(coatR * coatR, 1.0e-3);
-        float coatF = fresnelDielectric(woL.z, 1.5);
-        surf.coatP = surf.coat * coatF;
-        surf.coatAtten = (params[29] != 0 && surf.coat > 0.0)
-            ? (surf.coatP * ggxAlbedo(woL.z, surf.coatAlpha))
-            : surf.coatP;
-        surf.sheenColor = outside ? (float3(materials[mi + 18], materials[mi + 19], materials[mi + 20]) * texSheenColMul) : float3(0.0);
-        float sheenMax = max(surf.sheenColor.x, max(surf.sheenColor.y, surf.sheenColor.z));
-        float sheenR = max(materials[mi + 17] * texSheenRoughMul, 0.07);
-        surf.sheenAlpha = sheenR * sheenR;
-        surf.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, sheenR) : 0.0;
-        surf.iridescence = outside ? clamp(materials[mi + 42] * texIridMul, 0.0, 1.0) : 0.0;
-        surf.iridescenceIor = max(materials[mi + 43], 1.0);
-        surf.iridescenceThickness = lerp(materials[mi + 44], materials[mi + 45], texIridThickVal);
-        if (surf.iridescence > 0.0 && metallic < 1.0 && transmission < 1.0)
+        float coatF = 0.04;
+        if (layeredBsdfCompiled)
         {
-            float3 fIridV = evalThinFilmFresnelRgb(woL.z, surf.iridescenceIor, surf.iridescenceThickness, ior, 0.0, albedo);
-            float fIridMax = clamp(max(fIridV.x, max(fIridV.y, fIridV.z)), 0.02, 0.99);
-            fSel = lerp(fSel, fIridMax, surf.iridescence);
-            surf.fSel = fSel;
-            surf.fSelEval = (params[29] != 0) ? (fSel * ggxAlbedo(woL.z, alphaEff)) : fSel;
+            // The coat sits on the viewer's side of a surface, so it is skipped when seen from inside.
+            surf.coat = outside ? clamp(materials[mi + 15] * texCoatMul, 0.0, 1.0) : 0.0;
+            float coatR = clamp(materials[mi + 16] * texCoatRoughMul, 0.0, 1.0);
+            surf.coatAlpha = max(coatR * coatR, 1.0e-3);
+            coatF = fresnelDielectric(woL.z, 1.5);
+            surf.coatP = surf.coat * coatF;
+            surf.coatAtten = (params[29] != 0 && surf.coat > 0.0)
+                ? (surf.coatP * ggxAlbedo(woL.z, surf.coatAlpha))
+                : surf.coatP;
+            surf.sheenColor = outside ? (float3(materials[mi + 18], materials[mi + 19], materials[mi + 20]) * texSheenColMul) : float3(0.0);
+            float sheenMax = max(surf.sheenColor.x, max(surf.sheenColor.y, surf.sheenColor.z));
+            float sheenR = max(materials[mi + 17] * texSheenRoughMul, 0.07);
+            surf.sheenAlpha = sheenR * sheenR;
+            surf.sheenP = sheenMax > 0.0 ? sheenMax * sheenAlbedo(woL.z, sheenR) : 0.0;
+            surf.iridescence = outside ? clamp(materials[mi + 42] * texIridMul, 0.0, 1.0) : 0.0;
+            surf.iridescenceIor = max(materials[mi + 43], 1.0);
+            surf.iridescenceThickness = lerp(materials[mi + 44], materials[mi + 45], texIridThickVal);
+            if (surf.iridescence > 0.0 && metallic < 1.0 && transmission < 1.0)
+            {
+                float3 fIridV = evalThinFilmFresnelRgb(woL.z, surf.iridescenceIor, surf.iridescenceThickness, ior, 0.0, albedo);
+                float fIridMax = clamp(max(fIridV.x, max(fIridV.y, fIridV.z)), 0.02, 0.99);
+                fSel = lerp(fSel, fIridMax, surf.iridescence);
+                surf.fSel = fSel;
+                surf.fSelEval = (params[29] != 0) ? (fSel * ggxAlbedo(woL.z, alphaEff)) : fSel;
+            }
+        }
+        else
+        {
+            surf.coat = 0.0;
+            surf.coatAlpha = 1.0;
+            surf.coatP = 0.0;
+            surf.coatAtten = 0.0;
+            surf.sheenColor = float3(0.0);
+            surf.sheenAlpha = 1.0;
+            surf.sheenP = 0.0;
+            surf.iridescence = 0.0;
+            surf.iridescenceIor = 1.3;
+            surf.iridescenceThickness = 0.0;
         }
 
         // Partition diffuse vs subsurface BEFORE NEE so the exit point reuses the single NEE &
@@ -2179,116 +2457,16 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         bool nrcCut = nrcCompiled && params[44] != 0 && depth == 1 && cls == 0 && !st.gi && !nrcFallback(pixel)
             && metallic == 0.0 && transmission == 0.0 && surf.coat == 0.0 && surf.sheenP == 0.0 && sssEff <= 0.01;
 
-        // Next-event estimation for delta lights (no MIS: sampling can never hit them). Includes the
-        // reflective lobes only; rough transmission of a delta light is not evaluated.
-        for (uint li = 0; li < lightCount; li++)
-        {
-            uint o = li * 20;
-            float3 col = float3(asfloat(lights[o + 1]), asfloat(lights[o + 2]), asfloat(lights[o + 3])) * asfloat(lights[o + 4]);
-            float3 vec = float3(asfloat(lights[o + 5]), asfloat(lights[o + 6]), asfloat(lights[o + 7]));
-            // Kind 3 is the virtual main light (ADR-0020): a directional light that feeds only the first-hit light slot.
-            bool virt = lights[o] == 3;
-            if (virt && !(lightingOn && depth == 0))
-                continue;
-            // Light linking: the light shines on this instance only when their masks share a bit.
-            if ((lights[o + 14] & recvMask(hq.inst)) == 0)
-                continue;
-            float lRadius = asfloat(lights[o + 16]);
-            float3 wi;
-            float dist;
-            float3 li_;
-            if (lights[o] == 1 || virt)
-            {
-                wi = -normalize(vec);
-                if (lights[o] == 1 && lRadius > 1.0e-5)
-                {
-                    float cosMax = cos(min(lRadius, 0.5 * PI - 1.0e-3));
-                    float u1 = rng.next();
-                    float u2 = rng.next();
-                    float cosT = lerp(cosMax, 1.0, u1);
-                    float sinT = sqrt(max(1.0 - cosT * cosT, 0.0));
-                    float phi = 2.0 * PI * u2;
-                    float3 lt, lb;
-                    basis(wi, lt, lb);
-                    wi = normalize(lt * (cos(phi) * sinT) + lb * (sin(phi) * sinT) + wi * cosT);
-                }
-                dist = 1.0e30;
-                li_ = col;
-            }
-            else
-            {
-                float3 toL = vec - p;
-                float d2 = max(dot(toL, toL), 1.0e-8);
-                dist = sqrt(d2);
-                wi = toL / dist;
-                if (lRadius > 1.0e-5 && dist > lRadius)
-                {
-                    float r = lRadius * sqrt(rng.next());
-                    float phi = 2.0 * PI * rng.next();
-                    float3 lt, lb;
-                    basis(wi, lt, lb);
-                    float3 samplePos = vec + (lt * cos(phi) + lb * sin(phi)) * r;
-                    float3 toS = samplePos - p;
-                    float ds2 = max(dot(toS, toS), 1.0e-8);
-                    dist = sqrt(ds2);
-                    wi = toS / dist;
-                }
-                li_ = col / d2;
-                if (lights[o + 15] != 0)
-                    li_ *= iesFactor(lights[o + 15] - 1, -wi);
-                if (lights[o] == 2)
-                {
-                    float3 axis = float3(asfloat(lights[o + 8]), asfloat(lights[o + 9]), asfloat(lights[o + 10]));
-                    float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11]) + asfloat(lights[o + 12]));
-                    li_ *= att * att;
-                }
-            }
-            float c = dot(n, wi);
-            if (c > 0.0)
-            {
-                bool occ = occluded(p, wi, dist - 1.0e-3);
-                bool track = lightingOn && depth == 0;
-                if (!occ || track)
-                {
-                    Lobes l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
-                    l.diffuse *= diffSurfaceShare;
-                    float3 cd = thr * l.diffuse * li_ * neeSurfaceScale;
-                    float3 cs = thr * l.specular * li_ * neeSurfaceScale;
-                    if (!occ && !virt)
-                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
-                    if (track)
-                    {
-                        float vv = virt ? 0.0 : lum(cd + cs);
-                        st.visTotal += vv;
-                        st.visLit += occ ? 0.0 : vv;
-                        addSlot(pixel, lights[o + 13], cd / c, cs / c, wi, occ ? 0.0 : 1.0, occ ? 0.0 : c);
-                        if (!occ && !virt)
-                            addLightGroup(pixel, lights[o + 17], cd + cs);
-                    }
-                }
-            }
-            else if (!virt && transmission > 0.0 && metallic < 1.0 && alpha >= 0.002 && dot(ng, wi) < 0.0)
-            {
-                float3 pBack = offsetRayT(hit, -ng, pHitT);
-                if (!occluded(pBack, wi, dist - 1.0e-3))
-                {
-                    float3 bt = evalTransmissive(surf, woL, float3(dot(wi, T), dot(wi, B), c));
-                    float3 ct = thr * bt * li_ * neeSurfaceScale;
-                    if (any(ct > 0.0))
-                        st.parts.add(depth, depth == 0 ? 2u : cls, ct);
-                }
-            }
-        }
-
-        // ReSTIR DI at the first hit of surfaces it suits: emitters come from reservoirs, the
-        // environment map is always light sampled, and BSDF hits on emitters are weighed against that.
+        // ReSTIR DI/GI setup at first hit (compiled out when !restirCompiled).
         bool reDI = false;
-        uint objMat = packObjMat(hq.inst + 1u, instances[hq.inst * 16u + 2u] + 1u);
-        float3 camOrg = float3(pf(11), pf(15), pf(19));
-        float3 camFwd = -float3(pf(10), pf(14), pf(18));
-        float camDepth = max(dot(p - camOrg, camFwd), 0.0);
+        uint objMat = 0u;
+        float camDepth = 0.0;
         if (restirCompiled && depth == 0 && params[36] != 0)
         {
+            objMat = packObjMat(hq.inst + 1u, instances[hq.inst * 16u + 2u] + 1u);
+            float3 camOrg = float3(pf(11), pf(15), pf(19));
+            float3 camFwd = -float3(pf(10), pf(14), pf(18));
+            camDepth = max(dot(p - camOrg, camFwd), 0.0);
             bool suits = pf(3) == 0.0 && transmission == 0.0 && sssEff <= 0.01 && surf.alpha >= RESTIR_MIN_ALPHA
                 && (surf.coat == 0.0 || surf.coatAlpha >= RESTIR_MIN_ALPHA);
             reDI = suits && (params[36] & 1u) != 0 && emitterCount > 0;
@@ -2305,134 +2483,536 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             else
                 restirClear(pixel);
         }
-        if (reDI)
-        {
-            RestirPick pick = restirDI(pixel, recvMask(hq.inst), objMat, p, n, camDepth, surf, T, B, woL, rng);
-            if (pick.valid)
-            {
-                float3 wi, g;
-                float dist, cosi, plsa;
-                restirLight(pick.e - 1, recvMask(hq.inst), pick.x, p, n, wi, dist, cosi, g, plsa);
-                bool track = lightingOn;
-                if (!pick.occ || track)
-                {
-                    float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
-                    float wl = restirMis(surf, woL, wiL, plsa);
-                    Lobes l = evalLobes(surf, woL, wiL);
-                    float3 cd = thr * l.diffuse * g * (wl * pick.W);
-                    float3 cs = thr * l.specular * g * (wl * pick.W);
-                    if (!pick.occ)
-                    {
-                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
-                        if (track)
-                            addLightGroup(pixel, emitterLightGroup(emitters[(pick.e - 1) * 16 + 15]), cd + cs);
-                    }
-                    if (track)
-                    {
-                        float vv = lum(cd + cs);
-                        st.visTotal += vv;
-                        st.visLit += pick.occ ? 0.0 : vv;
-                        addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, pick.occ ? 0.0 : 1.0, pick.occ ? 0.0 : cosi);
-                    }
-                }
-            }
-        }
 
-        // Light sampling of emissive triangles, combined with BSDF sampling by the power heuristic.
-        float chooseLight = rng.next();
-        float pEnvHere = reDI ? (hasEnv ? 1.0 : 0.0) : pEnv;
-        bool chooseEnv = hasEnv && chooseLight < pEnvHere;
         uint qmcPixelSeed = pixel ^ (params[43] * 0x68E31DA4u);
-        if (emitterCount > 0 && !chooseEnv && !reDI)
+        uint recv = recvMask(hq.inst);
+        if (!lightingOn && !reDI)
         {
-            float ue = rng.next();
-            float2 qTri = (depth < 2u)
-                ? r2Qmc(sampleIdx, qmcPixelSeed, 2u + depth * 2u)
-                : float2(rng.next(), rng.next());
-            float ua = qTri.x;
-            float ub = qTri.y;
-            uint lo = sampleAlias(emitCdf, 0u, emitterCount, ue);
-            uint e = lo * 16;
-            float3 a = float3(emitters[e], emitters[e + 1], emitters[e + 2]);
-            float3 b = float3(emitters[e + 3], emitters[e + 4], emitters[e + 5]);
-            float3 c = float3(emitters[e + 6], emitters[e + 7], emitters[e + 8]);
-            float su = sqrt(ua);
-            float3 xl = a * (1.0 - su) + b * (su * (1.0 - ub)) + c * (su * ub);
-            float3 toL = xl - p;
-            float d2 = dot(toL, toL);
-            float dist = sqrt(d2);
-            float3 wi = toL / dist;
-            float cosl = abs(dot(normalize(cross(b - a, c - a)), wi));
-            float cosi = dot(n, wi);
-            float sp = areaSpreadFactor(cosl, emitters[e + 15]);
-            if (cosi > 0.0 && cosl > 1.0e-5 && sp > 0.0 && (asuint(emitters[e + 14]) & recvMask(hq.inst)) != 0)
+            // Unified 1-shadow-ray NEE via SAOH Spatial Light Tree (local emitters + point/spot),
+            // directional lights, and environment map, with exact unbiased MIS PDFs.
+            uint treeNodes = params[111];
+            uint distantCount = params[113];
+            uint packedN = packOct16(n);
+            float3 nTree = unpackOct16(packedN);
+            bool isTrans = transmissionCompiled && transmission > 0.0 && metallic < 1.0 && alpha >= 0.002;
+            uint treeBase = 2u * emitterCount;
+
+            float wTree = (treeNodes > 0u) ? lightTreeImportance(treeBase, 0u, p, nTree, isTrans) : 0.0;
+            float wDistant = 0.0;
+            if (distantCount > 0u)
             {
-                bool occ = occluded(p, wi, dist * (1.0 - 1.0e-3));
-                bool track = lightingOn && depth == 0;
-                if (!occ || track)
+                for (uint li = 0u; li < lightCount; li++)
                 {
-                    float pl = (1.0 - pEnv) * emitters[e + 13] * d2 / (emitters[e + 12] * cosl);
-                    float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
-                    float qb = reflectivePdf(surf, woL, wiL);
-                    float wl = nrcCut ? 1.0 : pl * pl / (pl * pl + qb * qb);
-                    float3 le = float3(emitters[e + 9], emitters[e + 10], emitters[e + 11]) * sp;
-                    Lobes l = evalLobes(surf, woL, wiL);
-                    l.diffuse *= diffSurfaceShare;
-                    float3 cd = thr * l.diffuse * le / pl * wl * neeSurfaceScale;
-                    float3 cs = thr * l.specular * le / pl * wl * neeSurfaceScale;
-                    if (!occ)
-                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
-                    if (track)
+                    uint o = li * 20u;
+                    if (lights[o] != 1u || (lights[o + 14u] & recv) == 0u)
+                        continue;
+                    float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                    float3 dWi = -normalize(float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u])));
+                    float c = isTrans ? max(abs(dot(n, dWi)), 0.1) : max(dot(n, dWi), 0.0);
+                    wDistant += lum(col) * c;
+                }
+            }
+            float wEnv = hasEnv ? max(pf(112), 1.0e-4) : 0.0;
+
+            float wSum = wTree + wDistant + wEnv;
+            float pTree = 0.0;
+            float pDistant = 0.0;
+            float pEnvCat = 0.0;
+            if (wSum > 0.0)
+            {
+                pTree = wTree / wSum;
+                pDistant = wDistant / wSum;
+                pEnvCat = wEnv / wSum;
+                // Defensive floors (15% min per active category) keep MIS variance low everywhere.
+                uint nActive = (wTree > 0.0 ? 1u : 0u) + (wDistant > 0.0 ? 1u : 0u) + (wEnv > 0.0 ? 1u : 0u);
+                if (nActive > 1u)
+                {
+                    float floorP = 0.15;
+                    float freeMass = 1.0 - floorP * float(nActive);
+                    pTree = wTree > 0.0 ? (floorP + freeMass * pTree) : 0.0;
+                    pDistant = wDistant > 0.0 ? (floorP + freeMass * pDistant) : 0.0;
+                    pEnvCat = wEnv > 0.0 ? (floorP + freeMass * pEnvCat) : 0.0;
+                }
+            }
+            st.prevN = packedN;
+            st.prevPTree = pTree;
+            st.prevPEnv = pEnvCat;
+            st.prevTransmissive = isTrans;
+
+            if (wSum > 0.0)
+            {
+                float chooseCat = rng.next();
+                bool haveShadow = false;
+                float3 sOrg = p;
+                float3 sDir = float3(0.0);
+                float sTMax = 0.0;
+                float3 sContrib = float3(0.0);
+                uint sCls = cls;
+
+                if (chooseCat < pTree)
+                {
+                    float ue = rng.next();
+                    uint taggedId = 0u;
+                    float leafPdf = 0.0;
+                    if (lightTreeSample(treeBase, p, nTree, isTrans, ue, taggedId, leafPdf) && leafPdf > 0.0)
                     {
-                        float vv = lum(cd + cs);
-                        st.visTotal += vv;
-                        st.visLit += occ ? 0.0 : vv;
-                        addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
-                        if (!occ)
-                            addLightGroup(pixel, emitterLightGroup(emitters[e + 15]), cd + cs);
+                        float selPdf = pTree * leafPdf;
+                        if ((taggedId & LT_ANALYTIC_TAG) != 0u)
+                        {
+                            // Local analytic Point (kind 0) or Spot (kind 2) light.
+                            uint li = taggedId & 0x7FFFFFFFu;
+                            uint o = li * 20u;
+                            if ((lights[o + 14u] & recv) != 0u)
+                            {
+                                float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                                float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+                                float lRadius = asfloat(lights[o + 16u]);
+                                float3 toL = vec - p;
+                                float d2 = max(dot(toL, toL), 1.0e-8);
+                                float dist = sqrt(d2);
+                                float3 wi = toL / dist;
+                                if (lRadius > 1.0e-5 && dist > lRadius)
+                                {
+                                    float r = lRadius * sqrt(rng.next());
+                                    float phi = 2.0 * PI * rng.next();
+                                    float3 lt, lb;
+                                    basis(wi, lt, lb);
+                                    float3 samplePos = vec + (lt * cos(phi) + lb * sin(phi)) * r;
+                                    float3 toS = samplePos - p;
+                                    float ds2 = max(dot(toS, toS), 1.0e-8);
+                                    dist = sqrt(ds2);
+                                    wi = toS / dist;
+                                }
+                                float3 li_ = col / (d2 * selPdf);
+                                if (lights[o + 15u] != 0u)
+                                    li_ *= iesFactor(lights[o + 15u] - 1u, -wi);
+                                if (lights[o] == 2u)
+                                {
+                                    float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                                    float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                                    li_ *= att * att;
+                                }
+                                float c = dot(n, wi);
+                                if (c > 0.0)
+                                {
+                                    Lobes l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                                    l.diffuse *= diffSurfaceShare;
+                                    float3 contrib = thr * (l.diffuse + l.specular) * li_ * neeSurfaceScale;
+                                    if (any(contrib > 0.0))
+                                    {
+                                        haveShadow = true;
+                                        sOrg = p;
+                                        sDir = wi;
+                                        sTMax = dist - 1.0e-3;
+                                        sContrib = contrib;
+                                    }
+                                }
+                                else if (isTrans && dot(ng, wi) < 0.0)
+                                {
+                                    float3 bt = evalTransmissive(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                                    float3 ct = thr * bt * li_ * neeSurfaceScale;
+                                    if (any(ct > 0.0))
+                                    {
+                                        haveShadow = true;
+                                        sOrg = offsetRayT(hit, -ng, pHitT);
+                                        sDir = wi;
+                                        sTMax = dist - 1.0e-3;
+                                        sContrib = ct;
+                                        sCls = depth == 0u ? 2u : cls;
+                                    }
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // Emissive mesh triangle.
+                            uint e = taggedId * 16u;
+                            float2 qTri = (depth < 2u)
+                                ? r2Qmc(sampleIdx, qmcPixelSeed, 2u + depth * 2u)
+                                : float2(rng.next(), rng.next());
+                            float su = sqrt(qTri.x);
+                            float3 a = float3(emitters[e], emitters[e + 1u], emitters[e + 2u]);
+                            float3 b = float3(emitters[e + 3u], emitters[e + 4u], emitters[e + 5u]);
+                            float3 cVert = float3(emitters[e + 6u], emitters[e + 7u], emitters[e + 8u]);
+                            float3 xl = a * (1.0 - su) + b * (su * (1.0 - qTri.y)) + cVert * (su * qTri.y);
+                            float3 nl = normalize(cross(b - a, cVert - a));
+                            float3 toL = xl - p;
+                            float d2 = dot(toL, toL);
+                            float dist = sqrt(max(d2, 1.0e-12));
+                            float3 wi = toL / dist;
+                            float cosi = dot(n, wi);
+                            float cosl = abs(dot(nl, -wi));
+                            float sp = areaSpreadFactor(cosl, emitters[e + 15u]);
+                            if (cosi > 0.0 && cosl > 1.0e-5 && sp > 0.0 && (asuint(emitters[e + 14u]) & recv) != 0u)
+                            {
+                                float pl = selPdf * d2 / (max(emitters[e + 12u], 1.0e-30) * cosl);
+                                float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
+                                float qb = reflectivePdf(surf, woL, wiL);
+                                float wl = nrcCut ? 1.0 : (pl * pl / max(pl * pl + qb * qb, 1.0e-30));
+                                float3 leE = float3(emitters[e + 9u], emitters[e + 10u], emitters[e + 11u]) * sp;
+                                Lobes l = evalLobes(surf, woL, wiL);
+                                l.diffuse *= diffSurfaceShare;
+                                float3 contrib = thr * (l.diffuse + l.specular) * leE * (wl * neeSurfaceScale / max(pl, 1.0e-30));
+                                if (any(contrib > 0.0))
+                                {
+                                    haveShadow = true;
+                                    sOrg = p;
+                                    sDir = wi;
+                                    sTMax = dist * (1.0 - 1.0e-3);
+                                    sContrib = contrib;
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (chooseCat < pTree + pDistant)
+                {
+                    // Pick 1 directional light proportional to its unoccluded irradiance weight.
+                    float uDist = rng.next() * wDistant;
+                    float accW = 0.0;
+                    uint chosenLi = 0u;
+                    float chosenW = 0.0;
+                    for (uint li = 0u; li < lightCount; li++)
+                    {
+                        uint o = li * 20u;
+                        if (lights[o] != 1u || (lights[o + 14u] & recv) == 0u)
+                            continue;
+                        float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                        float3 dWi = -normalize(float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u])));
+                        float c = isTrans ? max(abs(dot(n, dWi)), 0.1) : max(dot(n, dWi), 0.0);
+                        float w = lum(col) * c;
+                        if (w <= 0.0)
+                            continue;
+                        accW += w;
+                        chosenLi = li;
+                        chosenW = w;
+                        if (uDist <= accW)
+                            break;
+                    }
+                    if (chosenW > 0.0)
+                    {
+                        uint o = chosenLi * 20u;
+                        float selPdf = pDistant * (chosenW / wDistant);
+                        float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                        float3 wi = -normalize(float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u])));
+                        float lRadius = asfloat(lights[o + 16u]);
+                        if (lRadius > 1.0e-5)
+                        {
+                            float cosMax = cos(min(lRadius, 0.5 * PI - 1.0e-3));
+                            float cosT = lerp(cosMax, 1.0, rng.next());
+                            float sinT = sqrt(max(1.0 - cosT * cosT, 0.0));
+                            float phi = 2.0 * PI * rng.next();
+                            float3 lt, lb;
+                            basis(wi, lt, lb);
+                            wi = normalize(lt * (cos(phi) * sinT) + lb * (sin(phi) * sinT) + wi * cosT);
+                        }
+                        float3 li_ = col / selPdf;
+                        float c = dot(n, wi);
+                        if (c > 0.0)
+                        {
+                            Lobes l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                            l.diffuse *= diffSurfaceShare;
+                            float3 contrib = thr * (l.diffuse + l.specular) * li_ * neeSurfaceScale;
+                            if (any(contrib > 0.0))
+                            {
+                                haveShadow = true;
+                                sOrg = p;
+                                sDir = wi;
+                                sTMax = 1.0e30;
+                                sContrib = contrib;
+                            }
+                        }
+                        else if (isTrans && dot(ng, wi) < 0.0)
+                        {
+                            float3 bt = evalTransmissive(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                            float3 ct = thr * bt * li_ * neeSurfaceScale;
+                            if (any(ct > 0.0))
+                            {
+                                haveShadow = true;
+                                sOrg = offsetRayT(hit, -ng, pHitT);
+                                sDir = wi;
+                                sTMax = 1.0e30;
+                                sContrib = ct;
+                                sCls = depth == 0u ? 2u : cls;
+                            }
+                        }
+                    }
+                }
+                else if (hasEnv && pEnvCat > 0.0)
+                {
+                    float2 qEnv = (depth < 2u)
+                        ? r2Qmc(sampleIdx, qmcPixelSeed, 2u + depth * 2u)
+                        : float2(rng.next(), rng.next());
+                    float e3 = rng.next();
+                    float e4 = rng.next();
+                    float pdfE;
+                    float3 leE;
+                    float3 wi = envSample(qEnv.x, qEnv.y, e3, e4, pdfE, leE);
+                    float cosi = dot(n, wi);
+                    if (pdfE > 0.0 && cosi > 0.0)
+                    {
+                        float pl = pEnvCat * pdfE;
+                        float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
+                        float qb = reflectivePdf(surf, woL, wiL);
+                        float wl = nrcCut ? 1.0 : (pl * pl / max(pl * pl + qb * qb, 1.0e-30));
+                        Lobes l = evalLobes(surf, woL, wiL);
+                        l.diffuse *= diffSurfaceShare;
+                        float3 contrib = thr * (l.diffuse + l.specular) * leE * (wl * neeSurfaceScale / max(pl, 1.0e-30));
+                        if (any(contrib > 0.0))
+                        {
+                            haveShadow = true;
+                            sOrg = p;
+                            sDir = wi;
+                            sTMax = 1.0e30;
+                            sContrib = contrib;
+                        }
+                    }
+                }
+
+                if (haveShadow)
+                {
+                    if (deferredShadowCompiled)
+                    {
+                        shadowOut.valid = true;
+                        shadowOut.org = sOrg;
+                        shadowOut.tmax = sTMax;
+                        shadowOut.dir = sDir;
+                        shadowOut.contrib = clampIndirect(depth, sContrib);
+                    }
+                    else
+                    {
+                        if (!occluded(sOrg, sDir, sTMax))
+                            st.parts.add(depth, sCls, sContrib);
                     }
                 }
             }
         }
-
-        if (chooseEnv)
+        else
         {
-            float2 qEnv = (depth < 2u)
-                ? r2Qmc(sampleIdx, qmcPixelSeed, 2u + depth * 2u)
-                : float2(rng.next(), rng.next());
-            float e1 = qEnv.x;
-            float e2 = qEnv.y;
-            float e3 = rng.next();
-            float e4 = rng.next();
-            float pdfE;
-            float3 leE;
-            float3 wi = envSample(e1, e2, e3, e4, pdfE, leE);
-            float cosi = dot(n, wi);
-            if (pdfE > 0.0 && cosi > 0.0)
+            // Legacy NEE path for Stylized 5-way LightingAOV split and ReSTIR DI (preserves exact per-slot AOVs).
+            for (uint li = 0; li < lightCount; li++)
             {
-                bool occ = occluded(p, wi, 1.0e30);
-                bool track = lightingOn && depth == 0;
-                if (!occ || track)
+                uint o = li * 20;
+                float3 col = float3(asfloat(lights[o + 1]), asfloat(lights[o + 2]), asfloat(lights[o + 3])) * asfloat(lights[o + 4]);
+                float3 vec = float3(asfloat(lights[o + 5]), asfloat(lights[o + 6]), asfloat(lights[o + 7]));
+                bool virt = lights[o] == 3;
+                if (virt && !(lightingOn && depth == 0))
+                    continue;
+                if ((lights[o + 14] & recv) == 0)
+                    continue;
+                float lRadius = asfloat(lights[o + 16]);
+                float3 wi;
+                float dist;
+                float3 li_;
+                if (lights[o] == 1 || virt)
                 {
-                    float pl = pEnvHere * pdfE;
-                    float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
-                    float qb = reflectivePdf(surf, woL, wiL);
-                    float wl = nrcCut ? 1.0 : pl * pl / (pl * pl + qb * qb);
-                    Lobes l = evalLobes(surf, woL, wiL);
-                    l.diffuse *= diffSurfaceShare;
-                    float3 cd = thr * l.diffuse * leE / pl * wl * neeSurfaceScale;
-                    float3 cs = thr * l.specular * leE / pl * wl * neeSurfaceScale;
-                    if (!occ)
-                        st.parts.addLight(depth, cls, cd + cs, cd, cs);
-                    if (track)
+                    wi = -normalize(vec);
+                    if (lights[o] == 1 && lRadius > 1.0e-5)
                     {
-                        float vv = lum(cd + cs);
-                        st.visTotal += vv;
-                        st.visLit += occ ? 0.0 : vv;
-                        if (params[41] == 0) // the virtual main light stands in for the environment's slot
-                            addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                        float cosMax = cos(min(lRadius, 0.5 * PI - 1.0e-3));
+                        float u1 = rng.next();
+                        float u2 = rng.next();
+                        float cosT = lerp(cosMax, 1.0, u1);
+                        float sinT = sqrt(max(1.0 - cosT * cosT, 0.0));
+                        float phi = 2.0 * PI * u2;
+                        float3 lt, lb;
+                        basis(wi, lt, lb);
+                        wi = normalize(lt * (cos(phi) * sinT) + lb * (sin(phi) * sinT) + wi * cosT);
+                    }
+                    dist = 1.0e30;
+                    li_ = col;
+                }
+                else
+                {
+                    float3 toL = vec - p;
+                    float d2 = max(dot(toL, toL), 1.0e-8);
+                    dist = sqrt(d2);
+                    wi = toL / dist;
+                    if (lRadius > 1.0e-5 && dist > lRadius)
+                    {
+                        float r = lRadius * sqrt(rng.next());
+                        float phi = 2.0 * PI * rng.next();
+                        float3 lt, lb;
+                        basis(wi, lt, lb);
+                        float3 samplePos = vec + (lt * cos(phi) + lb * sin(phi)) * r;
+                        float3 toS = samplePos - p;
+                        float ds2 = max(dot(toS, toS), 1.0e-8);
+                        dist = sqrt(ds2);
+                        wi = toS / dist;
+                    }
+                    li_ = col / d2;
+                    if (lights[o + 15] != 0)
+                        li_ *= iesFactor(lights[o + 15] - 1, -wi);
+                    if (lights[o] == 2)
+                    {
+                        float3 axis = float3(asfloat(lights[o + 8]), asfloat(lights[o + 9]), asfloat(lights[o + 10]));
+                        float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11]) + asfloat(lights[o + 12]));
+                        li_ *= att * att;
+                    }
+                }
+                float c = dot(n, wi);
+                if (c > 0.0)
+                {
+                    bool occ = occluded(p, wi, dist - 1.0e-3);
+                    bool track = lightingOn && depth == 0;
+                    if (!occ || track)
+                    {
+                        Lobes l = evalLobes(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                        l.diffuse *= diffSurfaceShare;
+                        float3 cd = thr * l.diffuse * li_ * neeSurfaceScale;
+                        float3 cs = thr * l.specular * li_ * neeSurfaceScale;
+                        if (!occ && !virt)
+                            st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                        if (track)
+                        {
+                            float vv = virt ? 0.0 : lum(cd + cs);
+                            st.visTotal += vv;
+                            st.visLit += occ ? 0.0 : vv;
+                            addSlot(pixel, lights[o + 13], cd / c, cs / c, wi, occ ? 0.0 : 1.0, occ ? 0.0 : c);
+                            if (!occ && !virt)
+                                addLightGroup(pixel, lights[o + 17], cd + cs);
+                        }
+                    }
+                }
+                else if (transmissionCompiled && !virt && transmission > 0.0 && metallic < 1.0 && alpha >= 0.002 && dot(ng, wi) < 0.0)
+                {
+                    float3 pBack = offsetRayT(hit, -ng, pHitT);
+                    if (!occluded(pBack, wi, dist - 1.0e-3))
+                    {
+                        float3 bt = evalTransmissive(surf, woL, float3(dot(wi, T), dot(wi, B), c));
+                        float3 ct = thr * bt * li_ * neeSurfaceScale;
+                        if (any(ct > 0.0))
+                            st.parts.add(depth, depth == 0 ? 2u : cls, ct);
+                    }
+                }
+            }
+
+            if (restirCompiled && reDI)
+            {
+                RestirPick pick = restirDI(pixel, recv, objMat, p, n, camDepth, surf, T, B, woL, rng);
+                if (pick.valid)
+                {
+                    float3 wi, g;
+                    float dist, cosi, plsa;
+                    restirLight(pick.e - 1, recv, pick.x, p, n, wi, dist, cosi, g, plsa);
+                    bool track = lightingOn;
+                    if (!pick.occ || track)
+                    {
+                        float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
+                        float wl = restirMis(surf, woL, wiL, plsa);
+                        Lobes l = evalLobes(surf, woL, wiL);
+                        float3 cd = thr * l.diffuse * g * (wl * pick.W);
+                        float3 cs = thr * l.specular * g * (wl * pick.W);
+                        if (!pick.occ)
+                        {
+                            st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                            if (track)
+                                addLightGroup(pixel, emitterLightGroup(emitters[(pick.e - 1) * 16 + 15]), cd + cs);
+                        }
+                        if (track)
+                        {
+                            float vv = lum(cd + cs);
+                            st.visTotal += vv;
+                            st.visLit += pick.occ ? 0.0 : vv;
+                            addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, pick.occ ? 0.0 : 1.0, pick.occ ? 0.0 : cosi);
+                        }
+                    }
+                }
+            }
+
+            float chooseLight = rng.next();
+            float pEnvHere = reDI ? (hasEnv ? 1.0 : 0.0) : pEnv;
+            bool chooseEnv = hasEnv && chooseLight < pEnvHere;
+            if (emitterCount > 0 && !chooseEnv && !reDI)
+            {
+                float ue = rng.next();
+                float2 qTri = (depth < 2u)
+                    ? r2Qmc(sampleIdx, qmcPixelSeed, 2u + depth * 2u)
+                    : float2(rng.next(), rng.next());
+                float ua = qTri.x;
+                float ub = qTri.y;
+                uint lo = sampleAlias(emitCdf, 0u, emitterCount, ue);
+                uint e = lo * 16;
+                float3 a = float3(emitters[e], emitters[e + 1], emitters[e + 2]);
+                float3 b = float3(emitters[e + 3], emitters[e + 4], emitters[e + 5]);
+                float3 cVert = float3(emitters[e + 6], emitters[e + 7], emitters[e + 8]);
+                float su = sqrt(ua);
+                float3 xl = a * (1.0 - su) + b * (su * (1.0 - ub)) + cVert * (su * ub);
+                float3 nl = normalize(cross(b - a, cVert - a));
+                float3 toL = xl - p;
+                float d2 = dot(toL, toL);
+                float dist = sqrt(d2);
+                float3 wi = toL / dist;
+                float cosi = dot(n, wi);
+                float cosl = dot(nl, -wi);
+                float sp = areaSpreadFactor(cosl, emitters[e + 15]);
+                if (cosi > 0.0 && cosl > 1.0e-5 && sp > 0.0 && (asuint(emitters[e + 14]) & recv) != 0)
+                {
+                    bool occ = occluded(p, wi, dist * (1.0 - 1.0e-3));
+                    bool track = lightingOn && depth == 0;
+                    if (!occ || track)
+                    {
+                        float pl = (1.0 - pEnv) * emitters[e + 13] * d2 / (emitters[e + 12] * cosl);
+                        float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
+                        float qb = reflectivePdf(surf, woL, wiL);
+                        float wl = nrcCut ? 1.0 : pl * pl / (pl * pl + qb * qb);
+                        float3 leE = float3(emitters[e + 9], emitters[e + 10], emitters[e + 11]) * sp;
+                        Lobes l = evalLobes(surf, woL, wiL);
+                        l.diffuse *= diffSurfaceShare;
+                        float3 cd = thr * l.diffuse * leE / pl * wl * neeSurfaceScale;
+                        float3 cs = thr * l.specular * leE / pl * wl * neeSurfaceScale;
                         if (!occ)
-                            addLightGroup(pixel, params[110] & 7u, cd + cs);
+                            st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                        if (track)
+                        {
+                            float vv = lum(cd + cs);
+                            st.visTotal += vv;
+                            st.visLit += occ ? 0.0 : vv;
+                            addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                            if (!occ)
+                                addLightGroup(pixel, emitterLightGroup(emitters[e + 15]), cd + cs);
+                        }
+                    }
+                }
+            }
+
+            if (chooseEnv)
+            {
+                float2 qEnv = (depth < 2u)
+                    ? r2Qmc(sampleIdx, qmcPixelSeed, 2u + depth * 2u)
+                    : float2(rng.next(), rng.next());
+                float e3 = rng.next();
+                float e4 = rng.next();
+                float pdfE;
+                float3 leE;
+                float3 wi = envSample(qEnv.x, qEnv.y, e3, e4, pdfE, leE);
+                float cosi = dot(n, wi);
+                if (pdfE > 0.0 && cosi > 0.0)
+                {
+                    bool occ = occluded(p, wi, 1.0e30);
+                    bool track = lightingOn && depth == 0;
+                    if (!occ || track)
+                    {
+                        float pl = pEnvHere * pdfE;
+                        float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
+                        float qb = reflectivePdf(surf, woL, wiL);
+                        float wl = nrcCut ? 1.0 : pl * pl / (pl * pl + qb * qb);
+                        Lobes l = evalLobes(surf, woL, wiL);
+                        l.diffuse *= diffSurfaceShare;
+                        float3 cd = thr * l.diffuse * leE / pl * wl * neeSurfaceScale;
+                        float3 cs = thr * l.specular * leE / pl * wl * neeSurfaceScale;
+                        if (!occ)
+                            st.parts.addLight(depth, cls, cd + cs, cd, cs);
+                        if (track)
+                        {
+                            float vv = lum(cd + cs);
+                            st.visTotal += vv;
+                            st.visLit += occ ? 0.0 : vv;
+                            if (params[41] == 0)
+                                addSlot(pixel, 3u, cd / cosi, cs / cosi, wi, occ ? 0.0 : 1.0, occ ? 0.0 : cosi);
+                            if (!occ)
+                                addLightGroup(pixel, params[110] & 7u, cd + cs);
+                        }
                     }
                 }
             }
@@ -2536,12 +3116,17 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         }
         else
         {
-            float2 qLayer = (depth < 2u && (surf.coat > 0.0 || surf.sheenP > 0.0))
-                ? r2Qmc(sampleIdx, qmcPixelSeed, 7u + depth * 2u)
-                : float2(1.0, 1.0);
-            float uc = surf.coat > 0.0 ? (depth < 2u ? qLayer.x : rng.next()) : 1.0;
-            float us = surf.sheenP > 0.0 ? (depth < 2u ? qLayer.y : rng.next()) : 1.0;
-            if (uc < surf.coatP)
+            float uc = 1.0;
+            float us = 1.0;
+            if (layeredBsdfCompiled)
+            {
+                float2 qLayer = (depth < 2u && (surf.coat > 0.0 || surf.sheenP > 0.0))
+                    ? r2Qmc(sampleIdx, qmcPixelSeed, 7u + depth * 2u)
+                    : float2(1.0, 1.0);
+                uc = surf.coat > 0.0 ? (depth < 2u ? qLayer.x : rng.next()) : 1.0;
+                us = surf.sheenP > 0.0 ? (depth < 2u ? qLayer.y : rng.next()) : 1.0;
+            }
+            if (layeredBsdfCompiled && uc < surf.coatP)
             {
                 float3 h = sampleVndf(woL, surf.coatAlpha, u1, u2);
                 float woh = dot(woL, h);
@@ -2549,7 +3134,7 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                 ok = wiL.z > 0.0;
                 w = float3(fresnelDielectric(woh, 1.5) / coatF * G1(max(wiL.z, 0.0), surf.coatAlpha));
             }
-            else if (us < surf.sheenP)
+            else if (layeredBsdfCompiled && us < surf.sheenP)
             {
                 // Cosine sampling: f * cos / pdf = D * V * pi, divided by the chance of taking this lobe.
                 wiL = cosineLocal(u1, u2);
@@ -2558,28 +3143,30 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
             }
             else if (lobe < metallic)
             {
-                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
+                float3 h = layeredBsdfCompiled ? sampleVndfAniso(woL, alphaX, alphaY, u1, u2) : sampleVndf(woL, alpha, u1, u2);
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
                 float3 fM = schlick(albedo, woh);
-                if (surf.iridescence > 0.0)
+                if (layeredBsdfCompiled && surf.iridescence > 0.0)
                     fM = lerp(fM, evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, ior, 1.0, albedo), surf.iridescence);
-                w = fM * multiscatterFactor(surf, woL.z) * G1Aniso(wiL, alphaX, alphaY) * coatBaseScale;
+                float g1 = layeredBsdfCompiled ? G1Aniso(wiL, alphaX, alphaY) : G1(max(wiL.z, 0.0), alpha);
+                w = fM * multiscatterFactor(surf, woL.z) * g1 * coatBaseScale;
             }
-            else if (lobe < metallic + (1.0 - metallic) * transmission)
+            else if (transmissionCompiled && lobe < metallic + (1.0 - metallic) * transmission)
             {
-                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
+                float3 h = layeredBsdfCompiled ? sampleVndfAniso(woL, alphaX, alphaY, u1, u2) : sampleVndf(woL, alpha, u1, u2);
                 float woh = dot(woL, h);
                 float fDie = fresnelDielectric(woh, eta);
-                float3 fTint = (surf.iridescence > 0.0)
+                float3 fTint = (layeredBsdfCompiled && surf.iridescence > 0.0)
                     ? lerp(float3(fDie), evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, ior, 0.0, albedo), surf.iridescence)
                     : float3(fDie);
                 if (u3 < fDie)
                 {
                     wiL = 2.0 * woh * h - woL;
                     ok = wiL.z > 0.0;
-                    w = (fTint / max(fDie, 1.0e-4)) * (G1Aniso(wiL, alphaX, alphaY) * surf.tComp * coatBaseScale);
+                    float g1 = layeredBsdfCompiled ? G1Aniso(wiL, alphaX, alphaY) : G1(max(wiL.z, 0.0), alpha);
+                    w = (fTint / max(fDie, 1.0e-4)) * (g1 * surf.tComp * coatBaseScale);
                 }
                 else
                 {
@@ -2590,19 +3177,21 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
                     refracted = true;
                     lobeCls = 2;
                     // Radiance scales by (n_incident / n_transmitted)^2 across the interface.
-                    w = albedo * ((1.0 - fTint) / max(1.0 - fDie, 1.0e-4)) * (G1Aniso(wiL, alphaX, alphaY) * r * r * surf.tComp * coatBaseScale);
+                    float g1 = layeredBsdfCompiled ? G1Aniso(wiL, alphaX, alphaY) : G1(max(abs(wiL.z), 0.0), alpha);
+                    w = albedo * ((1.0 - fTint) / max(1.0 - fDie, 1.0e-4)) * (g1 * r * r * surf.tComp * coatBaseScale);
                 }
             }
             else if (u3 < fSel)
             {
-                float3 h = sampleVndfAniso(woL, alphaX, alphaY, u1, u2);
+                float3 h = layeredBsdfCompiled ? sampleVndfAniso(woL, alphaX, alphaY, u1, u2) : sampleVndf(woL, alpha, u1, u2);
                 float woh = dot(woL, h);
                 wiL = 2.0 * woh * h - woL;
                 ok = wiL.z > 0.0;
                 float3 fD = float3(fresnelDielectric(woh, ior));
-                if (surf.iridescence > 0.0)
+                if (layeredBsdfCompiled && surf.iridescence > 0.0)
                     fD = lerp(fD, evalThinFilmFresnelRgb(woh, surf.iridescenceIor, surf.iridescenceThickness, ior, 0.0, albedo), surf.iridescence);
-                w = (fD / max(fSel, 1.0e-4)) * (G1Aniso(wiL, alphaX, alphaY) * coatBaseScale);
+                float g1 = layeredBsdfCompiled ? G1Aniso(wiL, alphaX, alphaY) : G1(max(wiL.z, 0.0), alpha);
+                w = (fD / max(fSel, 1.0e-4)) * (g1 * coatBaseScale);
             }
             else
             {
@@ -2653,6 +3242,12 @@ bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleId
         restir[so + 21] = st.qPrev;
     }
     return alive;
+}
+
+bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx)
+{
+    ShadowRay unusedShadow;
+    return shadePathCore(st, hq, depth, pixel, sampleIdx, unusedShadow);
 }
 
 PathState generatePath(uint px, uint py) { return generatePathFor(px, py, params[6]); }
@@ -2826,4 +3421,22 @@ void finishPath(PathState st, uint pixel)
     accum[o] += accRad.x;
     accum[o + 1] += accRad.y;
     accum[o + 2] += accRad.z;
+}
+
+// Fast path-finish used by `wf_shadow` when a path ended on a deferred NEE shadow ray.
+void finishPathTotal(uint pixel, float3 radiance)
+{
+    if (any(isnan(radiance)) || any(isinf(radiance)))
+        radiance = float3(0.0);
+    uint o = 3 * pixel;
+    accum[o] += radiance.x;
+    accum[o + 1] += radiance.y;
+    accum[o + 2] += radiance.z;
+    if (params[32] != 0)
+    {
+        float l = lum(radiance);
+        pixelStats[3 * pixel] += 1.0;
+        pixelStats[3 * pixel + 1] += l;
+        pixelStats[3 * pixel + 2] += l * l;
+    }
 }

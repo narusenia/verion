@@ -2,8 +2,10 @@
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::HashMap,
     ffi::c_void,
     ptr::NonNull,
+    rc::Rc,
 };
 
 mod stylize;
@@ -86,24 +88,58 @@ pub(crate) struct Pipeline {
     tex_cache: RefCell<Option<(u64, Obj<dyn MTLBuffer>)>>,
 }
 
-pub(crate) fn pipeline(ctx: &MetalContext, msl: &str, entry: &str) -> Result<Pipeline, Error> {
-    pipeline_with(ctx, msl, entry, true, true, true, true)
+/// Specialization constants (`function_constant(0..7)`) for path-tracing and VCM kernels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct PipelineSpec {
+    pub(crate) restir: bool,
+    pub(crate) nrc: bool,
+    pub(crate) sss: bool,
+    pub(crate) lighting: bool,
+    pub(crate) transmission: bool,
+    pub(crate) layered: bool,
+    pub(crate) alpha: bool,
+    pub(crate) deferred_shadow: bool,
 }
 
-/// `restir_compiled` is the `restirCompiled` specialization constant (function constant 0) of the
-/// kernels that carry ReSTIR: false compiles it out, so a renderer without it pays nothing for its
-/// registers. `nrc_compiled` (function constant 1) does the same for the neural radiance cache,
-/// `sss_compiled` (function constant 2) compiles out Random-Walk SSS and volume-water probing when
-/// the scene has no subsurface/volume materials, and `lighting_compiled` (function constant 3)
-/// compiles out 5-way LightingAOV splitting and slot writes in Physical / Reference renders.
-fn pipeline_with(
+impl PipelineSpec {
+    pub(crate) fn key(self) -> u8 {
+        u8::from(self.restir)
+            | (u8::from(self.nrc) << 1)
+            | (u8::from(self.sss) << 2)
+            | (u8::from(self.lighting) << 3)
+            | (u8::from(self.transmission) << 4)
+            | (u8::from(self.layered) << 5)
+            | (u8::from(self.alpha) << 6)
+            | (u8::from(self.deferred_shadow) << 7)
+    }
+}
+
+pub(crate) fn pipeline(ctx: &MetalContext, msl: &str, entry: &str) -> Result<Pipeline, Error> {
+    pipeline_spec(
+        ctx,
+        msl,
+        entry,
+        PipelineSpec {
+            restir: true,
+            nrc: true,
+            sss: true,
+            lighting: true,
+            transmission: true,
+            layered: true,
+            alpha: true,
+            deferred_shadow: false,
+        },
+    )
+}
+
+/// Compiles `entry` from `msl` with function constants `0..7` (`restirCompiled`, `nrcCompiled`,
+/// `sssCompiled`, `lightingCompiled`, `transmissionCompiled`, `layeredBsdfCompiled`,
+/// `alphaCompiled`, `deferredShadowCompiled`) so scenes pay zero register cost for unused lobes.
+pub(crate) fn pipeline_spec(
     ctx: &MetalContext,
     msl: &str,
     entry: &str,
-    restir_compiled: bool,
-    nrc_compiled: bool,
-    sss_compiled: bool,
-    lighting_compiled: bool,
+    spec: PipelineSpec,
 ) -> Result<Pipeline, Error> {
     let lib = ctx
         .device()
@@ -112,35 +148,26 @@ fn pipeline_with(
     let name = NSString::from_str(entry);
     let func = if msl.contains("function_constant(") {
         let values = MTLFunctionConstantValues::new();
-        // SAFETY: the pointers are valid for the one byte a Metal `bool` takes, and Metal copies them.
+        let flags = [
+            (0usize, "function_constant(0)", spec.restir),
+            (1, "function_constant(1)", spec.nrc),
+            (2, "function_constant(2)", spec.sss),
+            (3, "function_constant(3)", spec.lighting),
+            (4, "function_constant(4)", spec.transmission),
+            (5, "function_constant(5)", spec.layered),
+            (6, "function_constant(6)", spec.alpha),
+            (7, "function_constant(7)", spec.deferred_shadow),
+        ];
+        // SAFETY: each bool pointer is valid for the one byte Metal copies.
         unsafe {
-            if msl.contains("function_constant(0)") {
-                values.setConstantValue_type_atIndex(
-                    NonNull::from(&restir_compiled).cast(),
-                    MTLDataType::Bool,
-                    0,
-                );
-            }
-            if msl.contains("function_constant(1)") {
-                values.setConstantValue_type_atIndex(
-                    NonNull::from(&nrc_compiled).cast(),
-                    MTLDataType::Bool,
-                    1,
-                );
-            }
-            if msl.contains("function_constant(2)") {
-                values.setConstantValue_type_atIndex(
-                    NonNull::from(&sss_compiled).cast(),
-                    MTLDataType::Bool,
-                    2,
-                );
-            }
-            if msl.contains("function_constant(3)") {
-                values.setConstantValue_type_atIndex(
-                    NonNull::from(&lighting_compiled).cast(),
-                    MTLDataType::Bool,
-                    3,
-                );
+            for (idx, needle, val) in flags {
+                if msl.contains(needle) {
+                    values.setConstantValue_type_atIndex(
+                        NonNull::from(&val).cast(),
+                        MTLDataType::Bool,
+                        idx,
+                    );
+                }
             }
         }
         lib.newFunctionWithName_constantValues_error(&name, &values)
@@ -206,8 +233,8 @@ pub struct Renderer {
     normals: OnceCell<Result<Pipeline, Error>>,
     aov: OnceCell<Result<Pipeline, Error>>,
     gbuffer: OnceCell<Result<Pipeline, Error>>,
-    /// Indexed by `variant`: ReSTIR in bit 0, NRC in bit 1, SSS/volume in bit 2, LightingAOVs in bit 3.
-    pathtrace: [OnceCell<Result<Pipeline, Error>>; 16],
+    /// Lazily compiled megakernel pipelines keyed by `PipelineSpec::key()`.
+    pathtrace: RefCell<HashMap<u8, Rc<Pipeline>>>,
     /// True when any scene material uses subsurface scattering or volume absorption.
     has_sss: bool,
     /// Bound in place of the lighting buffer when an accumulation has none.
@@ -218,13 +245,13 @@ pub struct Renderer {
     adaptive: Option<Adaptive>,
     restir: Option<Restir>,
     seed: u32,
-    /// Compiled on first use, so megakernel-only users skip the compile.
-    wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 16],
+    /// Lazily compiled wavefront pipelines keyed by `PipelineSpec::key()`.
+    wavefront: RefCell<HashMap<u8, Rc<wavefront::Pipelines>>>,
     vcm_config: VcmConfig,
     vcm_scene: vcm_pack::VcmSceneData,
     vcm_weights: Obj<dyn MTLBuffer>,
-    /// Indexed by `sss | (lighting << 1)`.
-    vcm_pipes: [OnceCell<Result<vcm::Pipelines, Error>>; 4],
+    /// Lazily compiled VCM pipelines keyed by `PipelineSpec::key()`.
+    vcm_pipes: RefCell<HashMap<u8, Rc<vcm::Pipelines>>>,
     nrc: Option<NrcSettings>,
     /// The cache's network, made when the first accumulation needs it and dropped when the scene is edited.
     nrc_net: RefCell<Option<NrcNet>>,
@@ -467,6 +494,10 @@ impl Renderer {
             report.bytes_uploaded += size_of_val(&m.materials[..]);
             self.materials = upload(&self.ctx, &m.materials)?;
             self.info.has_translucent = m.has_translucent;
+            self.info.has_transmission = m.has_transmission;
+            self.info.has_layered = m.has_layered;
+            self.info.has_sss = m.has_sss;
+            self.has_sss = m.has_sss;
             if m.images != self.texture_images {
                 m = pack::pack_materials(scene, true).map_err(Error::Scene)?;
                 self.textures =
@@ -497,17 +528,25 @@ impl Renderer {
                 self.info.env_width = env.width;
                 self.info.env_height = env.height;
                 self.info.env_pdf_scale = env.pdf_scale;
+                self.info.env_avg_irradiance = env.avg_irradiance;
                 self.env_key = key;
             }
         }
         let mut bases = None;
-        if plan.emitters {
+        if plan.emitters || plan.lights {
             let e = pack::pack_emitters(scene);
-            report.bytes_uploaded += size_of_val(&e.words[..]) + size_of_val(&e.cdf[..]);
-            self.emitters = upload(&self.ctx, &e.words)?;
-            self.emit_cdf = upload(&self.ctx, &e.cdf)?;
-            self.info.emitter_count = e.count();
-            bases = Some(e.bases);
+            let tree = verion_gpu::light_tree::build_light_tree(&e, &table);
+            let emit_cdf = verion_gpu::light_tree::pack_emit_cdf_with_tree(&e, &tree);
+            if plan.emitters {
+                report.bytes_uploaded += size_of_val(&e.words[..]);
+                self.emitters = upload(&self.ctx, &e.words)?;
+                self.info.emitter_count = e.count();
+                bases = Some(e.bases);
+            }
+            report.bytes_uploaded += size_of_val(&emit_cdf[..]);
+            self.emit_cdf = upload(&self.ctx, &emit_cdf)?;
+            self.info.light_tree_nodes = tree.node_count;
+            self.info.distant_light_count = tree.distant_count;
         }
         if plan.instances {
             let bases = match bases {
@@ -711,14 +750,17 @@ impl Renderer {
             }
         }
         let pipe = self.collect.get_or_init(|| {
-            pipeline_with(
+            pipeline_spec(
                 &self.ctx,
                 COLLECT_MSL,
                 "nrc_collect",
-                false,
-                true,
-                false,
-                false,
+                PipelineSpec {
+                    nrc: true,
+                    transmission: true,
+                    layered: true,
+                    alpha: true,
+                    ..PipelineSpec::default()
+                },
             )
         });
         let pipe = pipe.as_ref().map_err(Clone::clone)?;
@@ -775,14 +817,17 @@ impl Renderer {
         trust: f64,
     ) -> Result<(), Error> {
         let pipe = self.validate.get_or_init(|| {
-            pipeline_with(
+            pipeline_spec(
                 &self.ctx,
                 VALIDATE_MSL,
                 "nrc_validate",
-                false,
-                true,
-                false,
-                false,
+                PipelineSpec {
+                    nrc: true,
+                    transmission: true,
+                    layered: true,
+                    alpha: true,
+                    ..PipelineSpec::default()
+                },
             )
         });
         let pipe = pipe.as_ref().map_err(Clone::clone)?;
@@ -1501,23 +1546,28 @@ impl RayTracingBackend for Renderer {
         } else if wavefront {
             self.run_wavefront(acc, &mut params, samples)?;
         } else {
-            let lighting_on = acc.lighting.is_some();
-            let variant = usize::from(self.restir.is_some())
-                | (usize::from(self.nrc.is_some()) << 1)
-                | (usize::from(self.has_sss) << 2)
-                | (usize::from(lighting_on) << 3);
-            let pipe = self.pathtrace[variant].get_or_init(|| {
-                pipeline_with(
-                    &self.ctx,
-                    PATHTRACE_MSL,
-                    "pathtrace",
-                    variant & 1 != 0,
-                    variant & 2 != 0,
-                    variant & 4 != 0,
-                    variant & 8 != 0,
-                )
-            });
-            let (cb, enc) = self.open_encoder(acc, pipe.as_ref().map_err(Clone::clone)?)?;
+            let spec = PipelineSpec {
+                restir: self.restir.is_some(),
+                nrc: self.nrc.is_some(),
+                sss: self.has_sss,
+                lighting: acc.lighting.is_some(),
+                transmission: self.info.has_transmission,
+                layered: self.info.has_layered,
+                alpha: self.info.has_translucent,
+                deferred_shadow: false,
+            };
+            let key = spec.key();
+            let pipe = {
+                let mut map = self.pathtrace.borrow_mut();
+                if let Some(p) = map.get(&key) {
+                    Rc::clone(p)
+                } else {
+                    let p = Rc::new(pipeline_spec(&self.ctx, PATHTRACE_MSL, "pathtrace", spec)?);
+                    map.insert(key, Rc::clone(&p));
+                    p
+                }
+            };
+            let (cb, enc) = self.open_encoder(acc, &pipe)?;
             // SAFETY: `open_encoder` set bindings 0..18.
             unsafe { self.encode_megakernel(&enc, acc, &mut params, samples) };
             enc.endEncoding();

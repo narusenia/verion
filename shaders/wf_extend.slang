@@ -1,4 +1,4 @@
-// Wavefront stage 2: closest hit for every live path of the depth.
+// Wavefront stage 2: closest hit for every live path of the depth, keeping exact hardware barycentrics.
 #include "include/wf_state.slang"
 
 [shader("compute")]
@@ -23,8 +23,10 @@ void wf_extend(uint3 tid : SV_DispatchThreadID)
         dir = get3(3, p);
     }
     Hit h = (d == 0) ? tracePrimary(org, dir) : traceBounce(org, dir, state[10 * pathCount() + p] & 3u);
-    hits[4 * p] = h.hit ? 1u : 0u;
-    hits[4 * p + 1] = h.inst;
-    hits[4 * p + 2] = h.prim;
-    hits[4 * p + 3] = asuint(h.t);
+    uint o = WF_HIT_WORDS * p;
+    hits[o] = h.hit ? h.inst : WF_HIT_MISS;
+    hits[o + 1] = h.prim;
+    hits[o + 2] = asuint(h.t);
+    hits[o + 3] = asuint(h.bary.x);
+    hits[o + 4] = asuint(h.bary.y);
 }

@@ -7,7 +7,7 @@
 //!   5. `vcm_resolve`      — Normalize & add t=1 light image into `accum`, reset counters
 //!   6. `vcm_grid_prefix` (mode 3) — Clear hash cell counts & finalize online guiding histogram
 
-use std::{ffi::c_void, ptr::NonNull};
+use std::{ffi::c_void, ptr::NonNull, rc::Rc};
 
 use objc2_metal::{
     MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLComputeCommandEncoder, MTLDevice,
@@ -19,7 +19,7 @@ use verion_gpu::{
     vcm::{self, Sizes, VCM_GRID_BLOCKS, VcmConfig},
 };
 
-use super::{Accumulation, Obj, Pipeline, Renderer, pipeline, pipeline_with};
+use super::{Accumulation, Obj, Pipeline, PipelineSpec, Renderer, pipeline, pipeline_spec};
 use crate::{Error, MetalContext};
 
 const LIGHT_TRACE_MSL: &str = include_str!("../../shaders/vcm_light_trace.metal");
@@ -37,28 +37,12 @@ pub(super) struct Pipelines {
 }
 
 impl Pipelines {
-    pub(super) fn new(ctx: &MetalContext, sss: bool, lighting: bool) -> Result<Self, Error> {
+    pub(super) fn new(ctx: &MetalContext, spec: PipelineSpec) -> Result<Self, Error> {
         Ok(Self {
-            light_trace: pipeline_with(
-                ctx,
-                LIGHT_TRACE_MSL,
-                "vcm_light_trace",
-                false,
-                false,
-                sss,
-                lighting,
-            )?,
+            light_trace: pipeline_spec(ctx, LIGHT_TRACE_MSL, "vcm_light_trace", spec)?,
             grid_prefix: pipeline(ctx, GRID_PREFIX_MSL, "vcm_grid_prefix")?,
             grid_scatter: pipeline(ctx, GRID_SCATTER_MSL, "vcm_grid_scatter")?,
-            camera_trace: pipeline_with(
-                ctx,
-                CAMERA_TRACE_MSL,
-                "vcm_camera_trace",
-                false,
-                false,
-                sss,
-                lighting,
-            )?,
+            camera_trace: pipeline_spec(ctx, CAMERA_TRACE_MSL, "vcm_camera_trace", spec)?,
             resolve: pipeline(ctx, RESOLVE_MSL, "vcm_resolve")?,
         })
     }
@@ -115,12 +99,25 @@ impl Renderer {
         params: &mut [u32; PARAM_WORDS],
         samples: u32,
     ) -> Result<(), Error> {
-        let sss = self.has_sss;
-        let lighting = acc.lighting.is_some();
-        let variant = usize::from(sss) | (usize::from(lighting) << 1);
-        let pipes =
-            self.vcm_pipes[variant].get_or_init(|| Pipelines::new(&self.ctx, sss, lighting));
-        let pipes = pipes.as_ref().map_err(Clone::clone)?;
+        let spec = PipelineSpec {
+            sss: self.has_sss,
+            lighting: acc.lighting.is_some(),
+            transmission: self.info.has_transmission,
+            layered: self.info.has_layered,
+            alpha: self.info.has_translucent,
+            ..PipelineSpec::default()
+        };
+        let key = spec.key();
+        let pipes = {
+            let mut map = self.vcm_pipes.borrow_mut();
+            if let Some(existing) = map.get(&key) {
+                Rc::clone(existing)
+            } else {
+                let built = Rc::new(Pipelines::new(&self.ctx, spec)?);
+                map.insert(key, Rc::clone(&built));
+                built
+            }
+        };
 
         let max_depth = self.path_config.max_depth.clamp(1, MAX_DEPTH_CAP);
         if acc.vcm.is_none() {
