@@ -34,6 +34,7 @@ const NORMALS_MSL: &str = include_str!("../shaders/normals.metal");
 const AOV_MSL: &str = include_str!("../shaders/aov.metal");
 const GBUFFER_MSL: &str = include_str!("../shaders/gbuffer.metal");
 const PATHTRACE_MSL: &str = include_str!("../shaders/pathtrace.metal");
+const GUIDE_RESOLVE_MSL: &str = include_str!("../shaders/guide_resolve.metal");
 const COLLECT_MSL: &str = include_str!("../shaders/nrc_collect.metal");
 const VALIDATE_MSL: &str = include_str!("../shaders/nrc_validate.metal");
 
@@ -264,6 +265,9 @@ pub struct Renderer {
     camera_rev: Cell<u64>,
     stylize_pipes: OnceCell<Result<stylize::Pipelines, Error>>,
     stylize_tables: RefCell<Option<stylize::StylizeTables>>,
+    /// Unbiased online spatial-hash path guiding enabled (defensive 50/50 BSDF + Guiding MIS).
+    guiding: bool,
+    guide_resolve: OnceCell<Result<Pipeline, Error>>,
 }
 
 impl Renderer {
@@ -378,7 +382,55 @@ impl Renderer {
             camera_rev: Cell::new(1),
             stylize_pipes: OnceCell::new(),
             stylize_tables: RefCell::new(None),
+            guiding: false,
+            guide_resolve: OnceCell::new(),
         })
+    }
+
+    /// Resolves the write half of `acc.guide_grid` into the frozen read half (`guide_resolve.slang`).
+    fn resolve_guiding(&self, acc: &mut Accumulation) -> Result<(), Error> {
+        let Some(grid) = acc.guide_grid.as_ref() else {
+            return Ok(());
+        };
+        let pipe = self
+            .guide_resolve
+            .get_or_init(|| pipeline(&self.ctx, GUIDE_RESOLVE_MSL, "guide_resolve"));
+        let pipe = pipe.as_ref().map_err(Clone::clone)?;
+        let write_half = acc.guide_read_half ^ 1;
+        let read_half = acc.guide_read_half;
+        let gparams: [u32; verion_gpu::guiding::GUIDE_RESOLVE_PARAMS_WORDS] =
+            [write_half, read_half, 12, 0];
+        let cb = self
+            .ctx
+            .queue
+            .commandBuffer()
+            .ok_or(Error::Resource("command buffer"))?;
+        let enc = cb
+            .computeCommandEncoder()
+            .ok_or(Error::Resource("compute encoder"))?;
+        enc.setComputePipelineState(&pipe.state);
+        // SAFETY: binding 0 is `guideParams`, binding 1 is `guideGrid`.
+        unsafe {
+            enc.setBytes_length_atIndex(NonNull::from(&gparams).cast(), size_of_val(&gparams), 0);
+            enc.setBuffer_offset_atIndex(Some(grid), 0, 1);
+        }
+        enc.dispatchThreads_threadsPerThreadgroup(
+            MTLSize {
+                width: verion_gpu::guiding::GUIDE_CELLS,
+                height: 1,
+                depth: 1,
+            },
+            MTLSize {
+                width: 64,
+                height: 1,
+                depth: 1,
+            },
+        );
+        enc.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+        acc.gpu_seconds += cb.GPUEndTime() - cb.GPUStartTime();
+        Ok(())
     }
 
     pub fn adaptive(&self) -> Option<Adaptive> {
@@ -608,6 +660,10 @@ pub struct Accumulation {
     /// GPU seconds of the neural radiance cache's training so far, and its memory.
     train_seconds: f64,
     nrc_bytes: usize,
+    /// Double-buffered online spatial-hash path guiding table, allocated when guiding is enabled.
+    guide_grid: Option<Obj<dyn MTLBuffer>>,
+    /// Current read half (0 or 1) of `guide_grid`.
+    guide_read_half: u32,
     gbuffer: Option<stylize::GbufferBuffers>,
 }
 
@@ -1057,6 +1113,10 @@ impl RayTracingBackend for Renderer {
 
     fn set_path_config(&mut self, config: PathConfig) {
         self.path_config = config;
+    }
+
+    fn set_guiding(&mut self, on: bool) {
+        self.guiding = on;
     }
 
     fn set_vcm_config(&mut self, config: VcmConfig) {
@@ -1541,41 +1601,101 @@ impl RayTracingBackend for Renderer {
             )?);
         }
 
+        let guiding_on = self.guiding && !is_vcm && self.restir.is_none() && self.nrc.is_none();
+        if guiding_on && acc.guide_grid.is_none() {
+            let bytes = verion_gpu::guiding::GUIDE_BYTES;
+            self.ctx.check_fits(bytes)?;
+            acc.guide_grid = Some(
+                self.ctx
+                    .device
+                    .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModePrivate)
+                    .ok_or(Error::Resource("path guiding buffer"))?,
+            );
+        }
+
         if is_vcm {
             self.run_vcm(acc, &mut params, samples)?;
-        } else if wavefront {
-            self.run_wavefront(acc, &mut params, samples)?;
+            acc.samples += samples;
         } else {
-            let spec = PipelineSpec {
-                restir: self.restir.is_some(),
-                nrc: self.nrc.is_some(),
-                sss: self.has_sss,
-                lighting: acc.lighting.is_some(),
-                transmission: self.info.has_transmission,
-                layered: self.info.has_layered,
-                alpha: self.info.has_translucent,
-                deferred_shadow: false,
-            };
-            let key = spec.key();
-            let pipe = {
-                let mut map = self.pathtrace.borrow_mut();
-                if let Some(p) = map.get(&key) {
-                    Rc::clone(p)
+            // Split early samples at guiding training milestones so even one-shot `accumulate(acc, N)`
+            // learns and activates the frozen read half progressively without any bias.
+            let mut remaining = samples;
+            while remaining > 0 {
+                let cur = acc.samples;
+                let batch = if guiding_on && cur < 64 {
+                    let next_milestone = if cur < 4 {
+                        4
+                    } else if cur < 12 {
+                        12
+                    } else if cur < 28 {
+                        28
+                    } else {
+                        64
+                    };
+                    remaining.min(next_milestone - cur)
                 } else {
-                    let p = Rc::new(pipeline_spec(&self.ctx, PATHTRACE_MSL, "pathtrace", spec)?);
-                    map.insert(key, Rc::clone(&p));
-                    p
+                    remaining
+                };
+                if guiding_on {
+                    let train = cur < 64;
+                    params[114] = 1u32 | (acc.guide_read_half << 1) | (u32::from(train) << 2);
+                    params[115] = verion_gpu::guiding::inv_cell_size(self.bounds.1).to_bits();
+                } else {
+                    params[114] = 0;
+                    params[115] = 0;
                 }
-            };
-            let (cb, enc) = self.open_encoder(acc, &pipe)?;
-            // SAFETY: `open_encoder` set bindings 0..18.
-            unsafe { self.encode_megakernel(&enc, acc, &mut params, samples) };
-            enc.endEncoding();
-            cb.commit();
-            cb.waitUntilCompleted();
-            acc.gpu_seconds += cb.GPUEndTime() - cb.GPUStartTime();
+
+                if wavefront {
+                    self.run_wavefront(acc, &mut params, batch)?;
+                } else {
+                    let spec = PipelineSpec {
+                        restir: self.restir.is_some(),
+                        nrc: self.nrc.is_some(),
+                        sss: self.has_sss,
+                        lighting: acc.lighting.is_some(),
+                        transmission: self.info.has_transmission,
+                        layered: self.info.has_layered,
+                        alpha: self.info.has_translucent,
+                        deferred_shadow: false,
+                    };
+                    let key = spec.key();
+                    let pipe = {
+                        let mut map = self.pathtrace.borrow_mut();
+                        if let Some(p) = map.get(&key) {
+                            Rc::clone(p)
+                        } else {
+                            let p = Rc::new(pipeline_spec(
+                                &self.ctx,
+                                PATHTRACE_MSL,
+                                "pathtrace",
+                                spec,
+                            )?);
+                            map.insert(key, Rc::clone(&p));
+                            p
+                        }
+                    };
+                    let (cb, enc) = self.open_encoder(acc, &pipe)?;
+                    // SAFETY: binding 20 is `guideGrid` in `shaders/pathtrace.slang`.
+                    unsafe {
+                        enc.setBuffer_offset_atIndex(
+                            Some(acc.guide_grid.as_deref().unwrap_or(&self.no_lighting)),
+                            0,
+                            20,
+                        );
+                        self.encode_megakernel(&enc, acc, &mut params, batch);
+                    }
+                    enc.endEncoding();
+                    cb.commit();
+                    cb.waitUntilCompleted();
+                    acc.gpu_seconds += cb.GPUEndTime() - cb.GPUStartTime();
+                }
+                acc.samples += batch;
+                remaining -= batch;
+                if guiding_on && cur < 64 {
+                    self.resolve_guiding(acc)?;
+                }
+            }
         }
-        acc.samples += samples;
         Ok(())
     }
 
@@ -1627,6 +1747,8 @@ impl RayTracingBackend for Renderer {
             restir_has_prev: false,
             train_seconds: 0.0,
             nrc_bytes: 0,
+            guide_grid: None,
+            guide_read_half: 0,
             gbuffer: None,
         })
     }

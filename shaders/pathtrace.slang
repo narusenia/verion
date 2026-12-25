@@ -2,7 +2,10 @@
 // from sample params[6] (M1 items 6b and 6c). Only this thread touches its pixel's sums, so the
 // image equals one dispatch per sample. The path code lives in include/pt_core.slang, shared with the wavefront kernels.
 
+#define HAS_GUIDE_GRID 1
 #include "include/pt_core.slang"
+
+RWStructuredBuffer<uint> guideGrid; // 20 (Metal) / 19 (Vulkan): online spatial-hash path guiding table
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -23,7 +26,7 @@ void pathtrace(uint3 tid : SV_DispatchThreadID)
         for (uint depth = 0; depth < params[7]; depth++)
         {
             Hit h = (depth == 0) ? tracePrimary(st.org, st.dir) : traceBounce(st.org, st.dir, st.cls);
-            if (!shadePath(st, h, depth, pixel, sampleIdx))
+            if (!shadePathGuided(st, h, depth, pixel, sampleIdx, guideGrid))
                 break;
         }
         finishPathInto(st, pixel, accRad);

@@ -175,7 +175,13 @@ impl Renderer {
                     } else {
                         d as u32
                     };
-                    bind(&enc, b, params, d);
+                    bind(
+                        &enc,
+                        b,
+                        acc.guide_grid.as_deref().unwrap_or(&self.no_lighting),
+                        params,
+                        d,
+                    );
                     enc.setComputePipelineState(&pipe.state);
                     match kind {
                         0 => {
@@ -245,9 +251,15 @@ fn size(n: usize) -> MTLSize {
     }
 }
 
-/// Binds the wavefront buffers (`shaders/include/wf_state.slang`, 20..26), the queues of depth `d`
-/// and the parameter block (`[[buffer(7)]]`). Bindings stay with the encoder, so this is redone for each new one.
-fn bind(enc: &Encoder, b: &Buffers, params: &[u32; PARAM_WORDS], d: usize) {
+/// Binds the wavefront buffers (`shaders/include/wf_state.slang`, 20..26), `guideGrid` (27),
+/// the queues of depth `d`, and the parameter block (`[[buffer(7)]]`).
+fn bind(
+    enc: &Encoder,
+    b: &Buffers,
+    guide_grid: &objc2::runtime::ProtocolObject<dyn MTLBuffer>,
+    params: &[u32; PARAM_WORDS],
+    d: usize,
+) {
     // SAFETY: the indices match the slang declarations; `params` outlives the call and Metal copies it.
     unsafe {
         enc.setBuffer_offset_atIndex(Some(&b.state), 0, 20);
@@ -257,6 +269,7 @@ fn bind(enc: &Encoder, b: &Buffers, params: &[u32; PARAM_WORDS], d: usize) {
         enc.setBuffer_offset_atIndex(Some(&b.counts), 0, 24);
         enc.setBuffer_offset_atIndex(Some(&b.args), 0, 25);
         enc.setBuffer_offset_atIndex(Some(&b.shadows), 0, 26);
+        enc.setBuffer_offset_atIndex(Some(guide_grid), 0, 27);
         enc.setBytes_length_atIndex(
             std::ptr::NonNull::from(params).cast(),
             size_of_val(params),

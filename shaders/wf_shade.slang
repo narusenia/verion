@@ -1,7 +1,10 @@
 // Wavefront stage 3: shade the hit (emitting deferred shadow rays to `shadowQueue` when
 // `deferredShadowCompiled` is true so this kernel carries zero RayQuery register overhead),
 // then either append the path to the next depth's queue (compaction) or finish it.
+#define HAS_GUIDE_GRID 1
 #include "include/wf_state.slang"
+
+RWStructuredBuffer<uint> guideGrid; // 27 (Metal) / 26 (Vulkan): online spatial-hash path guiding table
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -24,7 +27,7 @@ void wf_shade(uint3 tid : SV_DispatchThreadID)
     h.hasBary = true;
 
     ShadowRay shadow;
-    bool cont = shadePathCore(st, h, d, p, params[6], shadow) && (d + 1 < params[7]);
+    bool cont = shadePathCoreGuided(st, h, d, p, params[6], shadow, guideGrid) && (d + 1 < params[7]);
     if (cont)
     {
         storePath(st, p);

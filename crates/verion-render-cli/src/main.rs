@@ -138,6 +138,9 @@ struct Args {
     /// Clamps indirect (`depth >= 1`) radiance to suppress fireflies (`0` = off; rejected in reference mode)
     #[arg(long, default_value_t = 0.0)]
     indirect_clamp: f32,
+    /// Enables unbiased online spatial-hash path guiding (defensive 50/50 BSDF + Guiding MIS)
+    #[arg(long)]
+    guiding: bool,
     /// Plain single-scattering GGX for rough metals, as other renderers (Mitsuba 3) do, instead of
     /// the default multiple-scattering compensation
     #[arg(long)]
@@ -532,6 +535,7 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
     let ctx = Backend::context().map_err(|e| format!("GPU ray tracing is required: {e}"))?;
     let mut renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
     renderer.set_multiscatter(!args.no_multiscatter);
+    renderer.set_guiding(args.guiding);
     renderer.set_path_config(PathConfig {
         max_depth: args.max_depth,
         rr_start_depth: args.rr_start,

@@ -10,6 +10,9 @@
 #include "dielectric_albedo.slang"
 #include "tex_heap.slang"
 #include "terminator.slang"
+#ifdef HAS_GUIDE_GRID
+#include "guiding.slang"
+#endif
 
 RaytracingAccelerationStructure scene;
 StructuredBuffer<float> positions;  // xyz per vertex, all meshes concatenated
@@ -1888,7 +1891,11 @@ void restirClear(uint pixel)
 // One bounce at `depth`: the miss or the hit's emission, light sampling and the next direction.
 // When `deferredShadowCompiled` is true, NEE populates `shadowOut` for `wf_shadow` instead of
 // tracing shadow rays inline inside `wf_shade`. Returns false when the path ends here.
+#ifdef HAS_GUIDE_GRID
+bool shadePathCoreGuided(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, out ShadowRay shadowOut, RWStructuredBuffer<uint> guideGrid)
+#else
 bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, out ShadowRay shadowOut)
+#endif
 {
     shadowOut.valid = false;
     shadowOut.org = float3(0.0);
@@ -1944,6 +1951,14 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                 if (lightingOn)
                     addLightGroup(pixel, params[110] & 7u, envContrib);
             }
+#ifdef HAS_GUIDE_GRID
+            if (depth >= 1u && (params[114] & 4u) != 0u && ((pixel + sampleIdx) & 3u) == 0u)
+            {
+                float3 incBg = sky + (hasEnv ? envRadiance(dir) : float3(0.0));
+                uint writeHalf = ((params[114] >> 1u) & 1u) ^ 1u;
+                guideRecord(guideGrid, writeHalf, org, dir, pf(115), lum(incBg));
+            }
+#endif
             { alive = false; break; }
         }
 
@@ -2248,6 +2263,13 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                 }
             }
             le *= spHit;
+#ifdef HAS_GUIDE_GRID
+            if (depth >= 1u && (params[114] & 4u) != 0u && ((pixel + sampleIdx) & 3u) == 0u)
+            {
+                uint writeHalf = ((params[114] >> 1u) & 1u) ^ 1u;
+                guideRecord(guideGrid, writeHalf, org, dir, pf(115), lum(le));
+            }
+#endif
             float3 emitContrib = thr * le * wB;
             st.parts.add(depth, cls, emitContrib);
             if (lightingOn)
@@ -2486,6 +2508,22 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
 
         uint qmcPixelSeed = pixel ^ (params[43] * 0x68E31DA4u);
         uint recv = recvMask(hq.inst);
+        bool hasGuideCell = false;
+        uint gCellBase = 0u;
+        float gTotalW = 0.0;
+#ifdef HAS_GUIDE_GRID
+        if ((params[114] & 1u) != 0u
+            && !(sssCompiled && pSssBranch > 0.0)
+            && metallic < 0.8
+            && transmission < 0.5
+            && rough > 0.25
+            && surf.coat == 0.0
+            && surf.sheenP == 0.0)
+        {
+            uint readHalf = (params[114] >> 1u) & 1u;
+            hasGuideCell = guideLookup(guideGrid, readHalf, p, pf(115), gCellBase, gTotalW);
+        }
+#endif
         if (!lightingOn && !reDI)
         {
             // Unified 1-shadow-ray NEE via SAOH Spatial Light Tree (local emitters + point/spot),
@@ -2648,6 +2686,10 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                                 float pl = selPdf * d2 / (max(emitters[e + 12u], 1.0e-30) * cosl);
                                 float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
                                 float qb = reflectivePdf(surf, woL, wiL);
+#ifdef HAS_GUIDE_GRID
+                                if (hasGuideCell)
+                                    qb = 0.5 * qb + 0.5 * guidePdf(guideGrid, gCellBase, gTotalW, wi);
+#endif
                                 float wl = nrcCut ? 1.0 : (pl * pl / max(pl * pl + qb * qb, 1.0e-30));
                                 float3 leE = float3(emitters[e + 9u], emitters[e + 10u], emitters[e + 11u]) * sp;
                                 Lobes l = evalLobes(surf, woL, wiL);
@@ -2754,6 +2796,10 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                         float pl = pEnvCat * pdfE;
                         float3 wiL = float3(dot(wi, T), dot(wi, B), cosi);
                         float qb = reflectivePdf(surf, woL, wiL);
+#ifdef HAS_GUIDE_GRID
+                        if (hasGuideCell)
+                            qb = 0.5 * qb + 0.5 * guidePdf(guideGrid, gCellBase, gTotalW, wi);
+#endif
                         float wl = nrcCut ? 1.0 : (pl * pl / max(pl * pl + qb * qb, 1.0e-30));
                         Lobes l = evalLobes(surf, woL, wiL);
                         l.diffuse *= diffSurfaceShare;
@@ -2782,7 +2828,17 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                     else
                     {
                         if (!occluded(sOrg, sDir, sTMax))
+                        {
                             st.parts.add(depth, sCls, sContrib);
+#ifdef HAS_GUIDE_GRID
+                            if (depth >= 1u && (params[114] & 4u) != 0u && ((pixel + sampleIdx) & 3u) == 0u)
+                            {
+                                uint writeHalf = ((params[114] >> 1u) & 1u) ^ 1u;
+                                float thrL = max(lum(thr), 1.0e-4);
+                                guideRecord(guideGrid, writeHalf, org, dir, pf(115), lum(sContrib) / thrL);
+                            }
+#endif
+                        }
                     }
                 }
             }
@@ -3200,12 +3256,54 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                 lobeCls = 0;
             }
         }
+        float qFinal = 0.0;
+        bool guidedUsed = false;
+#ifdef HAS_GUIDE_GRID
+        if (hasGuideCell)
+        {
+            {
+                guidedUsed = true;
+                if (rng.next() < 0.5)
+                {
+                    // Guiding branch (50% defensive mixture over S^2).
+                    float gPdf;
+                    float3 wiW = guideSample(guideGrid, gCellBase, gTotalW, u1, u2, gPdf);
+                    float3 gWiL = float3(dot(wiW, T), dot(wiW, B), dot(wiW, n));
+                    if (gWiL.z <= 1.0e-4 || dot(wiW, ng) <= 0.0)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        wiL = gWiL;
+                        refracted = false;
+                        lobeCls = 0u;
+                        float qBsdfPdf = reflectivePdf(surf, woL, wiL);
+                        qFinal = 0.5 * qBsdfPdf + 0.5 * gPdf;
+                        Lobes gl = evalLobes(surf, woL, wiL);
+                        w = (gl.diffuse + gl.specular) / max(qFinal, 1.0e-12);
+                        ok = true;
+                    }
+                }
+                else if (ok && !refracted)
+                {
+                    // BSDF branch reweighted by the exact 50/50 mixture PDF.
+                    float3 wiW = normalize(wiL.x * T + wiL.y * B + wiL.z * n);
+                    float qBsdfPdf = reflectivePdf(surf, woL, wiL);
+                    float gPdf = guidePdf(guideGrid, gCellBase, gTotalW, wiW);
+                    qFinal = 0.5 * qBsdfPdf + 0.5 * gPdf;
+                    Lobes gl = evalLobes(surf, woL, wiL);
+                    w = (gl.diffuse + gl.specular) / max(qFinal, 1.0e-12);
+                }
+            }
+        }
+#endif
         if (!ok)
             { alive = false; break; }
         if (depth == 0)
             cls = lobeCls;
         st.misPrev = !refracted;
-        st.qPrev = refracted ? 0.0 : reflectivePdf(surf, woL, wiL);
+        st.qPrev = refracted ? 0.0 : (guidedUsed ? qFinal : reflectivePdf(surf, woL, wiL));
         st.prevInst = hq.inst + 1;
 
         dir = normalize(wiL.x * T + wiL.y * B + wiL.z * n);
@@ -3244,11 +3342,19 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
     return alive;
 }
 
+#ifdef HAS_GUIDE_GRID
+bool shadePathGuided(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx, RWStructuredBuffer<uint> guideGrid)
+{
+    ShadowRay unusedShadow;
+    return shadePathCoreGuided(st, hq, depth, pixel, sampleIdx, unusedShadow, guideGrid);
+}
+#else
 bool shadePath(inout PathState st, Hit hq, uint depth, uint pixel, uint sampleIdx)
 {
     ShadowRay unusedShadow;
     return shadePathCore(st, hq, depth, pixel, sampleIdx, unusedShadow);
 }
+#endif
 
 PathState generatePath(uint px, uint py) { return generatePathFor(px, py, params[6]); }
 

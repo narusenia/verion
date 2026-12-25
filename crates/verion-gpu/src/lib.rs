@@ -2,6 +2,7 @@
 //! it. No GPU API here: the backends (`verion-gpu-metal`, later `verion-gpu-vulkan`) depend on this
 //! crate, and the CLI and the viewer pick one per platform and use it only through these traits.
 
+pub mod guiding;
 pub mod light_tree;
 pub mod pack;
 pub mod readback;
@@ -37,6 +38,8 @@ pub trait RayTracingBackend: Sized {
     fn set_multiscatter(&mut self, on: bool);
     /// Path bounce depth, Russian roulette start depth, and indirect radiance clamp.
     fn set_path_config(&mut self, _config: PathConfig) {}
+    /// Enables unbiased online spatial-hash path guiding (defensive 50/50 BSDF + Guiding MIS).
+    fn set_guiding(&mut self, _on: bool) {}
     /// Configuration for `Integrator::Vcm` (ADR-0031).
     fn set_vcm_config(&mut self, _config: VcmConfig) {}
     /// Pixel crop region `[origin_x, origin_y]` within full frame `[full_width, full_height]`.

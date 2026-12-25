@@ -119,6 +119,9 @@ pub struct Renderer {
     camera_rev: Cell<u64>,
     stylize_pipes: OnceCell<Result<stylize::Pipelines, Error>>,
     stylize_tables: RefCell<Option<stylize::StylizeTables>>,
+    guiding: bool,
+    guide_resolve: OnceCell<Result<Pipeline, Error>>,
+    bounds_extent: f32,
 }
 
 impl Renderer {
@@ -204,6 +207,11 @@ impl Renderer {
             camera_rev: Cell::new(1),
             stylize_pipes: OnceCell::new(),
             stylize_tables: RefCell::new(None),
+            guiding: false,
+            guide_resolve: OnceCell::new(),
+            bounds_extent: scene.bounds().map_or(1.0, |(lo, hi)| {
+                (0..3).map(|a| hi[a] - lo[a]).fold(1.0e-3, f32::max)
+            }),
         })
     }
 
@@ -341,6 +349,8 @@ pub struct Accumulation {
     /// accumulation started with, and their size in bytes.
     restir: Option<(Buffer, Restir, usize)>,
     restir_has_prev: bool,
+    guide_grid: Option<Buffer>,
+    guide_read_half: u32,
     gbuffer: Option<stylize::GbufferBuffers>,
 }
 
@@ -425,6 +435,7 @@ fn wf_resources<'a>(
     w: &'a wavefront::Buffers,
     parity: usize,
     out: &'a Buffer,
+    guide_grid: &'a Buffer,
 ) -> Vec<(u32, Res<'a>)> {
     let mut r = path.to_vec();
     r.extend([
@@ -435,6 +446,7 @@ fn wf_resources<'a>(
         (23, Res::Buffer(&w.counts)),
         (24, Res::Buffer(&w.args)),
         (25, Res::Buffer(&w.shadows)),
+        (26, Res::Buffer(guide_grid)),
     ]);
     r
 }
@@ -476,6 +488,10 @@ impl RayTracingBackend for Renderer {
 
     fn set_path_config(&mut self, config: PathConfig) {
         self.path_config = config;
+    }
+
+    fn set_guiding(&mut self, on: bool) {
+        self.guiding = on;
     }
 
     fn set_vcm_config(&mut self, config: VcmConfig) {
@@ -707,6 +723,8 @@ impl RayTracingBackend for Renderer {
             adaptive: None,
             restir: None,
             restir_has_prev: false,
+            guide_grid: None,
+            guide_read_half: 0,
             gbuffer: None,
         })
     }
@@ -785,6 +803,19 @@ impl RayTracingBackend for Renderer {
             )?);
         }
 
+        let guiding_on = self.guiding && !is_vcm && self.restir.is_none();
+        if guiding_on && acc.guide_grid.is_none() {
+            acc.guide_grid = Some(self.ctx.zeroed(
+                verion_gpu::guiding::GUIDE_BYTES as u64,
+                STORAGE,
+                "path guiding buffer",
+            )?);
+        }
+        if guiding_on {
+            let train = acc.samples < 64;
+            base[114] = 1u32 | (acc.guide_read_half << 1) | (u32::from(train) << 2);
+            base[115] = verion_gpu::guiding::inv_cell_size(self.bounds_extent).to_bits();
+        }
         let restir_on = self.restir.is_some();
         let sss_on = self.has_sss;
         let lighting_on = acc.lighting.is_some();
@@ -913,9 +944,10 @@ impl RayTracingBackend for Renderer {
         } else {
             None
         };
+        let guide_buf = acc.guide_grid.as_ref().unwrap_or(&self.dummy);
         if let (Some(p), Some(w)) = (wf_pipes.as_ref(), acc.wavefront.as_ref()) {
             for (parity, sets) in wf_sets.iter_mut().enumerate() {
-                let r = wf_resources(&path, w, parity, &w.queues[1 - parity]);
+                let r = wf_resources(&path, w, parity, &w.queues[1 - parity], guide_buf);
                 *sets = [
                     desc.set(&p.args, &r)?,
                     desc.set(&p.extend, &r)?,
@@ -924,13 +956,18 @@ impl RayTracingBackend for Renderer {
                 ];
             }
             // wf_select fills the depth-0 queue, which depth 0 then reads as its input.
-            select_set = desc.set(&p.select, &wf_resources(&path, w, 0, &w.queues[0]))?;
+            select_set = desc.set(
+                &p.select,
+                &wf_resources(&path, w, 0, &w.queues[0], guide_buf),
+            )?;
         } else {
+            let mut mega_res = path.clone();
+            mega_res.push((19, Res::Buffer(guide_buf)));
             mega_set = desc.set(
                 mega_pipe
                     .as_deref()
                     .expect("the megakernel runs without the wavefront"),
-                &path,
+                &mega_res,
             )?;
         }
 
@@ -1106,6 +1143,49 @@ impl RayTracingBackend for Renderer {
             _ => acc.gpu_seconds += wall.elapsed().as_secs_f64(),
         }
         acc.samples += samples;
+        if guiding_on && acc.samples <= 64 {
+            let resolve_pipe = self
+                .guide_resolve
+                .get_or_init(|| {
+                    Pipeline::new(
+                        &self.ctx,
+                        "guide_resolve",
+                        spirv("guide_resolve"),
+                        None,
+                        false,
+                        false,
+                        false,
+                    )
+                })
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let gparams: [u32; verion_gpu::guiding::GUIDE_RESOLVE_PARAMS_WORDS] =
+                [acc.guide_read_half ^ 1, acc.guide_read_half, 12, 0];
+            let gp_buf = put(&self.ctx, &gparams, STORAGE, "guide resolve params")?;
+            let g_buf = acc.guide_grid.as_ref().expect("guide grid allocated");
+            let rdesc = Descriptors::new(&self.ctx, 1)?;
+            let rset = rdesc.set(
+                resolve_pipe,
+                &[(0, Res::Buffer(&gp_buf)), (1, Res::Buffer(g_buf))],
+            )?;
+            self.ctx.submit(|d, cmd| unsafe {
+                d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, resolve_pipe.raw);
+                d.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    resolve_pipe.layout,
+                    0,
+                    &[rset],
+                    &[],
+                );
+                d.cmd_dispatch(
+                    cmd,
+                    groups(verion_gpu::guiding::GUIDE_CELLS as u32, 64),
+                    1,
+                    1,
+                );
+            })?;
+        }
         Ok(())
     }
 

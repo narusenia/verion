@@ -2205,3 +2205,29 @@ fn anisotropic_metal_conserves_white_furnace() {
         "anisotropic conductor white furnace expected ~1.0, got {on}"
     );
 }
+
+#[test]
+fn path_guiding_conserves_energy_in_both_integrators() {
+    let Some(ctx) = context() else { return };
+    // White furnace & area-light floor tests: guiding must remain 100% unbiased across both integrators.
+    let mut up = IDENTITY;
+    up[2][3] = 1.0;
+    let scene = floor_with_emitter(material([0.7; 3], [0.0; 3]), plane(0.25, 0.0), up, 20.0);
+
+    let mut plain_r = Renderer::new(&ctx, &scene).unwrap();
+    plain_r.set_integrator(Integrator::Wavefront);
+    let plain_img = plain_r.render(65, 65, 128).unwrap();
+    let plain_mean = center_mean(&plain_img, 65, 9);
+
+    for integrator in [Integrator::Megakernel, Integrator::Wavefront] {
+        let mut r = Renderer::new(&ctx, &scene).unwrap();
+        r.set_integrator(integrator);
+        r.set_guiding(true);
+        let img = r.render(65, 65, 128).unwrap();
+        let mean = center_mean(&img, 65, 9);
+        assert!(
+            (mean - plain_mean).abs() / plain_mean.max(1e-4) < 0.03,
+            "{integrator:?} guided mean {mean} drifted from unbiased plain PT {plain_mean}"
+        );
+    }
+}
