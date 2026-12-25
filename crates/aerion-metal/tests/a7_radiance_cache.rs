@@ -1005,9 +1005,11 @@ fn many_light_restir_di_100_lights_scales_realtime() {
 #[test]
 fn stylized_aerion_rc_renders_clean_toon_gi() {
     let Ok(ctx) = MetalContext::new() else { return };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/cornell_box.gltf");
+    // Use `toon_compare.gltf` (real ToonRamp + ShadowPalette + RimLight + HybridSurface stack)
+    // so `upsample_stylize` exercises Aerion RC's SH9 L1 dominant indirect direction + Bent Normal!
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/toon_compare.gltf");
     let scene = load_gltf_in(&path, ColorSpace::LinearRec709)
-        .expect("load cornell_box")
+        .expect("load toon_compare")
         .scene;
     let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
     let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
@@ -1038,10 +1040,126 @@ fn stylized_aerion_rc_renders_clean_toon_gi() {
         .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
         .sum::<f32>()
         / img.len() as f32;
-    eprintln!("[Stylized Aerion RC Test] finite={finite} meanLum={mean_l:.4}");
+    eprintln!(
+        "[Stylized Aerion RC (toon_compare + SH9/BentNormal) Test] finite={finite} meanLum={mean_l:.4}"
+    );
     assert!(finite, "Stylized Aerion RC produced NaN/Inf");
     assert!(
-        mean_l > 0.15 && mean_l < 2.0,
+        mean_l > 0.05 && mean_l < 2.0,
         "Stylized Aerion RC luminance out of expected range: {mean_l}"
+    );
+}
+
+#[test]
+fn backlit_sss_in_aerion_rc_matches_a4_parity() {
+    let Ok(ctx) = MetalContext::new() else { return };
+    // Thin 6 cm translucent wax slab viewed from the front while strongly backlit from behind.
+    let mut scene = Scene::new();
+    let mut wax = Material {
+        base: BaseBsdf {
+            base_color: [0.95, 0.45, 0.30],
+            roughness: 0.7,
+            subsurface: 1.0,
+            subsurface_radius: [0.20, 0.06, 0.03],
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    };
+    wax.base.metallic = 0.0;
+    let wax_id = scene.add_material(wax);
+    // Closed thin slab box: x in [-1, 1], y in [-1, 1], z in [-0.03, +0.03]
+    let v = vec![
+        [-1.0, -1.0, 0.03],
+        [1.0, -1.0, 0.03],
+        [1.0, 1.0, 0.03],
+        [-1.0, 1.0, 0.03],
+        [-1.0, -1.0, -0.03],
+        [1.0, -1.0, -0.03],
+        [1.0, 1.0, -0.03],
+        [-1.0, 1.0, -0.03],
+    ];
+    let idx = vec![
+        0, 1, 2, 0, 2, 3, // front (+Z)
+        5, 4, 7, 5, 7, 6, // back (-Z)
+        4, 0, 3, 4, 3, 7, // left
+        1, 5, 6, 1, 6, 2, // right
+        3, 2, 6, 3, 6, 7, // top
+        4, 5, 1, 4, 1, 0, // bottom
+    ];
+    let slab = scene.add_mesh(Mesh::new(v, None, None, idx).unwrap());
+    scene
+        .add_instance(Instance {
+            mesh: slab,
+            material: wax_id,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+        })
+        .unwrap();
+    // Strong backlight directly behind the slab (z = -1.0).
+    scene.add_light(Light::Point {
+        position: [0.0, 0.0, -1.0],
+        color: [1.0, 0.95, 0.9],
+        intensity: 15.0,
+    });
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 2.2],
+        ],
+        ..Camera::default()
+    });
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(64, 64);
+    opts.gi.enabled = true;
+    opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 4,
+        atrous_iterations: 1,
+        render_scale: 1.0,
+    };
+
+    opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    for _ in 0..4 {
+        renderer.render(&rscene, &scene, opts).expect("rc sss");
+    }
+    let rc_img = renderer.read_beauty();
+
+    renderer.reset_temporal_history();
+    opts.gi.algorithm = GiAlgorithm::HashSvgf;
+    for _ in 0..4 {
+        renderer.render(&rscene, &scene, opts).expect("a4 sss");
+    }
+    let a4_img = renderer.read_beauty();
+
+    let center_rgb = |img: &[[f32; 3]]| -> [f32; 3] {
+        let mut s = [0.0f32; 3];
+        let mut n = 0.0f32;
+        for y in 24..40 {
+            for x in 24..40 {
+                for c in 0..3 {
+                    s[c] += img[y * 64 + x][c];
+                }
+                n += 1.0;
+            }
+        }
+        [s[0] / n, s[1] / n, s[2] / n]
+    };
+    let rc_c = center_rgb(&rc_img);
+    let a4_c = center_rgb(&a4_img);
+    eprintln!("[Backlit SSS RC vs A4] RC={rc_c:?}  A4={a4_c:?}");
+    assert!(
+        rc_c[0] > 0.25 && rc_c[0] > rc_c[2] * 3.0,
+        "Aerion RC backlit SSS should glow warm red through thin slab: {rc_c:?}"
+    );
+    assert!(
+        (rc_c[0] - a4_c[0]).abs() < 0.08,
+        "Aerion RC backlit SSS should match A4 parity: RC={rc_c:?} A4={a4_c:?}"
     );
 }

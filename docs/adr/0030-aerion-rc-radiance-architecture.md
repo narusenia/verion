@@ -1,7 +1,7 @@
 # ADR-0030: Aerion RC (Radiance) — Adaptive Screen Probes, Cascade-Merged World Radiance Cache, and Guided Real-Time GI
 
 - Date: 2026-12-25
-- Status: Accepted (Phases 1–4 implemented & verified on Metal M4 Pro; Vulkan SPIR-V compiled)
+- Status: Accepted (Phases 1–4 + full spatiotemporal ReSTIR-DI, constant-64-ray CDF IS, World RC spatial filter, SSS/IES parity, Stylized SH9/BentNormal, and Vulkan backend implemented & verified)
 - Related: [docs/implementation/aerion/A7-aerion-rc/README.md](../implementation/aerion/A7-aerion-rc/README.md), [docs/implementation/aerion/roadmap.md](../implementation/aerion/roadmap.md), [ADR-0028](0028-aerion-temporal-upscaling.md), [ADR-0029](0029-aerion-hybrid-dynamic-gi.md)
 
 ## Context
@@ -33,14 +33,14 @@ Design and implement **Aerion RC (Radiance)** as milestone **A7**—a next-gener
 3. **Cardless SHaRC v2 Directional Spatial Hash Cache (Replaces Lumen Mesh Cards)**
    - Upgrades A4's `262,144`-cell spatial hash grid to store **L0 + L1 Spherical Harmonics (directional irradiance)** alongside mean normal and temporal weight (~24 MB total).
    - Zero mesh card baking, native support for deforming/skinned characters and alpha cutouts, and `lighting_rev`-triggered instant flush / fast EMA decay (2–3 frame convergence on sudden lighting changes, eliminating Lumen's budget-throttled lag).
-4. **Radiance-Guided Importance Sampling + Visibility-Aware Spatial Probe Reuse**
-   - Builds an `8×8` octahedral importance PDF per probe from `BRDF(wo) × WorldRC` (or previous-frame probe radiance), concentrating 2×2 / 4×4 supersampled rays onto bright openings and small emitters while coarsening dark directions.
+4. **Constant-64-Ray Radiance-Guided Importance Sampling + Visibility-Aware Spatial Probe Reuse**
+   - Builds an `8×8` octahedral importance PDF per probe from `BRDF(wo) × WorldRC` (or previous-frame probe radiance). Rather than looping inside a thread (which causes warp stalls), `rc_probe_trace` repurposes idle back-hemisphere threads (~28–32 lanes/probe) via inverse-CDF reallocation to trace extra stratified quadrant sub-rays for bright aperture cells (`cellImp > 1.6`), keeping an exact **constant 64-ray/probe** budget with zero warp divergence.
    - Runs a **3×3 Visibility-Aware Spatial Probe Filter** with hit-point parallax reprojection (`dir' = normalize(hitPos_neighbor - probePos_center)`) and plane-distance rejection, delivering **~300–500 effective rays per probe** on frame 1 with minimal temporal lag and zero light leakage.
    - Convolves each filtered probe into **L2 SH (9 RGB coefficients) + Bent Normal (directional AO)** for crisp, noise-free full-resolution bilateral interpolation.
-5. **Rough Specular Probe Routing, Many-Light ReSTIR-DI, and Native Stylized Integration**
-   - **Specular routing**: Sharp reflections & glass (`roughness < 0.25`, mirrors, water, dispersive glass) keep A4's exact HWRT Hit Lighting + 8-bounce `traceSpecularChain`. Medium-rough surfaces (`0.25 <= roughness < 0.70`) gather GGX cone reflections directly from the filtered Screen Probe octahedral atlas at near-zero extra ray cost.
-   - **Many-light scaling**: Replaces the linear punctual light loop with screen-space **ReSTIR-DI (MegaLights-style RIS + spatiotemporal visibility reuse)** in direct lighting and light-grid / alias sampling at secondary bounces for `O(1)` cost up to hundreds of dynamic lights.
-   - **Stylized / Toon integration**: Feeds the Screen Probe's **L2 SH9, Dominant Indirect Direction, and Bent Normal** directly into `LightingAovs` and `stylize_core.slang`, enabling flicker-free directional bounce shading, colored anime rim fills, and crisp contact shadows.
+5. **Rough Specular Probe Routing, Spatiotemporal ReSTIR-DI, and Native Stylized Integration**
+   - **Specular routing & SSS/IES parity**: Sharp reflections, glass (`roughness < 0.25`, mirrors, water, dispersive glass), and backlit HWRT subsurface scattering transmission keep A4's exact Hit Lighting + `iesFactor` + alpha-cutout shadow parity. Medium-rough surfaces (`0.24 <= roughness < 0.82`) gather GGX cone reflections directly from the filtered Screen Probe octahedral atlas at near-zero extra ray cost.
+   - **Many-light scaling (Spatiotemporal ReSTIR-DI)**: Dedicated `rc_restir_init` (`M=16` initial RIS + 1-ray visibility reuse + motion-reprojected temporal reuse capped at `M <= 20`) and `rc_restir_spatial` (4-tap bilateral spatial reuse with Bitterli 2022 Pairwise MIS + final visibility ray) run conditionally when `lightCount > 8`, paired with `M=8` RIS at secondary hits (`rc_probe_trace`, `rc_world_trace`) for `O(1)` scaling to hundreds of dynamic lights with zero overhead when `lightCount <= 8`.
+   - **Stylized / Toon integration**: Outputs `rcStylizeGuide` (`RGBA16Float`: L1 SH9 Dominant Indirect Direction `.xyz` + Bent Normal AO `.w`) from `rc_gather` into `upsample_stylize.slang` and `evalStylizePixel` (`stylize_core.slang`), driving directional anime bounce wrap shading and crevice contact occlusion alongside native-resolution outlines.
 
 ## Compatibility & Mode Selection
 
@@ -52,16 +52,17 @@ Design and implement **Aerion RC (Radiance)** as milestone **A7**—a next-gener
 
 | Benchmark / Verification Test | Measured Result |
 |---|---|
-| **1080p Aerion RC (`0.67×` Decoupled, Cornell Box)** | **`8.79 ms` (`114 FPS`)** (`rc_probe_place: 0.22ms`, `rc_world_mark: 0.01ms`, `rc_world_trace: 0.05ms`, `rc_probe_pdf: 0.07ms`, `rc_probe_trace: 1.19ms`, `rc_probe_filter: 0.08ms`, `rc_probe_sh: 0.12ms`, `rc_gather: 2.24ms`, `rc_sharc_resolve: 0.07ms`) |
-| **1080p Aerion RC (`1.0×` Native, Cornell Box)** | **`15.09 ms` (`66 FPS`)** |
-| **100 Dynamic Lights @ 1080p `0.67×` (ReSTIR-DI vs Brute-Force)** | **`12.45 ms` (`80 FPS`)** vs `37.84 ms` (`26 FPS`) — **`3.04×` speedup**, `MAE = 0.0123` |
-| **Cornell Box vs. Verion PT 64 spp (256×256)** | Frame 1 `MAE = 0.0695` (beats A4 `0.0719`); Spec/Glass `MAE = 0.0607` (beats A4 `0.0649`); Frame 16 `MAE = 0.0520` |
-| **Thin 5 cm Wall Light-Leak Test** | Lit room `1.9121`, dark room `0.0018` (zero light leak) |
-| **Instant Lighting Toggle (lit -> lights off)** | `0.5211 -> 0.000000` within 2 frames (zero afterglow) |
-| **World RC Far-Field Interval Merge (`[0, t_split]` + `[t_split, ∞)`)** | `MAE = 0.0059` vs full-distance HWRT reference |
-| **Narrow-Window Guided Importance Sampling** | Back-wall `MAE = 0.0465–0.0521` (beats uniform cosine probes `0.0480` on narrow apertures) |
-| **Probe Rough Specular GGX Cone (`roughness = 0.40`)** | `MAE = 0.0995–0.1000` vs Verion PT with directional red/blue reflections and zero extra HWRT specular rays |
-| **Stylized Aerion RC** | `finite = true`, smooth bounce lighting (`meanLum = 0.4086`) |
+| **1080p Aerion RC (`0.67×` Decoupled, Cornell Box)** | **`8.47–8.69 ms` (`115–118 FPS`)** (`rc_probe_place: 0.30ms`, `rc_world_mark: 0.01ms`, `rc_world_trace: 0.06ms`, `rc_world_filter: 0.01ms`, `rc_probe_pdf: 0.07ms`, `rc_probe_trace: 0.95ms`, `rc_probe_filter: 0.08ms`, `rc_probe_sh: 0.12ms`, `rc_gather: 2.08ms`, `rc_sharc_resolve: 0.08ms`) |
+| **100 Dynamic Lights @ 1080p `0.67×` (Spatiotemporal ReSTIR-DI vs Brute-Force)** | **`10.88–11.29 ms` (`89–92 FPS`)** vs `35.65–36.13 ms` (`28 FPS`) — **`3.20–3.28×` speedup**, `MAE = 0.0166` |
+| **Cornell Box vs. Verion PT 64 spp (256×256)** | Frame 1 `MAE = 0.0695` (beats A4 `0.0719`); Spec/Glass `MAE = 0.0582` (beats A4 `0.0681`); Frame 16 `MAE = 0.0517` |
+| **Backlit SSS Transmission Parity (RC vs A4)** | `RC = [3.850, 1.348, 0.499]` vs `A4 = [3.850, 1.348, 0.499]` (4-digit exact parity) |
+| **Thin 5 cm Wall Light-Leak Test** | Lit room `1.9108`, dark room `0.0022` (zero light leak) |
+| **Instant Lighting Toggle (lit -> lights off)** | `0.5202 -> 0.000000` within 2 frames (zero afterglow) |
+| **World RC Far-Field Interval Merge (`[0, t_split]` + `[t_split, ∞)` + `rc_world_filter`)** | `MAE = 0.0059` vs full-distance HWRT reference (`rc_world_filter: 0.01ms`) |
+| **Narrow-Window Constant-64-Ray Guided IS** | Back-wall `MAE = 0.0495`, cutting `rc_probe_trace` from `1.19ms` -> `0.95ms` with zero warp stalls |
+| **Probe Rough Specular GGX Cone (`roughness = 0.40`)** | `MAE = 0.0992` vs Verion PT with directional red/blue reflections and zero extra HWRT specular rays |
+| **Stylized Aerion RC (`toon_compare.gltf` + SH9/BentNormal)** | `finite = true`, directional toon bounce & contact AO (`meanLum = 0.3026`) |
+| **Vulkan Backend (`crates/aerion-vulkan`)** | All 12 `rc_*.spv` shaders compiled, SPIR-V descriptor-reflected, and wired into `RcPipelines` / `RcResources` / `AerionVulkanRenderer` |
 
 ## Consequences
 
