@@ -70,7 +70,9 @@ float3 vcmSampleGuideBinDir(uint bin, float u1, float u2)
 
 void vcmRecordGuideFeedback(uint guideKey, float3 contrib)
 {
-    if (!vcmGuideEnabled())
+    // After 32 warmup iterations the 16x256 octahedral histogram has converged (frozen in
+    // vcm_grid_prefix mode 3), eliminating global atomic contention during long renders.
+    if (!vcmGuideEnabled() || vcmParams[2] >= 32u)
         return;
     uint slot = guideKey >> 16u;
     if (slot >= 14u)
@@ -455,6 +457,43 @@ void vcmStoreLightVertex(uint idx, VcmLightVertex v)
     vcmLightVerts[o + 17u] = vcmPackHalf2(v.metallic, v.ior);
     vcmLightVerts[o + 18u] = vcmPackHalf2(v.coat, v.coatRough);
     vcmLightVerts[o + 19u] = v.guideKey;
+}
+
+// Fast 16-byte header load (pos + packed meta) for early rejection before loading the 80-byte vertex.
+void vcmLoadLightVertexHeader(uint idx, out float3 pos, out uint pathLen, out uint flags)
+{
+    uint o = idx * VCM_VERTEX_WORDS;
+    pos = float3(asfloat(vcmLightVerts[o + 0u]), asfloat(vcmLightVerts[o + 1u]), asfloat(vcmLightVerts[o + 2u]));
+    uint meta = vcmLightVerts[o + 3u];
+    pathLen = meta & 0xFFu;
+    flags = (meta >> 8u) & 0xFFu;
+}
+
+// Partial vertex load for Vertex Merging (skips unused ns, dVC, and material fields).
+void vcmLoadLightVertexForVm(
+    uint idx,
+    out float4 thr,
+    out float dVCM,
+    out float dVM,
+    out float lambdaHero,
+    out float3 wo,
+    out float3 ng,
+    out uint guideKey
+)
+{
+    uint o = idx * VCM_VERTEX_WORDS;
+    thr = float4(
+        asfloat(vcmLightVerts[o + 4u]),
+        asfloat(vcmLightVerts[o + 5u]),
+        asfloat(vcmLightVerts[o + 6u]),
+        asfloat(vcmLightVerts[o + 7u])
+    );
+    dVCM = asfloat(vcmLightVerts[o + 8u]);
+    dVM = asfloat(vcmLightVerts[o + 10u]);
+    lambdaHero = asfloat(vcmLightVerts[o + 11u]);
+    wo = vcmOctDecode(vcmLightVerts[o + 12u]);
+    ng = vcmOctDecode(vcmLightVerts[o + 14u]);
+    guideKey = vcmLightVerts[o + 19u];
 }
 
 VcmLightVertex vcmLoadLightVertex(uint idx)

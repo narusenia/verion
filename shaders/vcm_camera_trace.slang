@@ -64,8 +64,9 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
     float visLit = 0.0;
     float visTotal = 0.0;
 
-    // Pair this pixel with one light subpath for BDPT vertex connections (s>=2, t>=2).
-    uint pairedPath = (lightPathCount > 0u) ? (pixel % lightPathCount) : 0u;
+    // Pair this pixel with one light subpath for BDPT vertex connections (s>=2, t>=2),
+    // rotating across iterations so pixels decorrelate when lightPathCount < w*h.
+    uint pairedPath = (lightPathCount > 0u) ? ((pixel ^ pcg(iteration * 0x9E3779B9u + 0x517CC1B7u)) % lightPathCount) : 0u;
     uint lvStart = (vcOn && lightPathCount > 0u) ? vcmLightPaths[2u * pairedPath] : 0u;
     uint lvCount = (vcOn && lightPathCount > 0u) ? vcmLightPaths[2u * pairedPath + 1u] : 0u;
 
@@ -155,24 +156,43 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                         uint cellH = vcmCellHash(baseCell + int3(dx, dy, dz));
                         uint cStart = vcmGridCounts[VCM_GRID_SIZE + cellH];
                         uint cEnd = vcmGridCounts[VCM_GRID_SIZE + cellH + 1u];
-                        for (uint si = cStart; si < cEnd; si++)
+                        uint cellLen = cEnd - cStart;
+                        if (cellLen == 0u)
+                            continue;
+                        const uint MAX_VOL_PROBES = 24u;
+                        uint probes = min(cellLen, MAX_VOL_PROBES);
+                        float cellStep = float(cellLen) / float(probes);
+                        float cellPhase = (cellLen > MAX_VOL_PROBES) ? rng.next() : 0.0;
+                        float cellScale = (cellLen > MAX_VOL_PROBES) ? cellStep : 1.0;
+                        for (uint pk = 0u; pk < probes; pk++)
                         {
-                            VcmLightVertex lv = vcmLoadLightVertex(vcmGridSorted[si]);
-                            if ((lv.flags & VCM_FLAG_VOLUME) == 0u)
+                            uint si = (cellLen > MAX_VOL_PROBES)
+                                ? (cStart + min(uint((float(pk) + cellPhase) * cellStep), cellLen - 1u))
+                                : (cStart + pk);
+                            uint vIdx = vcmGridSorted[si];
+                            float3 lvPos;
+                            uint lvPathLen, lvFlags;
+                            vcmLoadLightVertexHeader(vIdx, lvPos, lvPathLen, lvFlags);
+                            if ((lvFlags & VCM_FLAG_VOLUME) == 0u)
                                 continue;
-                            float3 diff = pCam - lv.pos;
+                            float3 diff = pCam - lvPos;
                             float d2 = dot(diff, diff);
                             if (d2 >= rVol2)
                                 continue;
-                            float phase = vcmHgPhase(dot(-dir, lv.wo), 0.45);
+                            float4 lvThr;
+                            float lvDVCM, lvDVM, lvLambdaHero;
+                            float3 lvWo, lvNg;
+                            uint lvGuideKey;
+                            vcmLoadLightVertexForVm(vIdx, lvThr, lvDVCM, lvDVM, lvLambdaHero, lvWo, lvNg, lvGuideKey);
+                            float phase = vcmHgPhase(dot(-dir, lvWo), 0.45);
                             float k3d = (1.0 - d2 / rVol2) * k3dScale;
-                            float3 pContrib = (lv.lambdaHero > 0.0)
-                                ? (spectralCmfRgb(lv.lambdaHero) * (lv.thr.x * phase * k3d))
-                                : (lv.thr.xyz * (phase * k3d));
+                            float3 pContrib = (lvLambdaHero > 0.0)
+                                ? (spectralCmfRgb(lvLambdaHero) * (lvThr.x * phase * k3d))
+                                : (lvThr.xyz * (phase * k3d));
                             // Note: volumetric photon density sum(lv.thr * K_3D) / N_light already
                             // carries sigma_s * fluence (W/m^3), so integrating along dt requires
                             // only `* dt` (no duplicate sigma_s!).
-                            volRad += trCam * pContrib * dt;
+                            volRad += trCam * pContrib * (dt * cellScale);
                         }
                     }
                 }
@@ -636,68 +656,103 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
                     uint cellH = vcmCellHash(baseCell + int3(dx, dy, dz));
                     uint cStart = vcmGridCounts[VCM_GRID_SIZE + cellH];
                     uint cEnd = vcmGridCounts[VCM_GRID_SIZE + cellH + 1u];
-                    for (uint si = cStart; si < cEnd; si++)
+                    uint cellLen = cEnd - cStart;
+                    if (cellLen == 0u)
+                        continue;
+                    // Unbiased stratified cell sub-sampling (exact Horvitz-Thompson expectation)
+                    // caps worst-case dense caustic bucket walks without warp stalls or energy bias.
+                    const uint MAX_CELL_PROBES = 24u;
+                    uint probes = min(cellLen, MAX_CELL_PROBES);
+                    float cellStep = float(cellLen) / float(probes);
+                    float cellPhase = (cellLen > MAX_CELL_PROBES) ? rng.next() : 0.0;
+                    float cellScale = (cellLen > MAX_CELL_PROBES) ? cellStep : 1.0;
+
+                    for (uint pk = 0u; pk < probes; pk++)
                     {
+                        uint si = (cellLen > MAX_CELL_PROBES)
+                            ? (cStart + min(uint((float(pk) + cellPhase) * cellStep), cellLen - 1u))
+                            : (cStart + pk);
                         uint vIdx = vcmGridSorted[si];
-                        VcmLightVertex lv = vcmLoadLightVertex(vIdx);
-                        if ((lv.flags & VCM_FLAG_VOLUME) != 0u)
+                        // 16-byte header early-reject (~95% of neighbors rejected before loading full vertex).
+                        float3 lvPos;
+                        uint lvPathLen, lvFlags;
+                        vcmLoadLightVertexHeader(vIdx, lvPos, lvPathLen, lvFlags);
+                        if ((lvFlags & VCM_FLAG_VOLUME) != 0u)
                             continue;
-                        // Merged path has (lv.pathLen - 1) + (t - 1) = lv.pathLen + t - 2 segments.
-                        if (lv.pathLen + t - 2u > maxDepth)
+                        // Merged path has (lvPathLen - 1) + (t - 1) = lvPathLen + t - 2 segments.
+                        if (lvPathLen + t - 2u > maxDepth)
                             continue;
 
-                        bool isCaustic = (lv.flags & VCM_FLAG_CAUSTIC) != 0u;
+                        bool isCaustic = (lvFlags & VCM_FLAG_CAUSTIC) != 0u;
                         float r2 = isCaustic ? causticR2 : mergeR2;
-                        float3 diff = hi.p - lv.pos;
+                        float3 diff = hi.p - lvPos;
                         float dist2 = dot(diff, diff);
                         if (dist2 >= r2)
                             continue;
-                        if (dot(hi.ng, lv.ng) < 0.5)
+
+                        float4 lvThr;
+                        float lvDVCM, lvDVM, lvLambdaHero;
+                        float3 lvWo, lvNg;
+                        uint lvGuideKey;
+                        vcmLoadLightVertexForVm(vIdx, lvThr, lvDVCM, lvDVM, lvLambdaHero, lvWo, lvNg, lvGuideKey);
+                        if (dot(hi.ng, lvNg) < 0.5)
                             continue;
 
-                        float cosLight = dot(hi.n, lv.wo);
-                        float cosLightGeo = dot(hi.ng, lv.wo);
+                        float cosLight = dot(hi.n, lvWo);
+                        float cosLightGeo = dot(hi.ng, lvWo);
                         if (cosLight <= 1.0e-5 || cosLightGeo <= 1.0e-5)
                             continue;
 
-                        float3 wiL = float3(dot(lv.wo, hi.T), dot(lv.wo, hi.B), cosLight);
+                        float3 wiL = float3(dot(lvWo, hi.T), dot(lvWo, hi.B), cosLight);
                         float3 fCos = evalReflective(surf, woL, wiL);
                         if (fCos.x + fCos.y + fCos.z <= 0.0)
                             continue;
 
                         float camDirPdfW = reflectivePdf(surf, woL, wiL);
-                        float3 revWoL;
-                        Surface revSurf = vcmMakeSurface(hi, lv.wo, revWoL);
-                        float camRevPdfW = reflectivePdf(revSurf, revWoL, woL);
+                        float camRevPdfW;
+                        if (!layeredBsdfCompiled && (!transmissionCompiled || surf.transmission == 0.0))
+                        {
+                            // Fast exact reverse PDF without recomputing albedo LUTs on opaque/matte surfaces.
+                            Surface revSurf = surf;
+                            revSurf.fSel = fresnelDielectric(cosLight, surf.ior);
+                            camRevPdfW = reflectivePdf(revSurf, wiL, woL);
+                        }
+                        else
+                        {
+                            float3 revWoL;
+                            Surface revSurf = vcmMakeSurface(hi, lvWo, revWoL);
+                            camRevPdfW = reflectivePdf(revSurf, revWoL, woL);
+                        }
 
                         float vcFactor = isCaustic ? misVcCaustic : misVcWeight;
                         float etaHere = isCaustic ? etaCaustic : etaVCM;
-                        float wLight = lv.dVCM * vcFactor + lv.dVM * vcmMis(camDirPdfW);
+                        float wLight = lvDVCM * vcFactor + lvDVM * vcmMis(camDirPdfW);
                         float wCam = mis.dVCM * vcFactor + mis.dVM * vcmMis(camRevPdfW);
                         float misWeight = 1.0 / (wLight + 1.0 + wCam);
 
                         // Normalized Epanechnikov cone kernel K(d) / N_light = 2 * (1 - d^2/r^2) / etaVCM.
-                        float kernelNorm = 2.0 * (1.0 - dist2 / r2) / max(etaHere, 1.0e-8);
+                        float kernelNorm = 2.0 * (1.0 - dist2 / r2) / max(etaHere, 1.0e-8) * cellScale;
                         float3 contrib;
-                        if (lv.lambdaHero > 0.0)
+                        if (lvLambdaHero > 0.0)
                         {
                             // Continuous Hero Wavelength spectral photon merging (resolves SDS rainbows!).
-                            float fLam = spectralUpsample(fCos, lv.lambdaHero);
-                            contrib = spectralCmfRgb(lv.lambdaHero) * (lv.thr.x * (fLam / cosLightGeo) * (kernelNorm * misWeight));
+                            float fLam = spectralUpsample(fCos, lvLambdaHero);
+                            contrib = spectralCmfRgb(lvLambdaHero) * (lvThr.x * (fLam / cosLightGeo) * (kernelNorm * misWeight));
                         }
                         else
                         {
-                            contrib = lv.thr.xyz * (fCos / cosLightGeo) * (kernelNorm * misWeight);
+                            contrib = lvThr.xyz * (fCos / cosLightGeo) * (kernelNorm * misWeight);
                         }
                         vmSum += contrib;
                         if (lightingOn && depth == 0u)
                         {
-                            if (lv.pathLen == 2u && !isCaustic)
+                            if (lvPathLen == 2u && !isCaustic)
                                 vmDirect += contrib;
                             else
                                 vmIndirect += contrib;
                         }
-                        vcmRecordGuideFeedback(lv.guideKey, max(thr * contrib, float3(0.0)));
+                        if (iteration < 32u && ((pixel + pk) & 7u) == 0u)
+                            vcmRecordGuideFeedback(lvGuideKey, max(thr * contrib, float3(0.0)));
                     }
                 }
                 float3 vmContrib = clampIndirect(depth + 1u, thr * vmSum);

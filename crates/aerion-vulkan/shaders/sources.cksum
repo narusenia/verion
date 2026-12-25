@@ -36,5 +36,5 @@ shaders/include/spectral.slang 3789993134 7735
 shaders/include/stylize_core.slang 629056729 26979
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
-shaders/include/vcm_core.slang 781531114 56829
+shaders/include/vcm_core.slang 1802440832 58256
 shaders/include/wf_state.slang 408616795 4964

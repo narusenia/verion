@@ -136,7 +136,9 @@ void vcm_grid_prefix(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
             // with this iteration's new feedback in writeBase, then sum into writeBase totals.
             uint prevVal = vcmGuideHist[readBase + grp * GUIDE_BINS + lid];
             uint newVal = vcmGuideHist[writeBase + grp * GUIDE_BINS + lid];
-            uint merged = (prevVal * 7u) / 8u + newVal;
+            // Freeze converged guiding distribution after 32 warmup iterations so camera_trace
+            // skips global histogram atomics during long renders without decaying the learned map.
+            uint merged = (iter >= 32u) ? prevVal : ((prevVal * 7u) / 8u + newVal);
             // Cap per-bin weight to prevent u32 overflow over thousands of iterations.
             merged = min(merged, 0x003FFFFFu);
             vcmGuideHist[writeBase + grp * GUIDE_BINS + lid] = merged;

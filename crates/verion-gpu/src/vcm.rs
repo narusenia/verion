@@ -112,6 +112,10 @@ impl Sizes {
         let pixels = (width as usize).saturating_mul(height as usize).max(1);
         let light_paths_count = if config.light_path_count > 0 {
             config.light_path_count as usize
+        } else if pixels >= 16_384 {
+            // Decouple light subpath count from full HD pixel count (1/4x): cuts light-trace,
+            // prefix/scatter, and spatial-hash bucket occupancy by 4x with exact 1/N_light MIS.
+            (pixels / 4).max(16_384)
         } else {
             pixels
         };

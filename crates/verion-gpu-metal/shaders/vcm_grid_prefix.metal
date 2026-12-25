@@ -292,58 +292,84 @@ void blellochScan512_0(uint lid_0, uint thread* total_0, KernelContext_0 thread*
 
 #line 137
                         uint _S19 = readBase_0 + _S18 + lid_1;
+
+#line 137
+                        uint prevVal_0 = *((&kernelContext_1)->vcmGuideHist_0+_S19);
                         uint _S20 = writeBase_0 + _S18 + lid_1;
 
+#line 138
+                        uint newVal_0 = *((&kernelContext_1)->vcmGuideHist_0+_S20);
 
-                        uint _S21 = min(*((&kernelContext_1)->vcmGuideHist_0+_S19) * 7U / 8U + *((&kernelContext_1)->vcmGuideHist_0+_S20), 4194303U);
+#line 138
+                        uint merged_0;
+
+
+                        if(iter_0 >= 32U)
+                        {
+
+#line 141
+                            merged_0 = prevVal_0;
+
+#line 141
+                        }
+                        else
+                        {
+
+#line 141
+                            merged_0 = prevVal_0 * 7U / 8U + newVal_0;
+
+#line 141
+                        }
+
+                        uint _S21 = min(merged_0, 4194303U);
                         *((&kernelContext_1)->vcmGuideHist_0+_S20) = _S21;
 
                         *((&kernelContext_1)->vcmGuideHist_0+_S19) = 0U;
 
-#line 144
+#line 146
                         array<uint, int(512)> threadgroup* _S22 = (&kernelContext_1)->sdata_0;
 
                         (*_S22)[lid_1] = _S21;
 
-#line 146
+#line 148
                         uint s_0 = 128U;
                         for(;;)
                         {
 
-#line 147
+#line 149
                             if(s_0 > 0U)
                             {
                             }
                             else
                             {
 
-#line 147
+#line 149
                                 break;
                             }
                             threadgroup_barrier(mem_flags::mem_threadgroup);
                             if(lid_1 < s_0)
                             {
 
-#line 151
+#line 153
                                 (*_S22)[lid_1] = (*_S22)[lid_1] + (*(&kernelContext_1)->sdata_0)[lid_1 + s_0];
 
-#line 150
+#line 152
                             }
 
-#line 147
+#line 149
                             s_0 = s_0 >> 1U;
 
-#line 147
+#line 149
                         }
 
-#line 153
+#line 155
                         threadgroup_barrier(mem_flags::mem_threadgroup);
                         if(lid_1 == 0U)
                         {
                             *((&kernelContext_1)->vcmGuideHist_0+(writeBase_0 + 4096U + grp_0)) = (*(&kernelContext_1)->sdata_0)[int(0)];
                             *((&kernelContext_1)->vcmGuideHist_0+(readBase_0 + 4096U + grp_0)) = 0U;
 
-#line 154
+#line 156
                         }
 
 #line 130
@@ -361,7 +387,7 @@ void blellochScan512_0(uint lid_0, uint thread* total_0, KernelContext_0 thread*
 #line 72
     }
 
-#line 161
+#line 163
     return;
 }
 
