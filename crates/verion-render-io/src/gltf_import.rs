@@ -13,7 +13,7 @@ use verion_scene::{
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
-const SUPPORTED: [&str; 10] = [
+const SUPPORTED: [&str; 11] = [
     stylization_ext::NAME,
     "KHR_lights_punctual",
     "KHR_materials_transmission",
@@ -24,6 +24,7 @@ const SUPPORTED: [&str; 10] = [
     "KHR_materials_dispersion",
     "KHR_materials_anisotropy",
     "KHR_materials_iridescence",
+    "KHR_materials_volume",
 ];
 
 pub struct Import {
@@ -421,6 +422,34 @@ impl Importer<'_> {
                 .get("dispersion")
                 .and_then(|v| v.as_f64())
                 .map_or(0.0, |v| v.max(0.0) as f32);
+        }
+        if let Some(vol) = m.extension_value("KHR_materials_volume") {
+            let thickness = vol
+                .get("thicknessFactor")
+                .and_then(|v| v.as_f64())
+                .map_or(0.0, |v| v.max(0.0) as f32);
+            if thickness > 0.0 {
+                let atten_color = vol
+                    .get("attenuationColor")
+                    .and_then(|v| v.as_array())
+                    .filter(|a| a.len() >= 3)
+                    .map(|a| {
+                        [
+                            a[0].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32,
+                            a[1].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32,
+                            a[2].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32,
+                        ]
+                    })
+                    .unwrap_or([1.0; 3]);
+                let atten_dist = vol
+                    .get("attenuationDistance")
+                    .and_then(|v| v.as_f64())
+                    .map_or(f32::INFINITY, |v| v as f32);
+                if atten_dist.is_finite() && atten_dist > 1.0e-5 {
+                    base.volume_absorption = to_space(atten_color);
+                    base.volume_density = (1.0 / atten_dist).min(1.0e4);
+                }
+            }
         }
         if let Some(ir) = m.extension_value("KHR_materials_iridescence") {
             base.iridescence = ir
@@ -845,7 +874,7 @@ mod tests {
     /// One triangle: node 0 (mesh, +2 x), node 1 (camera at z = 5), node 2 (point light at y = 3).
     const JSON: &str = r#"{
       "asset": {"version": "2.0"},
-      "extensionsUsed": ["KHR_lights_punctual", "KHR_materials_volume"],
+      "extensionsUsed": ["KHR_lights_punctual", "KHR_materials_variants"],
       "scene": 0,
       "scenes": [{"nodes": [0, 1, 2]}],
       "nodes": [
@@ -949,7 +978,7 @@ mod tests {
         );
         assert_eq!(
             warnings,
-            ["extension KHR_materials_volume is not supported and was ignored"]
+            ["extension KHR_materials_variants is not supported and was ignored"]
         );
     }
 
@@ -962,7 +991,7 @@ mod tests {
             ),
         )
         .replace(
-            r#""extensionsUsed": ["KHR_lights_punctual", "KHR_materials_volume"]"#,
+            r#""extensionsUsed": ["KHR_lights_punctual", "KHR_materials_variants"]"#,
             r#""extensionsUsed": ["KHR_lights_punctual", "VERION_materials_stylization"]"#,
         )
     }
@@ -970,7 +999,7 @@ mod tests {
     #[test]
     fn imports_clearcoat() {
         let json = JSON
-            .replace("KHR_materials_volume", "KHR_materials_clearcoat")
+            .replace("KHR_materials_variants", "KHR_materials_clearcoat")
             .replace(
                 r#""roughnessFactor": 0.25}"#,
                 r#""roughnessFactor": 0.25},
@@ -987,7 +1016,7 @@ mod tests {
     #[test]
     fn imports_sheen() {
         let json = JSON
-            .replace("KHR_materials_volume", "KHR_materials_sheen")
+            .replace("KHR_materials_variants", "KHR_materials_sheen")
             .replace(
                 r#""roughnessFactor": 0.25}"#,
                 r#""roughnessFactor": 0.25},
@@ -1055,7 +1084,7 @@ mod tests {
     #[test]
     fn imports_dispersion() {
         let json = JSON
-            .replace("KHR_materials_volume", "KHR_materials_dispersion")
+            .replace("KHR_materials_variants", "KHR_materials_dispersion")
             .replace(
                 r#""roughnessFactor": 0.25}"#,
                 r#""roughnessFactor": 0.25},
@@ -1071,7 +1100,7 @@ mod tests {
     #[test]
     fn imports_iridescence() {
         let json = JSON
-            .replace("KHR_materials_volume", "KHR_materials_iridescence")
+            .replace("KHR_materials_variants", "KHR_materials_iridescence")
             .replace(
                 r#""roughnessFactor": 0.25}"#,
                 r#""roughnessFactor": 0.25},
@@ -1091,6 +1120,28 @@ mod tests {
         assert_eq!(b.iridescence_ior, 1.42);
         assert_eq!(b.iridescence_thickness_min, 180.0);
         assert_eq!(b.iridescence_thickness_max, 520.0);
+    }
+
+    #[test]
+    fn imports_volume_attenuation() {
+        let json = JSON
+            .replace("KHR_materials_variants", "KHR_materials_volume")
+            .replace(
+                r#""roughnessFactor": 0.25}"#,
+                r#""roughnessFactor": 0.25},
+                "extensions": {"KHR_materials_volume": {
+                    "thicknessFactor": 1.0,
+                    "attenuationColor": [0.2, 0.85, 0.35],
+                    "attenuationDistance": 0.25
+                }}"#,
+            );
+        let Import {
+            scene, warnings, ..
+        } = load_gltf_slice(&glb(&json, &[])).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let b = &scene.materials()[0].base;
+        assert_eq!(b.volume_absorption, [0.2, 0.85, 0.35]);
+        assert!((b.volume_density - 4.0).abs() < 1e-5);
     }
 
     #[test]

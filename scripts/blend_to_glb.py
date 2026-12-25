@@ -1,0 +1,320 @@
+"""Headless Blender script: converts a legacy Cycles or Principled `.blend` scene
+into a self-contained PBR glTF 2.0 `.glb` with textures, cameras, lights, and
+emissive-mesh equivalents for Blender AREA lights.
+
+Usage:
+  Blender --background input.blend --python scripts/blend_to_glb.py -- output.glb
+"""
+import math
+import sys
+
+import bpy
+from mathutils import Vector
+
+
+def find_image_upstream(socket, depth=0, visited=None):
+    """Walks upstream from a Color socket to find the primary TEX_IMAGE node, if any."""
+    if visited is None:
+        visited = set()
+    if depth > 12 or not socket.is_linked:
+        return None
+    link = socket.links[0]
+    node = link.from_node
+    if node in visited:
+        return None
+    visited.add(node)
+    if node.type == "TEX_IMAGE" and node.image is not None:
+        return node
+    # For Mix/RGB nodes, search color inputs in priority order
+    for inp in node.inputs:
+        if inp.type in ("RGBA", "VECTOR") and inp.is_linked:
+            found = find_image_upstream(inp, depth + 1, visited)
+            if found is not None:
+                return found
+    return None
+
+
+def eval_color_default(socket, depth=0, visited=None):
+    """Extracts a representative RGB tuple from a Color socket when no image texture is found."""
+    if visited is None:
+        visited = set()
+    if not socket.is_linked:
+        val = socket.default_value
+        return (float(val[0]), float(val[1]), float(val[2]))
+    if depth > 12:
+        return (0.5, 0.5, 0.5)
+    node = socket.links[0].from_node
+    if node in visited:
+        return (0.5, 0.5, 0.5)
+    visited.add(node)
+    if node.type == "RGB":
+        c = node.outputs[0].default_value
+        return (float(c[0]), float(c[1]), float(c[2]))
+    if node.type == "VALTORGB":
+        elems = node.color_ramp.elements
+        if elems:
+            mid = elems[len(elems) // 2].color
+            return (float(mid[0]), float(mid[1]), float(mid[2]))
+    if node.type == "MIX" and getattr(node, "data_type", "") == "RGBA":
+        # Blender 4+ Mix Color node: inputs 6 (A), 7 (B)
+        for idx in (6, 7):
+            if idx < len(node.inputs):
+                return eval_color_default(node.inputs[idx], depth + 1, visited)
+    for inp in node.inputs:
+        if inp.type == "RGBA":
+            return eval_color_default(inp, depth + 1, visited)
+    return (0.5, 0.5, 0.5)
+
+
+def collect_shaders(node, out_list, visited=None, depth=0):
+    """Collects all BSDF / EMISSION nodes feeding `node`, descending into Node Groups."""
+    if visited is None:
+        visited = set()
+    if node is None or node in visited or depth > 16:
+        return
+    visited.add(node)
+    if node.type in (
+        "BSDF_PRINCIPLED",
+        "BSDF_DIFFUSE",
+        "BSDF_GLOSSY",
+        "BSDF_GLASS",
+        "BSDF_REFRACTION",
+        "BSDF_TRANSPARENT",
+        "EMISSION",
+    ):
+        out_list.append(node)
+        return
+    if node.type == "GROUP" and node.node_tree is not None:
+        for gn in node.node_tree.nodes:
+            if gn.type == "GROUP_OUTPUT":
+                for inp in gn.inputs:
+                    if inp.is_linked:
+                        collect_shaders(inp.links[0].from_node, out_list, visited, depth + 1)
+                return
+    for inp in node.inputs:
+        if inp.is_linked:
+            collect_shaders(inp.links[0].from_node, out_list, visited, depth + 1)
+
+
+def convert_legacy_material(mat):
+    """Converts a non-Principled Cycles material into a glTF-exportable Principled BSDF."""
+    if not mat.use_nodes or mat.node_tree is None:
+        return
+    nt = mat.node_tree
+    out_node = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None)
+    if out_node is None:
+        out_node = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+    if out_node is None or not out_node.inputs["Surface"].is_linked:
+        return
+    root = out_node.inputs["Surface"].links[0].from_node
+    if root.type == "BSDF_PRINCIPLED":
+        return
+
+    shaders = []
+    collect_shaders(root, shaders)
+    if not shaders:
+        return
+    if any(n.type == "BSDF_PRINCIPLED" for n in shaders):
+        return
+
+    base_color = (0.65, 0.65, 0.65)
+    base_img = None
+    roughness = 0.72
+    metallic = 0.0
+    transmission = 0.0
+    ior = 1.45
+    alpha = 1.0
+    emission = None
+    emission_strength = 0.0
+
+    diff_nodes = [n for n in shaders if n.type == "BSDF_DIFFUSE"]
+    gloss_nodes = [n for n in shaders if n.type == "BSDF_GLOSSY"]
+    glass_nodes = [n for n in shaders if n.type in ("BSDF_GLASS", "BSDF_REFRACTION")]
+    transp_nodes = [n for n in shaders if n.type == "BSDF_TRANSPARENT"]
+    em_nodes = [n for n in shaders if n.type == "EMISSION"]
+
+    # Pure emissive lamps/panels
+    if em_nodes and not diff_nodes and not gloss_nodes and not glass_nodes:
+        en = em_nodes[0]
+        emission = eval_color_default(en.inputs["Color"])
+        emission_strength = float(en.inputs["Strength"].default_value)
+        base_color = (0.0, 0.0, 0.0)
+        roughness = 1.0
+    else:
+        if diff_nodes:
+            dn = diff_nodes[0]
+            base_img = find_image_upstream(dn.inputs["Color"])
+            base_color = eval_color_default(dn.inputs["Color"])
+            roughness = max(0.35, float(dn.inputs["Roughness"].default_value) if "Roughness" in dn.inputs else 0.7)
+            if gloss_nodes:
+                gn = gloss_nodes[0]
+                g_rough = float(gn.inputs["Roughness"].default_value)
+                roughness = max(0.18, min(0.85, 0.55 * roughness + 0.45 * g_rough))
+        elif gloss_nodes:
+            gn = gloss_nodes[0]
+            base_img = find_image_upstream(gn.inputs["Color"])
+            base_color = eval_color_default(gn.inputs["Color"])
+            roughness = float(gn.inputs["Roughness"].default_value)
+            metallic = 0.92
+        elif glass_nodes:
+            gn = glass_nodes[0]
+            base_color = eval_color_default(gn.inputs["Color"])
+            roughness = float(gn.inputs["Roughness"].default_value)
+            ior = float(gn.inputs["IOR"].default_value)
+            transmission = 0.95
+        elif transp_nodes:
+            base_color = eval_color_default(transp_nodes[0].inputs["Color"])
+            alpha = 0.08
+            roughness = 0.05
+
+        if glass_nodes and transp_nodes:
+            # Thin architectural window glass (Cycles often mixes Glass + Transparent so sunlight passes through)
+            transmission = 0.96
+            ior = 1.02
+            roughness = 0.02
+
+        if em_nodes:
+            en = em_nodes[0]
+            emission = eval_color_default(en.inputs["Color"])
+            emission_strength = float(en.inputs["Strength"].default_value)
+
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (out_node.location.x - 320, out_node.location.y)
+    bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
+    bsdf.inputs["Roughness"].default_value = max(0.0, min(1.0, roughness))
+    bsdf.inputs["Metallic"].default_value = metallic
+    if "IOR" in bsdf.inputs:
+        bsdf.inputs["IOR"].default_value = ior
+    if "Transmission Weight" in bsdf.inputs:
+        bsdf.inputs["Transmission Weight"].default_value = transmission
+    elif "Transmission" in bsdf.inputs:
+        bsdf.inputs["Transmission"].default_value = transmission
+    if "Alpha" in bsdf.inputs:
+        bsdf.inputs["Alpha"].default_value = alpha
+    if emission is not None and emission_strength > 0.0:
+        if "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
+            bsdf.inputs["Emission Strength"].default_value = emission_strength
+        elif "Emission" in bsdf.inputs:
+            bsdf.inputs["Emission"].default_value = (*emission, 1.0)
+
+    if base_img is not None and base_img.image is not None:
+        # Create a fresh TEX_IMAGE in this material's own node tree (handles images inside Node Groups!)
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = base_img.image
+        tex.location = (bsdf.location.x - 320, bsdf.location.y)
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+
+    # Reconnect surface output
+    for l in list(out_node.inputs["Surface"].links):
+        nt.links.remove(l)
+    nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+
+
+def convert_area_lights_to_meshes():
+    """glTF KHR_lights_punctual only supports Point/Spot/Directional; convert visible non-portal
+    AREA lights into soft emissive quad meshes, and normalize oversized Cycles energies."""
+    area_objs = [
+        o
+        for o in list(bpy.data.objects)
+        if o.type == "LIGHT"
+        and o.data.type == "AREA"
+        and not o.hide_render
+        and not o.hide_viewport
+        and not getattr(o.data.cycles, "is_portal", False)
+    ]
+    for obj in area_objs:
+        light = obj.data
+        sx = float(getattr(light, "size", 1.0))
+        sy = float(getattr(light, "size_y", sx)) if getattr(light, "shape", "SQUARE") == "RECTANGLE" else sx
+        area = max(sx * sy, 1e-4)
+        # Convert Cycles watts to linear emission radiance (W / (m^2 * pi)), softly capped
+        # so uncalibrated legacy Cycles window-fill panels do not cause extreme fireflies.
+        radiance = float(light.energy) / (area * math.pi)
+        if radiance < 0.05:
+            continue
+        # Skip huge high-energy floating interior/exterior fill cards that obscure camera view
+        if float(light.energy) > 500.0:
+            obj.hide_render = True
+            continue
+        radiance = min(radiance, 25.0)
+
+        hx, hy = sx * 0.5, sy * 0.5
+        mesh = bpy.data.meshes.new(f"{obj.name}_emissive_mesh")
+        mesh.from_pydata([(-hx, -hy, 0.0), (hx, -hy, 0.0), (hx, hy, 0.0), (-hx, hy, 0.0)], [], [(0, 1, 2, 3)])
+        mesh.update()
+
+        mat = bpy.data.materials.new(f"{obj.name}_emissive_mat")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+        bsdf.inputs["Base Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+        bsdf.inputs["Roughness"].default_value = 1.0
+        col = tuple(float(c) for c in light.color)
+        bsdf.inputs["Emission Color"].default_value = (*col, 1.0)
+        bsdf.inputs["Emission Strength"].default_value = radiance
+        mesh.materials.append(mat)
+
+        new_obj = bpy.data.objects.new(f"{obj.name}_panel", mesh)
+        new_obj.matrix_world = obj.matrix_world.copy()
+        bpy.context.scene.collection.objects.link(new_obj)
+
+
+def normalize_punctual_lights():
+    """Ensures SUN lights have realistic physical intensity (~4.5) in glTF."""
+    for obj in list(bpy.data.objects):
+        if obj.type != "LIGHT" or obj.hide_render:
+            continue
+        if obj.data.type == "SUN" and obj.data.energy < 2.5:
+            obj.data.energy = 4.5
+            obj.data.color = (1.0, 0.94, 0.84)
+
+
+def main():
+    argv = sys.argv
+    if "--" not in argv or len(argv) <= argv.index("--") + 1:
+        raise SystemExit("Usage: blender --background in.blend --python scripts/blend_to_glb.py -- out.glb")
+    out_path = argv[argv.index("--") + 1]
+
+    # Make all linked library datablocks local so material conversions apply cleanly.
+    bpy.ops.object.make_local(type="ALL")
+    for mat in list(bpy.data.materials):
+        if mat.library is not None:
+            mat.make_local()
+
+    converted = 0
+    for mat in list(bpy.data.materials):
+        before = mat.use_nodes and mat.node_tree is not None and any(
+            n.type == "BSDF_PRINCIPLED" for n in mat.node_tree.nodes
+        )
+        convert_legacy_material(mat)
+        after = mat.use_nodes and mat.node_tree is not None and any(
+            n.type == "BSDF_PRINCIPLED" for n in mat.node_tree.nodes
+        )
+        if after and not before:
+            converted += 1
+
+    convert_area_lights_to_meshes()
+    normalize_punctual_lights()
+    print(f"Converted {converted} legacy Cycles materials to Principled BSDF")
+
+    # Export self-contained GLB (apply modifiers, include cameras & punctual lights, pack images).
+    bpy.ops.export_scene.gltf(
+        filepath=out_path,
+        export_format="GLB",
+        export_apply=True,
+        export_cameras=True,
+        export_lights=True,
+        export_materials="EXPORT",
+        export_image_format="AUTO",
+        export_texcoords=True,
+        export_normals=True,
+        export_tangents=False,
+        export_yup=True,
+        use_renderable=True,
+    )
+    print(f"Exported {out_path}")
+
+
+if __name__ == "__main__":
+    main()

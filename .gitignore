@@ -1,5 +1,7 @@
 /target
 .DS_Store
-# Real-world HDRIs are fetched by scripts/fetch_hdri.sh
+# Real-world HDRIs and external benchmark scenes are fetched on demand
 assets/hdri/real/
+scenes/external/*
+!scenes/external/SOURCES.md
 __pycache__/

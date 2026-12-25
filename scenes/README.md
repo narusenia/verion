@@ -25,3 +25,7 @@ sky), `sunset` (low warm sun), `overcast` (sky gradient, no sun), `softbox` (one
 
 Four real-world HDRIs (Poly Haven, CC0) are fetched on demand, not committed: run `scripts/fetch_hdri.sh`, then use
 `assets/hdri/real/*.hdr`. Sources, authors and the license check are in `assets/hdri/SOURCES.md`.
+
+Complex real-world benchmark scenes (Blender Official Classroom, Khronos Sponza, A Beautiful Game, Dragon
+Attenuation, Mosquito in Amber) are also fetched on demand, not committed: run `scripts/fetch_scenes.sh`, then
+open `scenes/external/*`. Sources and licenses are in `scenes/external/SOURCES.md`.
