@@ -18,7 +18,7 @@ pub struct Material {
 
 ### Complete `BaseBsdf` Parameter Reference
 
-Each `BaseBsdf` packs into `MATERIAL_WORDS = 36` consecutive `f32` words (`144` bytes) in the GPU `materials` structured buffer (`crates/verion-gpu/src/pack.rs::pack_materials`). Texture indices are stored as `slot + 1.0` (`0.0` = no texture).
+Each `BaseBsdf` packs into `MATERIAL_WORDS = 56` consecutive `f32` words (`224` bytes) in the GPU `materials` structured buffer (`crates/verion-gpu/src/pack.rs::pack_materials`). Texture indices are stored as `slot + 1.0` (`0.0` = no texture).
 
 | Rust Field (`BaseBsdf`) | Type | Valid Range | Default | Physical Meaning | GPU Slot (`materials[mi + ...]`) |
 |---|---|---|---|---|---|
@@ -47,14 +47,17 @@ Each `BaseBsdf` packs into `MATERIAL_WORDS = 36` consecutive `f32` words (`144` 
 | `anisotropy` | `f32` | `[0, 1]` | `0.0` | Brushed-metal / directional microfacet anisotropy strength (`KHR_materials_anisotropy`); stretches $\alpha_x$ toward `1.0` along the tangent axis | `32` |
 | `anisotropy_rotation` | `f32` | `(-∞, ∞)` (radians) | `0.0` | Counter-clockwise rotation of the anisotropy tangent direction around the shading normal | `33` |
 | `anisotropy_texture` | `Option<ImageId>` | `0..1024` slots | `None` | glTF packed anisotropy map: RG encodes tangent-space direction (`2*rg - 1`), B multiplies `anisotropy` strength | `34` (`slot + 1`, `0` = none) |
-| `use_vertex_color` / `base_color_uv_set` | `bool` / `u8` | Bitmask (`matFlags`) | `false` / `0` | Packed in word `35`: bit `0` multiplies `base_color` by mesh `COLOR_0`; bit `1` samples `base_color_texture` from `UV1` (`TEXCOORD_1`) | `35` (`asfloat(flags)`) |
+| `use_vertex_color` / `base_color_uv_set` / `transparent_shadows` / `is_hair` | bitmask (`matFlags`) | Bits `0..=3` | `0` | Word `35`: bit `0` multiplies `base_color` by `COLOR_0`; bit `1` samples `base_color_texture` from `UV1`; bit `2` enables colored Fresnel Transparent Shadows on transmissive panes; bit `3` selects the Chiang (2016) Hair BSDF | `35` (`asfloat(flags)`) |
 | `clearcoat_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Red channel (`x`) multiplies `clearcoat` (`KHR_materials_clearcoat`) | `36` (`slot + 1`, `0` = none) |
 | `clearcoat_roughness_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Green channel (`y`) multiplies `clearcoat_roughness` | `37` (`slot + 1`, `0` = none) |
 | `sheen_color_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Linear RGB multiplies `sheen_color` (`KHR_materials_sheen`) | `38` (`slot + 1`, `0` = none) |
 | `sheen_roughness_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Alpha/red channel multiplies `sheen_roughness` | `39` (`slot + 1`, `0` = none) |
 | `transmission_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Red channel (`x`) multiplies `transmission` (`KHR_materials_transmission`) | `40` (`slot + 1`, `0` = none) |
 | `subsurface_texture` | `Option<ImageId>` | `0..1024` slots | `None` | Red channel (`x`) multiplies `subsurface` weight | `41` (`slot + 1`, `0` = none) |
-| *(padding)* | `f32[2]` | `0.0` | `0.0` | 16-byte alignment padding (`MATERIAL_WORDS = 44`) | `42..=43` |
+| `iridescence` / `iridescence_ior` / `iridescence_thickness_{min,max}` / textures | `f32`, `Option<ImageId>` | Belcour & Barla (2017) | `0.0`, `1.3`, `100..400 nm` | Thin-film interference (`KHR_materials_iridescence`) | `42..=47` |
+| `occlusion_texture` / `occlusion_strength` | `Option<ImageId>`, `f32` | `[0, 1]` | `None`, `1.0` | glTF 2.0 `occlusionTexture` (modulates indirect diffuse illumination at `depth >= 1`) | `48..=49` |
+| `shader_graph` | `Option<ShaderGraph>` | Bytecode slice in `sceneExt` | `None` | Relative word offset (`50`) and instruction count (`51`, max `64`) in `sceneExt` (`params[118]`) | `50..=51` (`asfloat(u32)`) |
+| `hair_melanin` / `hair_melanin_redness` / `hair_radial_roughness` / `hair_coat` | `f32[4]` | `[0, 1]` (`beta_n >= 0.02`) | `0.0`, `0.5`, `0.3`, `0.0` | Chiang et al. (2016) Hair BSDF melanin/pheomelanin absorption, azimuthal roughness, and cuticle coat | `52..=55` |
 
 ---
 
@@ -247,6 +250,29 @@ Both engines clamp grazing bent normals (`if dot(n, wo) < 0.05`, bend `n` toward
 - **Volume Subgraph Extraction (`extract_volume`)**: Extracts `PrincipledVolume`, `VolumeAbsorption`, `VolumeScatter`, `MixShader`, and `AddShader`. Dense Surface + Volume shaders (`density > 0.5`, translucent/transmissive surface) wire into `volume_absorption` and `volume_density` with tinted water surface parameters (`opacity` clamped to `[0.22, 0.42]`).
 
 ### UDIM Tile Sets (`materials.py::udim_index`, `atlas_uvs`)
+
+---
+
+## 7. Production Rendering Extensions (Volumes, Hair, Subdivision & GPU Shader Graph)
+
+### 7.1 Ray Visibility, Holdout, Shadow Catcher & Transparent Shadows
+- **Per-instance ray visibility (`instance_flags`)**: Hardware TLAS masks (`VISIBLE_CAMERA`, `VISIBLE_DIFFUSE`, `VISIBLE_GLOSSY`, `VISIBLE_TRANSMISSION`, `VISIBLE_SHADOW`) plus matte flags (`HOLDOUT`, `SHADOW_CATCHER`), importable via glTF `node.extras.verion_*` and exported by `scripts/blend_to_glb.py`.
+- **Shadow Catcher (`SHADOW_CATCHER`)**: Composites direct/HDRI shadow attenuation ratio onto the background plate on primary hits while remaining physically active for indirect GI bounces (`depth >= 1`).
+- **Colored Transparent Shadows (`BaseBsdf::transparent_shadows`)**: Evaluates colored Fresnel transmittance through transmissive glass panes along NEE shadow rays (`shadowTransmittance`) in both Megakernel and Wavefront (`wf_shadow`).
+
+### 7.2 Heterogeneous 3D Volumes (`VolumeGrid`, `shaders/include/volume.slang`)
+- **Scene IR & I/O**: `VolumeGrid` (`verion-scene/src/volume.rs`) stores 3D extinction density, optional linear RGB emission (with Planckian `blackbody_rgb`), single-scattering albedo, Henyey–Greenstein anisotropy `g`, and world AABB. `verion-render-io/src/volume_io.rs` loads native `.vvol` files and uncompressed NanoVDB (`NanoVDB0` Float32) `.nvdb` files, and glTF `scene.extras.verion_volumes` supports file or procedural cloud/plume/homogeneous grids.
+- **Unbiased Transport**: `verion-gpu/src/volume.rs` builds a conservative `+-1`-voxel-padded coarse `<= 16^3` DDA majorant macro-grid packed into `sceneExt`. `volume.slang` performs 3D DDA traversal with **Woodcock Delta Tracking** (free-flight + unbiased `L_e / sigma_maj` volumetric emission), **Ratio Tracking** (Novák et al. 2014) for volumetric shadows, exact **Henyey–Greenstein** phase sampling/evaluation, and **Volumetric NEE** via the SAOH Light Tree + Distant Lights + Environment Map. Compiled out completely via `volumesCompiled` when unused.
+
+### 7.3 Hair Curves (`CurveSet`), Chiang (2016) Hair BSDF & Subdivision / Displacement
+- **Hair Geometry (`verion-scene/src/curve.rs`)**: `CurveSet` tessellates Catmull–Rom cubic strands with parallel-transported frames into tapered tubes whose UV `+V` derivative (`dP/dv`) encodes the exact 3D fiber tangent `T`.
+- **Chiang et al. (2016) Hair BSDF (`shaders/include/hair_bsdf.slang`)**: Full 4-lobe spherical fiber scattering (`R`, `TT`, `TRT`, and infinite internal bounce `TR^2T+` for exact 1.0 white-furnace energy conservation), supporting both physical eumelanin/pheomelanin absorption (`hair_melanin`, `hair_melanin_redness`) and direct color parameterization, cuticle scale tilt (`2°`), analytic inverse-CDF importance sampling, and Light Tree NEE.
+- **Subdivision & True Displacement (`verion-scene/src/subdiv.rs`)**: Exact **Catmull–Clark** quad subdivision (`subdivide_catmull_clark`), **Loop** triangle subdivision (`subdivide_loop`) with boundary crease preservation, and true geometric vertex displacement (`displace_mesh`, `displace_mesh_image`) with smooth normal recomputation (also triggerable via glTF `node.extras.verion_subdiv`).
+
+### 7.4 GPU Procedural Shader Node Graph VM (`ShaderGraph`, `shaders/include/shader_graph.slang`)
+- Compact 16-register (`float4`) fixed 8-word bytecode VM stored in `sceneExt` and compiled out via `shaderGraphCompiled` on scenes without procedural graphs.
+- Supported ops: `TexCoord` (`WorldPos`, `ObjectPos`, `Uv0`, `Normal`, `Incoming`), `Mapping`, `Const`, `Noise3D` (fBm + domain warping), `Voronoi3D` (`F1`, `SmoothF1`, `DistanceToEdge`), `Wave` (bands/rings), `Checker`, `ColorRamp`, `Mix`, `Math`, `Fresnel`, `LightPath` (`isCameraRay`, `isDiffuseRay`, `isGlossyRay`, `isTransmissionRay`), `BumpNoise` (3D central finite-difference tangent-plane normal perturbation), and `Output` (`BaseColor`, `Roughness`, `Metallic`, `Emission`).
+- Importable via glTF `material.extras.verion_shader_graph` (presets or custom op graphs) and exported from Cycles procedural chains by `scripts/blend_to_glb.py`.
 
 Verion supports UDIM textures transparently without requiring tiled hardware texture arrays in shaders:
 1. `udim_layout` inspects `ShaderNodeTexImage` nodes with `image.source == "TILED"`, mapping each tile number $N$ to grid cell `(col, row) = ((N - 1001) % 10, (N - 1001) // 10)` and computing grid extents `(cols, rows)`.

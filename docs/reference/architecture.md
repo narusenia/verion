@@ -50,16 +50,18 @@ flowchart LR
 | **GPU Backends** | Metal (`verion-gpu-metal`), Vulkan (`verion-gpu-vulkan`) | Metal (`verion-gpu-metal`), Vulkan (`verion-gpu-vulkan`) | Metal (`aerion-metal`), Vulkan (`aerion-vulkan`); Render Graph & scene core (`aerion-core`) are API-independent |
 | **Stylization Reuse** | Shared GPU `stylize_ambient`, `stylize`, `postprocess` | Shared GPU `stylize_ambient`, `stylize`, `postprocess` | Shared GPU `stylize_ambient`, `stylize`, `postprocess` |
 
-### Megakernel vs. Wavefront Execution
+### Megakernel, Wavefront & Verion RT (VCM) Execution
 
-Both Verion integrators include `shaders/include/pt_core.slang` and execute the exact same `generatePathFor`, `traceClosest`, `shadePath`, and `finishPath` functions with identical PCG random streams:
+Both path-tracing integrators include `shaders/include/pt_core.slang` and execute the exact same `generatePathFor`, `tracePrimary`/`traceBounce`, `shadePathCoreGuided`, and `finishPath` functions with identical PCG / Cranley–Patterson R2 QMC streams, unified **SAOH Spatial Light Tree** (`crates/verion-gpu/src/light_tree.rs`, Conty Estevez & Kulla 2018), and optional **GPU Online Spatial-Hash Path Guiding** (`crates/verion-gpu/src/guiding.rs`, `shaders/guide_resolve.slang`, unbiased defensive 50/50 BSDF+Guiding MIS):
 
 - **Megakernel (`Integrator::Megakernel`, default)**: Dispatches `[8, 8, 1]` compute threads over `(width, height)`. Each thread runs `params[35]` consecutive samples per pixel, looping up to `params[7]` (`max_depth`, default `8`, hard cap `32`) bounces in registers.
-- **Wavefront (`Integrator::Wavefront`)**: Splits each sample and bounce depth into four stages using structure-of-arrays (SoA) path state (`WF_BASE = 16` words per path, plus `WF_SPLIT = 17` words when `LightingAovs` are active):
+- **Wavefront (`Integrator::Wavefront`)**: Splits each sample and bounce depth into up to five stages using structure-of-arrays (SoA) path state (`WF_BASE = 20` words per path, plus `WF_SPLIT = 17` words when `LightingAovs` are active):
   1. `wf_select` (`[8, 8, 1]`): Under adaptive sampling (`params[32] != 0`), appends unconverged pixels (`pixelActive`) to the depth-0 queue (`counts[0]`).
-  2. `wf_args` (`[1, 1, 1]`): Computes indirect compute dispatch counts `(counts[d] + 63) / 64` for depth `d` on the GPU with zero CPU synchronization.
-  3. `wf_extend` (`[64, 1, 1]`): Traces closest-hit `RayQuery` intersections for all live paths at depth `d`, writing 4-word hit records (`hit`, `inst`, `prim`, `t`).
-  4. `wf_shade` (`[64, 1, 1]`): Evaluates materials, inline shadow rays, and next bounce directions; compacts surviving paths into `queueOut` (`counts[d + 1]`) or calls `finishPath`.
+  2. `wf_args` (`[1, 1, 1]`): Computes indirect compute dispatch counts `(counts[d] + 63) / 64` for depth `d` (and for deferred shadow rays) on the GPU with zero CPU synchronization.
+  3. `wf_extend` (`[64, 1, 1]`): Traces closest-hit `RayQuery` intersections for all live paths at depth `d`, writing 5-word hit records (`inst`, `prim`, `t`, `bary.xy`).
+  4. `wf_shade` (`[64, 1, 1]`): Evaluates materials, SAOH Light Tree NEE, optional Path Guiding, heterogeneous volumes, Chiang Hair BSDF, and GPU Procedural Shader Graphs; emits deferred shadow rays into `shadowQueue` when `deferredShadowCompiled` is active (zero inline `RayQuery` register overhead) and compacts surviving paths into `queueOut` (`counts[d + 1]`).
+  5. `wf_shadow` (`[64, 1, 1]`): Ultra-lean deferred NEE shadow ray kernel (`shadowTransmittance`, supporting alpha cutouts and colored transparent glass shadows) running at maximum RT occupancy whenever `!restir && !nrc && !sss && !lighting && !has_shadow_catcher && volume_count == 0`.
+- **Verion RT (`Integrator::Vcm`)**: Bidirectional Vertex Connection and Merging + Hero Wavelength Spectral Transport (`vcm_light_trace.slang`, `vcm_grid_prefix.slang`, `vcm_camera_trace.slang`), featuring 1/4 light-path count decoupling at HD resolutions with exact `1 / N_light` MIS scaling, 16-byte header early-reject for photon hash cells, unbiased Horvitz–Thompson stratified cell sub-sampling (`MAX_CELL_PROBES = 24`), and converged guiding-histogram freezing after 32 iterations.
 
 ---
 
@@ -158,7 +160,9 @@ All path-tracing front ends program exclusively against the traits in `crates/ve
 | `set_camera(&mut self, cam)` | Replaces `pack::View` without touching acceleration structures or geometry buffers. |
 | `set_multiscatter(&mut self, on)` | Toggles GGX/dielectric multiple-scattering energy compensation (`params[29]`, default `true`). |
 | `set_path_config(&mut self, config)` | Sets `PathConfig { max_depth: 8, rr_start_depth: 2, indirect_clamp: 0.0 }` (`max_depth` clamped to `1..=32`). Non-zero `indirect_clamp` is biased and rejected in Reference mode. |
-| `set_integrator(&mut self, integrator)` | Selects `Integrator::Megakernel` (default) or `Integrator::Wavefront`. |
+| `set_guiding(&mut self, on)` | Enables unbiased GPU online spatial-hash path guiding (`guide_resolve.slang`, 16,384 cells × 8×8 equal-area octahedral bins, defensive 50/50 BSDF + Guiding MIS; allowed in Reference mode). |
+| `set_vcm_config(&mut self, config)` | Configures `Integrator::Vcm` (light path ratio, photon merge radius/alpha, caustic guiding). |
+| `set_integrator(&mut self, integrator)` | Selects `Integrator::Megakernel` (default), `Integrator::Wavefront`, or `Integrator::Vcm`. |
 | `set_stage_timing(&mut self, on)` | Wavefront only: separates extend and shade GPU timing into `Accumulation::stage_seconds()`. |
 | `set_adaptive(&mut self, adaptive)` | Enables `Option<Adaptive>` (`threshold: 0.02`, `min_spp: 16`) for subsequent accumulations. |
 | `set_restir(&mut self, restir)` | Enables `Option<Restir>` (`di: true, gi: false, candidates: 4, history: 4, spatial_radius: 6, spatial_samples: 2`). Must be `None` in Reference mode. |
@@ -207,14 +211,22 @@ Provides readback and telemetry for one render target:
 
 ### Pipeline Specialization Constants
 
-To prevent unused feature paths from inflating shader register pressure and hurting GPU occupancy, `shaders/include/pt_core.slang` declares four `[SpecializationConstant]` booleans:
+To prevent unused feature paths from inflating shader register pressure and hurting GPU occupancy, `shaders/include/pt_core.slang` declares ten `[SpecializationConstant]` booleans (`PipelineSpec`, keyed by `u16`):
 
 | Constant Name | Metal Function Constant | SPIR-V Spec Constant ID | Effect when `false` |
 |---|---|---|---|
 | `restirCompiled` | `[[function_constant(0)]]` | `0` | Compiles out ReSTIR DI/GI reservoir resampling and G-Buffer writes |
 | `nrcCompiled` | `[[function_constant(1)]]` | `1` | Compiles out NRC hash-grid/MLP query and `depth == 1` path termination |
 | `sssCompiled` | `[[function_constant(2)]]` | `2` | Compiles out Random-Walk SSS and Beer-Lambert water probing when the scene has no material with `subsurface > 0` or `volume_density > 0` |
-| `lightingCompiled` | `[[function_constant(3)]]` | `3` | Compiles out the 15-register `LightingAovs` lobe split, visibility counters, and per-light slot writes in Physical / Reference mode |
+| `lightingCompiled` | `[[function_constant(3)]]` | `3` | Compiles out the `LightingAovs` lobe split, visibility counters, and per-light slot writes in Physical / Reference mode |
+| `transmissionCompiled` | `[[function_constant(4)]]` | `4` | Compiles out rough dielectric refraction, Walter BTDF NEE, and spectral dispersion when no material has `transmission > 0` or `dispersion > 0` |
+| `layeredBsdfCompiled` | `[[function_constant(5)]]` | `5` | Compiles out clearcoat, Charlie sheen, thin-film iridescence, anisotropic GGX, and Chiang (2016) Hair BSDF when unused |
+| `alphaCompiled` | `[[function_constant(6)]]` | `6` | Compiles out stochastic opacity lookups and transparent shadow loops when all materials are opaque |
+| `deferredShadowCompiled` | `[[function_constant(7)]]` | `7` | Emits deferred NEE shadow rays from `wf_shade` into `wf_shadow` (zero `RayQuery` register pressure in `wf_shade`) |
+| `volumesCompiled` | `[[function_constant(8)]]` | `8` | Compiles out heterogeneous 3D volume DDA Woodcock Delta Tracking and Ratio Tracking when `volume_count == 0` |
+| `shaderGraphCompiled` | `[[function_constant(9)]]` | `9` | Compiles out the GPU Procedural Shader Node Graph VM (`shader_graph.slang`) when no material attaches a `ShaderGraph` |
+
+The shared `sceneExt` storage buffer (Metal buffer `21` in `pathtrace` / `28` in `wf_shade`; Vulkan binding `20` / `27`) carries both heterogeneous 3D volume headers + padded conservative 16³ DDA majorant grids (`params[116..117]`) and compiled per-material procedural shader graph bytecode (`params[118..119]`).
 
 ### Metal vs. Vulkan Backend Parity
 

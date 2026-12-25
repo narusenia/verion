@@ -228,13 +228,16 @@ cargo run --release -p verion-viewer -- scenes/cornell_box.gltf --aerion --width
 | `--working-space <SPACE>` | `rec709` \| `acescg` | `rec709` | Linear rendering working primaries. |
 | `--output-space <SPACE>` | `rec709` \| `acescg` | Working space | Linear primaries written to the output EXR. |
 | `--lighting-aovs` | flag | `false` | Writes `DirectDiffuse`, `IndirectDiffuse`, `Specular`, `Transmission`, `Emission`, `Visibility` EXR channels (~260 B/px GPU memory). |
-| `--integrator <KIND>` | `megakernel` \| `wavefront` | `megakernel` | Path tracer kernel form. |
+| `--integrator <KIND>` | `megakernel` \| `wavefront` \| `vcm` | `megakernel` | Path tracer (`megakernel`/`wavefront`) or Verion RT bidirectional VCM (`vcm`). |
+| `--guiding` | flag | `false` | Enables unbiased GPU online spatial-hash path guiding (defensive 50/50 BSDF + Guiding MIS). |
 | `--stage-timing` | flag | `false` | Splits `extend_s` / `shade_s` in `--metrics` (wavefront only). |
 | `--max-depth <N>` | `u32` (`1..=32`) | `8` | Maximum path bounce depth. |
 | `--rr-start <N>` | `u32` | `2` | Bounce depth where Russian roulette starts. |
 | `--indirect-clamp <F>` | `f32` (`>= 0`) | `0.0` | Indirect radiance clamp (`0` = off; rejected in `reference` mode). |
 | `--no-multiscatter` | flag | `false` | Disables GGX multiple-scattering energy compensation. |
 | `--metrics <PATH>` | `Option<PathBuf>` | `None` | Writes detailed JSON timing, memory, and sample-count metrics. |
+| `--progressive-dir <DIR>` | `Option<PathBuf>` | `None` | Dumps AgX-tonemapped progressive `.ppm` snapshots + `timeline.json` with exact GPU timestamps during rendering. |
+| `--progressive-budget <SEC>` | `Option<f64>` | `None` | Stops progressive capture once accumulated GPU time reaches `<SEC>` seconds. |
 
 #### Post-Process & Color Grading (Requires `--mode stylized`)
 | Flag | Type | Default | Description |
