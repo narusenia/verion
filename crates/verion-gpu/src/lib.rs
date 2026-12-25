@@ -5,9 +5,11 @@
 pub mod pack;
 pub mod readback;
 pub mod stylize;
+pub mod vcm;
 pub mod wavefront;
 
 pub use stylize::PostGrade;
+pub use vcm::VcmConfig;
 use verion_scene::{Camera, Changes, LIGHT_SLOTS, Scene};
 
 /// A ray-tracing path tracer on one GPU API.
@@ -34,6 +36,8 @@ pub trait RayTracingBackend: Sized {
     fn set_multiscatter(&mut self, on: bool);
     /// Path bounce depth, Russian roulette start depth, and indirect radiance clamp.
     fn set_path_config(&mut self, _config: PathConfig) {}
+    /// Configuration for `Integrator::Vcm` (ADR-0031).
+    fn set_vcm_config(&mut self, _config: VcmConfig) {}
     /// Pixel crop region `[origin_x, origin_y]` within full frame `[full_width, full_height]`.
     /// When `full_size` is `[0, 0]`, the accumulation size itself is the full frame.
     fn set_region(&mut self, _origin: [u32; 2], _full_size: [u32; 2]) {}
@@ -172,7 +176,7 @@ pub trait Accumulation {
     fn active_pixels(&self) -> usize;
 }
 
-/// Which form of the path tracer `RayTracingBackend::accumulate` runs. Both give the same image.
+/// Which form of the path tracer `RayTracingBackend::accumulate` runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Integrator {
     /// One thread runs a whole path.
@@ -180,6 +184,8 @@ pub enum Integrator {
     Megakernel,
     /// One kernel per stage and bounce, with path queues in between (REQ-GPU-005).
     Wavefront,
+    /// Bidirectional Vertex Connection and Merging + Hero Wavelength spectral transport (ADR-0031).
+    Vcm,
 }
 
 /// Per-pixel adaptive sampling (REQ-ACC-007): a pixel stops taking samples once it has `min_spp`

@@ -35,4 +35,5 @@ shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/stylize_core.slang 629056729 26979
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
+shaders/include/vcm_core.slang 3435165490 52788
 shaders/include/wf_state.slang 3922508815 4131

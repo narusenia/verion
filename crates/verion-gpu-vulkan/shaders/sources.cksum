@@ -12,6 +12,11 @@ shaders/postprocess.slang 3208054739 26072
 shaders/restir_reproject.slang 788603052 3063
 shaders/stylize_ambient.slang 1084414754 2524
 shaders/stylize.slang 3947364431 4048
+shaders/vcm_camera_trace.slang 1252483369 26321
+shaders/vcm_grid_prefix.slang 3547868959 6374
+shaders/vcm_grid_scatter.slang 3964562020 1690
+shaders/vcm_light_trace.slang 2757061425 10244
+shaders/vcm_resolve.slang 4055329940 1524
 shaders/wf_args.slang 4231570597 886
 shaders/wf_extend.slang 636433197 779
 shaders/wf_select.slang 3332485939 496
@@ -28,4 +33,5 @@ shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/stylize_core.slang 629056729 26979
 shaders/include/terminator.slang 2863405913 2850
 shaders/include/tex_heap.slang 752002438 356
+shaders/include/vcm_core.slang 3435165490 52788
 shaders/include/wf_state.slang 3922508815 4131

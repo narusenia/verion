@@ -7,6 +7,7 @@ use std::{
 };
 
 mod stylize;
+mod vcm;
 mod wavefront;
 
 use objc2::runtime::ProtocolObject;
@@ -20,9 +21,9 @@ use verion_scene::{Camera, Changes, Scene};
 
 use verion_gpu::{
     Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, MemoryUsage, NrcSettings,
-    PathConfig, PostGrade, RayTracingBackend, Restir, UpdateReport,
+    PathConfig, PostGrade, RayTracingBackend, Restir, UpdateReport, VcmConfig,
     pack::{self, MeshRange, PARAM_WORDS, SceneInfo, View},
-    readback,
+    readback, vcm as vcm_pack,
 };
 
 use crate::{Blas, Error, Instance, MetalContext, NrcNet, Obj, Tlas, texture::TextureSet};
@@ -215,6 +216,11 @@ pub struct Renderer {
     seed: u32,
     /// Compiled on first use, so megakernel-only users skip the compile.
     wavefront: [OnceCell<Result<wavefront::Pipelines, Error>>; 16],
+    vcm_config: VcmConfig,
+    vcm_scene: vcm_pack::VcmSceneData,
+    vcm_weights: Obj<dyn MTLBuffer>,
+    /// Indexed by `sss | (lighting << 1)`.
+    vcm_pipes: [OnceCell<Result<vcm::Pipelines, Error>>; 4],
     nrc: Option<NrcSettings>,
     /// The cache's network, made when the first accumulation needs it and dropped when the scene is edited.
     nrc_net: RefCell<Option<NrcNet>>,
@@ -264,6 +270,7 @@ impl Renderer {
                 std::mem::take(&mut old.gbuffer),
                 std::mem::take(&mut old.pathtrace),
                 std::mem::take(&mut old.wavefront),
+                std::mem::take(&mut old.vcm_pipes),
             ),
             None => (
                 OnceCell::new(),
@@ -271,8 +278,11 @@ impl Renderer {
                 OnceCell::new(),
                 Default::default(),
                 Default::default(),
+                Default::default(),
             ),
         };
+        let vcm_scene = vcm_pack::pack_vcm_scene(scene, &packed.info);
+        let vcm_weights = upload(ctx, &vcm_scene.light_weights)?;
 
         Ok(Self {
             ctx: ctx.clone(),
@@ -322,6 +332,10 @@ impl Renderer {
             restir: None,
             seed: 0,
             wavefront: pipelines.4,
+            vcm_config: VcmConfig::default(),
+            vcm_scene,
+            vcm_weights,
+            vcm_pipes: pipelines.5,
             nrc: None,
             nrc_net: RefCell::new(None),
             collect: OnceCell::new(),
@@ -373,6 +387,7 @@ impl Renderer {
             fresh.multiscatter = self.multiscatter;
             fresh.path_config = self.path_config;
             fresh.integrator = self.integrator;
+            fresh.vcm_config = self.vcm_config;
             fresh.stage_timing = self.stage_timing;
             fresh.adaptive = self.adaptive;
             fresh.restir = self.restir;
@@ -515,6 +530,10 @@ impl Renderer {
         if !plan.vertices {
             self.prev_positions = None;
         }
+        if plan.lights || plan.emitters || plan.instances || plan.materials || plan.vertices {
+            self.vcm_scene = vcm_pack::pack_vcm_scene(scene, &self.info);
+            self.vcm_weights = upload(&self.ctx, &self.vcm_scene.light_weights)?;
+        }
         Ok(report)
     }
 }
@@ -530,6 +549,8 @@ pub struct Accumulation {
     lighting: Option<Obj<dyn MTLBuffer>>,
     /// Path queues and state, made on the first wavefront `accumulate`.
     wavefront: Option<wavefront::Buffers>,
+    /// VCM vertex pool, light image, and spatial hash grid, made on the first VCM `accumulate`.
+    vcm: Option<vcm::Buffers>,
     /// GPU seconds of the extend and shade stages, when stage timing is on.
     stage_seconds: Option<[f64; 2]>,
     /// Adaptive sampling only: samples, luminance sum and luminance square sum per pixel.
@@ -987,6 +1008,10 @@ impl RayTracingBackend for Renderer {
 
     fn set_path_config(&mut self, config: PathConfig) {
         self.path_config = config;
+    }
+
+    fn set_vcm_config(&mut self, config: VcmConfig) {
+        self.vcm_config = config;
     }
 
     fn set_region(&mut self, origin: [u32; 2], full_size: [u32; 2]) {
@@ -1450,6 +1475,7 @@ impl RayTracingBackend for Renderer {
             ));
         }
         let wavefront = self.integrator == Integrator::Wavefront;
+        let is_vcm = self.integrator == Integrator::Vcm;
 
         if wavefront && acc.wavefront.is_none() {
             let paths = acc.width as usize * acc.height as usize;
@@ -1460,7 +1486,9 @@ impl RayTracingBackend for Renderer {
             )?);
         }
 
-        if wavefront {
+        if is_vcm {
+            self.run_vcm(acc, &mut params, samples)?;
+        } else if wavefront {
             self.run_wavefront(acc, &mut params, samples)?;
         } else {
             let lighting_on = acc.lighting.is_some();
@@ -1531,6 +1559,7 @@ impl RayTracingBackend for Renderer {
             gpu_seconds: 0.0,
             lighting,
             wavefront: None,
+            vcm: None,
             stage_seconds: None,
             pixel_stats: None,
             adaptive: None,
