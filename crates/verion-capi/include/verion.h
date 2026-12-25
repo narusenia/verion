@@ -160,6 +160,15 @@ typedef struct VerionRenderSettings {
     uint32_t motion_steps;
     enum VerionBackendEngine engine;
     bool aerion_gi;
+    /** 0 = HashSvgf (A4), 1 = RadianceCache (A7 Aerion RC). */
+    uint32_t aerion_gi_algorithm;
+    uint32_t aerion_rc_probe_spacing;
+    bool aerion_rc_adaptive_probes;
+    bool aerion_rc_world_radiance_cache;
+    uint32_t aerion_rc_world_probe_budget;
+    bool aerion_rc_importance_sampling;
+    bool aerion_rc_probe_rough_specular;
+    bool aerion_rc_restir_di;
     bool aerion_screen_space_trace;
     bool aerion_specular_reflections;
     bool aerion_hash_cache;

@@ -3,6 +3,9 @@
 #![cfg(target_os = "macos")]
 
 use std::path::Path;
+use std::sync::Mutex;
+
+static GPU_BENCH_LOCK: Mutex<()> = Mutex::new(());
 
 use aerion_core::{GiAlgorithm, TemporalOptions};
 use aerion_metal::{AerionRenderer, MetalContext, MetalRenderScene, RenderOptions};
@@ -238,6 +241,7 @@ fn thin_wall_separates_bright_and_dark_rooms_without_light_leak() {
 
 #[test]
 fn benchmark_1080p_aerion_rc_per_pass_timings() {
+    let _guard = GPU_BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(ctx) = MetalContext::new() else { return };
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/cornell_box.gltf");
     let scene = load_gltf_in(&path, ColorSpace::LinearRec709)
@@ -824,5 +828,218 @@ fn rough_metallic_floor_probe_specular_matches_pt_reference() {
     assert!(
         total_mae < 0.16,
         "Probe rough specular MAE vs PT too high: {total_mae:.4}"
+    );
+}
+
+#[test]
+fn many_light_restir_di_100_lights_scales_realtime() {
+    let _guard = GPU_BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(ctx) = MetalContext::new() else { return };
+    let mut scene = Scene::new();
+    let white = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.80; 3],
+            roughness: 0.75,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let quad = |p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3]| {
+        Mesh::new(vec![p0, p1, p2, p3], None, None, vec![0, 1, 2, 0, 2, 3]).unwrap()
+    };
+    let id_xf = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let meshes = [
+        quad(
+            [-5.0, -2.0, -4.0],
+            [5.0, -2.0, -4.0],
+            [5.0, 2.0, -4.0],
+            [-5.0, 2.0, -4.0],
+        ),
+        quad(
+            [-5.0, -2.0, 4.0],
+            [5.0, -2.0, 4.0],
+            [5.0, -2.0, -4.0],
+            [-5.0, -2.0, -4.0],
+        ),
+        quad(
+            [-5.0, 2.0, -4.0],
+            [5.0, 2.0, -4.0],
+            [5.0, 2.0, 4.0],
+            [-5.0, 2.0, 4.0],
+        ),
+        // Small occluder pillar in the middle so shadow rays are genuinely exercised!
+        quad(
+            [-0.4, -2.0, -1.5],
+            [0.4, -2.0, -1.5],
+            [0.4, 2.0, -1.5],
+            [-0.4, 2.0, -1.5],
+        ),
+    ];
+    for m in meshes {
+        let mid = scene.add_mesh(m);
+        scene
+            .add_instance(Instance {
+                mesh: mid,
+                material: white,
+                transform: id_xf,
+            })
+            .unwrap();
+    }
+    // Place 100 dynamic point lights across a 10x10 ceiling grid!
+    for iz in 0..10 {
+        for ix in 0..10 {
+            let x = -4.2 + (ix as f32) * (8.4 / 9.0);
+            let z = -3.2 + (iz as f32) * (6.0 / 9.0);
+            let r = if ix < 5 { 1.0 } else { 0.4 };
+            let b = if ix >= 5 { 1.0 } else { 0.4 };
+            scene.add_light(Light::Point {
+                position: [x, 1.4, z],
+                color: [r, 0.7, b],
+                intensity: 0.25,
+            });
+        }
+    }
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 3.8],
+        ],
+        ..Camera::default()
+    });
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+
+    // 1. Accuracy parity at 128x128: ReSTIR-DI (O(1) shadow rays) vs brute-force 100-light loop.
+    let mut acc_opts = RenderOptions::new(128, 128);
+    acc_opts.gi.enabled = true;
+    acc_opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    acc_opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 16,
+        atrous_iterations: 2,
+        render_scale: 1.0,
+    };
+    acc_opts.gi.rc.restir_di = true;
+    for _ in 0..16 {
+        renderer.render(&rscene, &scene, acc_opts).expect("restir");
+    }
+    let img_restir = renderer.read_beauty();
+
+    renderer.reset_temporal_history();
+    acc_opts.gi.rc.restir_di = false;
+    for _ in 0..16 {
+        renderer.render(&rscene, &scene, acc_opts).expect("brute");
+    }
+    let img_brute = renderer.read_beauty();
+    let parity_mae = mae(&img_restir, &img_brute);
+
+    // 2. 1080p Decoupled 0.67x performance scaling with 100 dynamic lights!
+    let mut bench_opts = RenderOptions::new(1920, 1080);
+    bench_opts.gi.enabled = true;
+    bench_opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    bench_opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 16,
+        atrous_iterations: 1,
+        render_scale: 0.67,
+    };
+
+    renderer.reset_temporal_history();
+    bench_opts.gi.rc.restir_di = true;
+    for _ in 0..3 {
+        renderer
+            .render(&rscene, &scene, bench_opts)
+            .expect("warmup");
+    }
+    let mut restir_ms = 0.0f64;
+    for _ in 0..4 {
+        restir_ms += renderer
+            .render(&rscene, &scene, bench_opts)
+            .expect("restir bench")
+            .total_gpu_ms;
+    }
+    restir_ms /= 4.0;
+
+    renderer.reset_temporal_history();
+    bench_opts.gi.rc.restir_di = false;
+    for _ in 0..2 {
+        renderer
+            .render(&rscene, &scene, bench_opts)
+            .expect("warmup");
+    }
+    let mut brute_ms = 0.0f64;
+    for _ in 0..3 {
+        brute_ms += renderer
+            .render(&rscene, &scene, bench_opts)
+            .expect("brute bench")
+            .total_gpu_ms;
+    }
+    brute_ms /= 3.0;
+
+    eprintln!(
+        "[100-Dynamic-Light ReSTIR-DI Test @ 1080p 0.67x] ReSTIR-DI={restir_ms:.2}ms ({:.0} FPS) vs Brute={brute_ms:.2}ms ({:.0} FPS) | speedup={:.2}x | MAE={parity_mae:.4}",
+        1000.0 / restir_ms.max(0.01),
+        1000.0 / brute_ms.max(0.01),
+        brute_ms / restir_ms.max(0.01),
+    );
+    assert!(
+        parity_mae < 0.12,
+        "100-light ReSTIR-DI diverged from brute-force reference: {parity_mae:.4}"
+    );
+    assert!(
+        restir_ms < brute_ms * 0.75,
+        "100-light ReSTIR-DI should be substantially faster than brute-force: restir={restir_ms:.2}ms brute={brute_ms:.2}ms"
+    );
+}
+
+#[test]
+fn stylized_aerion_rc_renders_clean_toon_gi() {
+    let Ok(ctx) = MetalContext::new() else { return };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes/cornell_box.gltf");
+    let scene = load_gltf_in(&path, ColorSpace::LinearRec709)
+        .expect("load cornell_box")
+        .scene;
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+
+    let mut opts = RenderOptions::new(256, 256);
+    opts.gi.enabled = true;
+    opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    opts.stylized = true;
+    opts.write_lighting = true;
+    opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 8,
+        atrous_iterations: 1,
+        render_scale: 1.0,
+    };
+    for _ in 0..6 {
+        renderer
+            .render(&rscene, &scene, opts)
+            .expect("stylized rc render");
+    }
+    let img = renderer.read_beauty();
+    let finite = img
+        .iter()
+        .all(|p| p[0].is_finite() && p[1].is_finite() && p[2].is_finite());
+    let mean_l: f32 = img
+        .iter()
+        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+        .sum::<f32>()
+        / img.len() as f32;
+    eprintln!("[Stylized Aerion RC Test] finite={finite} meanLum={mean_l:.4}");
+    assert!(finite, "Stylized Aerion RC produced NaN/Inf");
+    assert!(
+        mean_l > 0.15 && mean_l < 2.0,
+        "Stylized Aerion RC luminance out of expected range: {mean_l}"
     );
 }

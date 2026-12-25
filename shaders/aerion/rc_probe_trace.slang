@@ -458,6 +458,77 @@ float3 shadeSecondaryHit(
     uint mask = recvMask(instIdx);
 
     uint lightCount = params[5u];
+    if (lightCount > 8u)
+    {
+        // O(1) MegaLights RIS at secondary hits: evaluate M=8 candidates -> 1 shadow ray total!
+        uint rSeed = seed ^ 0x517CC1B7u;
+        uint M = min(lightCount, 8u);
+        float wSum = 0.0;
+        float selPHat = 0.0;
+        float3 selWi = float3(0.0, 1.0, 0.0);
+        float selDist = 0.0;
+        float3 selContrib = float3(0.0);
+        for (uint cand = 0u; cand < M; cand++)
+        {
+            rSeed = rcPcg(rSeed + cand * 7919u);
+            uint li = rSeed % lightCount;
+            uint o = li * 20u;
+            uint kind = lights[o];
+            if (kind == 3u || (lights[o + 14u] & mask) == 0u)
+                continue;
+            float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+            float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+            float3 wi;
+            float dist;
+            float3 liRad;
+            if (kind == 1u)
+            {
+                wi = -normalize(vec);
+                dist = 1.0e30;
+                liRad = col;
+            }
+            else
+            {
+                float3 toL = vec - hitP;
+                float d2 = max(dot(toL, toL), 1.0e-6);
+                dist = sqrt(d2);
+                wi = toL / dist;
+                liRad = col / d2;
+                if (lights[o + 15u] != 0u)
+                    liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
+                if (kind == 2u)
+                {
+                    float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                    float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                    liRad *= att * att;
+                }
+            }
+            float c = dot(hitN, wi);
+            if (c > 0.0)
+            {
+                float3 contrib = liRad * (c / PI);
+                float pHat = lum(contrib);
+                float wCand = pHat * float(lightCount);
+                wSum += wCand;
+                rSeed = rcPcg(rSeed);
+                float uSel = float(rSeed >> 8u) * (1.0 / 16777216.0);
+                if (wCand > 0.0 && uSel * wSum < wCand)
+                {
+                    selPHat = pHat;
+                    selWi = wi;
+                    selDist = dist;
+                    selContrib = contrib;
+                }
+            }
+        }
+        if (selPHat > 1.0e-7 && wSum > 0.0)
+        {
+            float tr = shadowTransmittance(shOrg, selWi, selDist * (1.0 - 1.0e-3));
+            if (tr > 0.0)
+                directIrrOverPi += selContrib * (tr * wSum / (float(M) * selPHat));
+        }
+    }
+    else
     for (uint li = 0u; li < lightCount; li++)
     {
         uint o = li * 20u;

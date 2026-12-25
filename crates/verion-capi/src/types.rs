@@ -188,6 +188,15 @@ pub struct VerionRenderSettings {
     pub motion_steps: u32,
     pub engine: VerionBackendEngine,
     pub aerion_gi: bool,
+    /// `0` = HashSvgf (A4), `1` = RadianceCache (A7 Aerion RC).
+    pub aerion_gi_algorithm: u32,
+    pub aerion_rc_probe_spacing: u32,
+    pub aerion_rc_adaptive_probes: bool,
+    pub aerion_rc_world_radiance_cache: bool,
+    pub aerion_rc_world_probe_budget: u32,
+    pub aerion_rc_importance_sampling: bool,
+    pub aerion_rc_probe_rough_specular: bool,
+    pub aerion_rc_restir_di: bool,
     pub aerion_screen_space_trace: bool,
     pub aerion_specular_reflections: bool,
     pub aerion_hash_cache: bool,
@@ -636,6 +645,24 @@ pub(crate) fn convert_settings(s: &VerionRenderSettings) -> Result<ParsedSetting
         },
         gi: GiOptions {
             enabled: s.aerion_gi,
+            algorithm: if s.aerion_gi_algorithm == 1 {
+                aerion_core::GiAlgorithm::RadianceCache
+            } else {
+                aerion_core::GiAlgorithm::HashSvgf
+            },
+            rc: aerion_core::RadianceCacheOptions {
+                probe_spacing: if s.aerion_rc_probe_spacing == 8 {
+                    8
+                } else {
+                    16
+                },
+                adaptive_probes: s.aerion_rc_adaptive_probes,
+                world_radiance_cache: s.aerion_rc_world_radiance_cache,
+                world_probe_budget: s.aerion_rc_world_probe_budget.clamp(64, 4096),
+                importance_sampling: s.aerion_rc_importance_sampling,
+                probe_rough_specular: s.aerion_rc_probe_rough_specular,
+                restir_di: s.aerion_rc_restir_di,
+            },
             screen_space_trace: s.aerion_screen_space_trace,
             specular_reflections: s.aerion_specular_reflections,
             hash_cache: s.aerion_hash_cache,
@@ -755,6 +782,14 @@ pub extern "C" fn verion_render_settings_default(
         motion_steps: 0,
         engine: VerionBackendEngine::Verion,
         aerion_gi: true,
+        aerion_gi_algorithm: 0,
+        aerion_rc_probe_spacing: gi.rc.probe_spacing,
+        aerion_rc_adaptive_probes: gi.rc.adaptive_probes,
+        aerion_rc_world_radiance_cache: gi.rc.world_radiance_cache,
+        aerion_rc_world_probe_budget: gi.rc.world_probe_budget,
+        aerion_rc_importance_sampling: gi.rc.importance_sampling,
+        aerion_rc_probe_rough_specular: gi.rc.probe_rough_specular,
+        aerion_rc_restir_di: gi.rc.restir_di,
         aerion_screen_space_trace: true,
         aerion_specular_reflections: true,
         aerion_hash_cache: true,

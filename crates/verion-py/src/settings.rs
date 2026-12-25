@@ -88,6 +88,14 @@ const KEYS: &[&str] = &[
 
 const AERION_KEYS: &[&str] = &[
     "gi",
+    "gi_algorithm",
+    "rc_probe_spacing",
+    "rc_adaptive_probes",
+    "rc_world_radiance_cache",
+    "rc_world_probe_budget",
+    "rc_importance_sampling",
+    "rc_probe_rough_specular",
+    "rc_restir_di",
     "screen_space_trace",
     "specular_reflections",
     "hash_cache",
@@ -173,6 +181,32 @@ pub fn parse(d: &Bound<'_, PyDict>) -> PyResult<JobSettings> {
             }
         }
         aerion.gi.enabled = get(&a, "gi")?.unwrap_or(aerion.gi.enabled);
+        if let Some(alg) = get::<String>(&a, "gi_algorithm")? {
+            aerion.gi.algorithm = match alg.as_str() {
+                "hash_svgf" => aerion_core::GiAlgorithm::HashSvgf,
+                "radiance_cache" | "rc" => aerion_core::GiAlgorithm::RadianceCache,
+                other => {
+                    return Err(value_err(format!(
+                        "unknown aerion gi_algorithm {other} (expected 'hash_svgf' or 'radiance_cache')"
+                    )));
+                }
+            };
+        }
+        if let Some(sp) = get::<u32>(&a, "rc_probe_spacing")? {
+            aerion.gi.rc.probe_spacing = if sp <= 8 { 8 } else { 16 };
+        }
+        aerion.gi.rc.adaptive_probes =
+            get(&a, "rc_adaptive_probes")?.unwrap_or(aerion.gi.rc.adaptive_probes);
+        aerion.gi.rc.world_radiance_cache =
+            get(&a, "rc_world_radiance_cache")?.unwrap_or(aerion.gi.rc.world_radiance_cache);
+        aerion.gi.rc.world_probe_budget = get::<u32>(&a, "rc_world_probe_budget")?
+            .unwrap_or(aerion.gi.rc.world_probe_budget)
+            .clamp(64, 4096);
+        aerion.gi.rc.importance_sampling =
+            get(&a, "rc_importance_sampling")?.unwrap_or(aerion.gi.rc.importance_sampling);
+        aerion.gi.rc.probe_rough_specular =
+            get(&a, "rc_probe_rough_specular")?.unwrap_or(aerion.gi.rc.probe_rough_specular);
+        aerion.gi.rc.restir_di = get(&a, "rc_restir_di")?.unwrap_or(aerion.gi.rc.restir_di);
         aerion.gi.screen_space_trace =
             get(&a, "screen_space_trace")?.unwrap_or(aerion.gi.screen_space_trace);
         aerion.gi.specular_reflections =

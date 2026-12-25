@@ -1677,6 +1677,38 @@ impl App {
                     "Lumen-like Screen-Space Trace + Hardware RayQuery + Spatial Hash Radiance Cache",
                 );
             ui.add_enabled_ui(self.aerion.gi.enabled, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("GI engine");
+                    ui.selectable_value(
+                        &mut self.aerion.gi.algorithm,
+                        aerion_core::GiAlgorithm::HashSvgf,
+                        "Hash+SVGF",
+                    );
+                    ui.selectable_value(
+                        &mut self.aerion.gi.algorithm,
+                        aerion_core::GiAlgorithm::RadianceCache,
+                        "Aerion RC",
+                    );
+                });
+                if self.aerion.gi.algorithm == aerion_core::GiAlgorithm::RadianceCache {
+                    ui.checkbox(
+                        &mut self.aerion.gi.rc.adaptive_probes,
+                        "Adaptive 8x8 edge probes",
+                    );
+                    ui.checkbox(
+                        &mut self.aerion.gi.rc.world_radiance_cache,
+                        "World radiance cache",
+                    );
+                    ui.checkbox(
+                        &mut self.aerion.gi.rc.importance_sampling,
+                        "Radiance-guided IS",
+                    );
+                    ui.checkbox(
+                        &mut self.aerion.gi.rc.probe_rough_specular,
+                        "Probe rough specular",
+                    );
+                    ui.checkbox(&mut self.aerion.gi.rc.restir_di, "Many-light ReSTIR-DI");
+                }
                 ui.checkbox(&mut self.aerion.gi.screen_space_trace, "Screen-space trace");
                 ui.checkbox(
                     &mut self.aerion.gi.specular_reflections,

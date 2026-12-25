@@ -95,7 +95,10 @@ def settings_key(settings):
         tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else v
         for v in (
             getattr(settings, k) for k in (
-                "mode", "viewport_engine", "aerion_gi", "aerion_screen_space_trace",
+                "mode", "viewport_engine", "aerion_gi", "aerion_gi_algorithm",
+                "aerion_rc_adaptive_probes", "aerion_rc_world_radiance_cache",
+                "aerion_rc_importance_sampling", "aerion_rc_probe_rough_specular",
+                "aerion_rc_restir_di", "aerion_screen_space_trace",
                 "aerion_specular_reflections", "aerion_hash_cache", "aerion_cell_size",
                 "aerion_max_radiance", "aerion_cache_decay", "aerion_ao", "aerion_ao_radius",
                 "aerion_ao_strength", "aerion_temporal", "aerion_jitter", "aerion_max_history",

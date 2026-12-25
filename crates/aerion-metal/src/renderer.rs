@@ -2859,8 +2859,12 @@ fn build_resolve_params(
     }
     p[45] = opts.area_light_samples.max(1);
     p[46] = opts.env_diffuse_scale.to_bits();
+    let use_restir_di = opts.gi.enabled
+        && opts.gi.algorithm == aerion_core::GiAlgorithm::RadianceCache
+        && opts.gi.rc.restir_di;
     p[47] = u32::from(skip_lighting)
         | (u32::from(need_extra_gbuf) << 1)
+        | (u32::from(use_restir_di) << 2)
         | ((rscene.active_slot_mask() & 0xFu32) << 8);
     p[48] = vbuf_width;
     p[49] = vbuf_height;

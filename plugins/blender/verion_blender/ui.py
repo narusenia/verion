@@ -69,6 +69,13 @@ class VERION_PT_viewport(VerionPanel, bpy.types.Panel):
             box.label(text="Aerion Real-Time GI")
             box.prop(s, "aerion_gi")
             if s.aerion_gi:
+                box.prop(s, "aerion_gi_algorithm")
+                if s.aerion_gi_algorithm == "radiance_cache":
+                    box.prop(s, "aerion_rc_adaptive_probes")
+                    box.prop(s, "aerion_rc_world_radiance_cache")
+                    box.prop(s, "aerion_rc_importance_sampling")
+                    box.prop(s, "aerion_rc_probe_rough_specular")
+                    box.prop(s, "aerion_rc_restir_di")
                 box.prop(s, "aerion_screen_space_trace")
                 box.prop(s, "aerion_specular_reflections")
                 box.prop(s, "aerion_hash_cache")

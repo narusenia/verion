@@ -37,6 +37,40 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         description="Screen-Space Trace + Hardware RayQuery + Spatial Hash Grid multi-bounce GI",
         default=True,
     )
+    aerion_gi_algorithm: EnumProperty(
+        name="GI Algorithm",
+        description="Dynamic GI architecture used by Aerion",
+        items=[
+            ("hash_svgf", "Hash + SVGF (A4)", "Per-pixel diffuse ray + spatial hash cache + SVGF"),
+            ("radiance_cache", "Aerion RC (A7)", "Adaptive Screen Probes + World Radiance Cache + SHaRC v2 + ReSTIR-DI"),
+        ],
+        default="radiance_cache",
+    )
+    aerion_rc_adaptive_probes: BoolProperty(
+        name="Adaptive Edge Probes",
+        description="Allocate 8x8 sub-tile probes on geometric depth/normal discontinuities",
+        default=True,
+    )
+    aerion_rc_world_radiance_cache: BoolProperty(
+        name="World Radiance Cache",
+        description="4-cascade world-space directional radiance cache for Radiance-Cascades far-field merge",
+        default=True,
+    )
+    aerion_rc_importance_sampling: BoolProperty(
+        name="Radiance-Guided IS",
+        description="Concentrate stratified probe rays onto bright narrow windows and apertures",
+        default=True,
+    )
+    aerion_rc_probe_rough_specular: BoolProperty(
+        name="Probe Rough Specular",
+        description="Sample filtered Screen Probes via GGX cones for medium-rough reflections",
+        default=True,
+    )
+    aerion_rc_restir_di: BoolProperty(
+        name="Many-Light ReSTIR-DI",
+        description="O(1) reservoir-based importance sampling for scenes with >8 dynamic lights",
+        default=True,
+    )
     aerion_screen_space_trace: BoolProperty(
         name="Screen-Space Trace",
         description="Trace near-field GI rays against the depth buffer before hardware ray tracing",
@@ -338,6 +372,12 @@ class VerionSceneSettings(bpy.types.PropertyGroup):
         if use_aerion:
             d["aerion"] = {
                 "gi": self.aerion_gi,
+                "gi_algorithm": self.aerion_gi_algorithm,
+                "rc_adaptive_probes": self.aerion_rc_adaptive_probes,
+                "rc_world_radiance_cache": self.aerion_rc_world_radiance_cache,
+                "rc_importance_sampling": self.aerion_rc_importance_sampling,
+                "rc_probe_rough_specular": self.aerion_rc_probe_rough_specular,
+                "rc_restir_di": self.aerion_rc_restir_di,
                 "screen_space_trace": self.aerion_screen_space_trace,
                 "specular_reflections": self.aerion_specular_reflections,
                 "hash_cache": self.aerion_hash_cache,
