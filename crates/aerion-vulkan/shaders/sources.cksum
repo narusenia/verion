@@ -8,11 +8,13 @@ shaders/aerion/rc_probe_pdf.slang 757762413 6133
 shaders/aerion/rc_probe_place.slang 1527325918 7941
 shaders/aerion/rc_probe_sh.slang 957154204 4964
 shaders/aerion/rc_probe_trace.slang 1983597908 37822
+shaders/aerion/rc_restir_init.slang 2416306445 7942
+shaders/aerion/rc_restir_spatial.slang 2705396031 9242
 shaders/aerion/rc_sharc_resolve.slang 3858679440 5282
 shaders/aerion/rc_world_filter.slang 2777290334 3906
 shaders/aerion/rc_world_mark.slang 1550267763 5713
 shaders/aerion/rc_world_trace.slang 2079219707 24375
-shaders/aerion/resolve_direct.slang 1846205964 79082
+shaders/aerion/resolve_direct.slang 2405211693 74476
 shaders/aerion/resolve_gbuffer.slang 3497059661 13279
 shaders/aerion/stylize_ambient_tex.slang 1010273144 2511
 shaders/aerion/svgf_atrous.slang 1871208434 6641
@@ -27,6 +29,7 @@ shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 1028981552 6915
 shaders/include/pt_core.slang 2914582515 120235
 shaders/include/rc_common.slang 2524352128 13680
+shaders/include/rc_restir_common.slang 2046645980 5768
 shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/stylize_core.slang 1022715111 26064
 shaders/include/terminator.slang 2863405913 2850

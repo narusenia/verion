@@ -13,6 +13,8 @@ use objc2_metal::{
 
 use crate::{Error, MetalContext, MetalRenderScene, Obj, PassContext, upload_shared};
 
+const RC_RESTIR_INIT_MSL: &str = include_str!("../shaders/rc_restir_init.metal");
+const RC_RESTIR_SPATIAL_MSL: &str = include_str!("../shaders/rc_restir_spatial.metal");
 const RC_PROBE_PLACE_MSL: &str = include_str!("../shaders/rc_probe_place.metal");
 const RC_WORLD_MARK_MSL: &str = include_str!("../shaders/rc_world_mark.metal");
 const RC_WORLD_TRACE_MSL: &str = include_str!("../shaders/rc_world_trace.metal");
@@ -34,6 +36,8 @@ const RC_WRC_ATLAS_DIM: u32 = 512; // 64 * 8
 const RC_SHARC_CAPACITY: usize = 262_144;
 
 pub(crate) struct RcPipelines {
+    restir_init: Obj<dyn MTLComputePipelineState>,
+    restir_spatial: Obj<dyn MTLComputePipelineState>,
     place: Obj<dyn MTLComputePipelineState>,
     world_mark: Obj<dyn MTLComputePipelineState>,
     world_trace: Obj<dyn MTLComputePipelineState>,
@@ -97,6 +101,8 @@ fn compile_compute_with_tex_heap(
 
 impl RcPipelines {
     pub(crate) fn new(ctx: &MetalContext) -> Result<Self, Error> {
+        let restir_init = compile_compute(ctx, RC_RESTIR_INIT_MSL, "rc_restir_init")?;
+        let restir_spatial = compile_compute(ctx, RC_RESTIR_SPATIAL_MSL, "rc_restir_spatial")?;
         let place = compile_compute(ctx, RC_PROBE_PLACE_MSL, "rc_probe_place")?;
         let world_mark = compile_compute(ctx, RC_WORLD_MARK_MSL, "rc_world_mark")?;
         let (world_trace, world_trace_tex_enc) =
@@ -111,6 +117,8 @@ impl RcPipelines {
             compile_compute_with_tex_heap(ctx, RC_GATHER_MSL, "rc_gather")?;
         let sharc_resolve = compile_compute(ctx, RC_SHARC_RESOLVE_MSL, "rc_sharc_resolve")?;
         Ok(Self {
+            restir_init,
+            restir_spatial,
             place,
             world_mark,
             world_trace,
@@ -234,6 +242,9 @@ pub(crate) struct RcResources {
     pub wrc_probe_atlas_filtered: Obj<dyn MTLTexture>,
     pub sharc_dir_accum: Obj<dyn MTLBuffer>,
     pub sharc_dir: Obj<dyn MTLBuffer>,
+    // Phase 4: Spatiotemporal ReSTIR-DI per-pixel reservoirs (16 bytes/px: prev/cur + temp).
+    pub restir_reservoirs: [Obj<dyn MTLBuffer>; 2],
+    pub restir_temp: Obj<dyn MTLBuffer>,
     pub wrc_needs_clear: bool,
     pub slot: usize,
     pub has_prev: bool,
@@ -301,6 +312,12 @@ impl RcResources {
         )?;
         let sharc_dir_accum = alloc_private(ctx, RC_SHARC_CAPACITY * 4 * size_of::<u32>())?;
         let sharc_dir = alloc_private(ctx, RC_SHARC_CAPACITY * 4 * size_of::<f32>())?;
+        let res_bytes = (low_w.max(1) as usize) * (low_h.max(1) as usize) * 4 * size_of::<u32>();
+        let restir_reservoirs = [
+            alloc_private(ctx, res_bytes)?,
+            alloc_private(ctx, res_bytes)?,
+        ];
+        let restir_temp = alloc_private(ctx, res_bytes)?;
 
         Ok(Self {
             low_w,
@@ -325,6 +342,8 @@ impl RcResources {
             wrc_probe_atlas_filtered,
             sharc_dir_accum,
             sharc_dir,
+            restir_reservoirs,
+            restir_temp,
             wrc_needs_clear: true,
             slot: 0,
             has_prev: false,
@@ -433,6 +452,120 @@ impl RcResources {
             max_radiance.to_bits(),
         ]
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_restir_init(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    rscene: &MetalRenderScene,
+    cur_guide: &ProtocolObject<dyn MTLTexture>,
+    cur_ids: &ProtocolObject<dyn MTLTexture>,
+    prev_guide: &ProtocolObject<dyn MTLTexture>,
+    prev_ids: &ProtocolObject<dyn MTLTexture>,
+    raw_spec: &ProtocolObject<dyn MTLTexture>,
+    albedo_depth: &ProtocolObject<dyn MTLBuffer>,
+    gi_params: &ProtocolObject<dyn MTLBuffer>,
+    rc_params: &ProtocolObject<dyn MTLBuffer>,
+    cur_motion: &ProtocolObject<dyn MTLBuffer>,
+    low_w: u32,
+    low_h: u32,
+) -> Result<(), Error> {
+    let prev = rc.prev_slot();
+    let enc = pass.compute_encoder()?;
+    enc.setComputePipelineState(&pipes.restir_init);
+    // SAFETY: texture(0..4) and buffer(0..8) match `rc_restir_init.metal`.
+    unsafe {
+        enc.setTexture_atIndex(Some(cur_guide), 0);
+        enc.setTexture_atIndex(Some(cur_ids), 1);
+        enc.setTexture_atIndex(Some(prev_guide), 2);
+        enc.setTexture_atIndex(Some(prev_ids), 3);
+        enc.setTexture_atIndex(Some(raw_spec), 4);
+
+        enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 0);
+        enc.setBuffer_offset_atIndex(Some(rscene.materials()), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(rscene.lights()), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(albedo_depth), 0, 3);
+        enc.setBuffer_offset_atIndex(Some(gi_params), 0, 4);
+        enc.setBuffer_offset_atIndex(Some(rc_params), 0, 5);
+        enc.setBuffer_offset_atIndex(Some(cur_motion), 0, 6);
+        enc.setBuffer_offset_atIndex(Some(&rc.restir_reservoirs[prev]), 0, 7);
+        enc.setBuffer_offset_atIndex(Some(&rc.restir_temp), 0, 8);
+    }
+    for blas in rscene.tlas().blases() {
+        enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
+    }
+    enc.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize {
+            width: low_w.div_ceil(8) as usize,
+            height: low_h.div_ceil(8) as usize,
+            depth: 1,
+        },
+        MTLSize {
+            width: 8,
+            height: 8,
+            depth: 1,
+        },
+    );
+    enc.endEncoding();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_restir_spatial(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    rscene: &MetalRenderScene,
+    cur_guide: &ProtocolObject<dyn MTLTexture>,
+    cur_ids: &ProtocolObject<dyn MTLTexture>,
+    raw_direct: &ProtocolObject<dyn MTLTexture>,
+    raw_spec: &ProtocolObject<dyn MTLTexture>,
+    albedo_depth: &ProtocolObject<dyn MTLBuffer>,
+    gi_params: &ProtocolObject<dyn MTLBuffer>,
+    raw_beauty: &ProtocolObject<dyn MTLBuffer>,
+    raw_lighting: &ProtocolObject<dyn MTLBuffer>,
+    low_w: u32,
+    low_h: u32,
+) -> Result<(), Error> {
+    let cur = rc.cur_slot();
+    let enc = pass.compute_encoder()?;
+    enc.setComputePipelineState(&pipes.restir_spatial);
+    // SAFETY: texture(0..3) and buffer(0..8) match `rc_restir_spatial.metal`.
+    unsafe {
+        enc.setTexture_atIndex(Some(cur_guide), 0);
+        enc.setTexture_atIndex(Some(cur_ids), 1);
+        enc.setTexture_atIndex(Some(raw_direct), 2);
+        enc.setTexture_atIndex(Some(raw_spec), 3);
+
+        enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 0);
+        enc.setBuffer_offset_atIndex(Some(rscene.materials()), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(rscene.lights()), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(albedo_depth), 0, 3);
+        enc.setBuffer_offset_atIndex(Some(gi_params), 0, 4);
+        enc.setBuffer_offset_atIndex(Some(&rc.restir_temp), 0, 5);
+        enc.setBuffer_offset_atIndex(Some(&rc.restir_reservoirs[cur]), 0, 6);
+        enc.setBuffer_offset_atIndex(Some(raw_beauty), 0, 7);
+        enc.setBuffer_offset_atIndex(Some(raw_lighting), 0, 8);
+    }
+    for blas in rscene.tlas().blases() {
+        enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
+    }
+    enc.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize {
+            width: low_w.div_ceil(8) as usize,
+            height: low_h.div_ceil(8) as usize,
+            depth: 1,
+        },
+        MTLSize {
+            width: 8,
+            height: 8,
+            depth: 1,
+        },
+    );
+    enc.endEncoding();
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

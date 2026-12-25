@@ -76,6 +76,7 @@ struct GraphKey {
     cull: bool,
     gi: bool,
     rc_gi: bool,
+    restir_di: bool,
     temporal: bool,
     atrous: bool,
     upscale: bool,
@@ -94,6 +95,8 @@ struct FrameGraph {
     p_hiz: Option<PassId>,
     p_gbuf: Option<PassId>,
     p_resolve: PassId,
+    p_rc_restir_init: Option<PassId>,
+    p_rc_restir_spatial: Option<PassId>,
     p_gi_trace: Option<PassId>,
     p_rc_place: Option<PassId>,
     p_rc_world_mark: Option<PassId>,
@@ -728,6 +731,7 @@ impl AerionRenderer {
         let cull_on = opts.gpu_culling && !rscene.draw_items().is_empty();
         let gi_on = opts.gi.enabled;
         let rc_on = gi_on && opts.gi.algorithm == aerion_core::GiAlgorithm::RadianceCache;
+        let restir_di_on = rc_on && opts.gi.rc.restir_di && scene.lights().len() > 8;
         let temporal_on = opts.temporal.enabled;
         let compose = temporal_on || upscaling;
         let dof_coc = stylize::dof_coc_scale(scene, h);
@@ -771,6 +775,7 @@ impl AerionRenderer {
             cull_on,
             gi_on,
             rc_on,
+            restir_di_on,
             temporal_on,
             atrous_iters > 0,
             opts.stylized,
@@ -1425,6 +1430,51 @@ impl AerionRenderer {
                 }
                 dispatch_2d(&enc, low_w, low_h);
                 enc.endEncoding();
+            } else if Some(pass.pass_id) == fg.p_rc_restir_init {
+                let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                let gp = gi_params_buf.as_ref().ok_or(Error::Resource("gi params"))?;
+                let rp = rc_params_buf.as_ref().ok_or(Error::Resource("rc params"))?;
+                let cur = &outs.slots[cur_slot];
+                let prev = &outs.slots[prev_slot];
+                crate::rc::encode_restir_init(
+                    pass,
+                    pipes,
+                    rc,
+                    rscene,
+                    &cur.gbuf.tex_guide,
+                    &cur.gbuf.tex_ids,
+                    &prev.gbuf.tex_guide,
+                    &prev.gbuf.tex_ids,
+                    &outs.raw_spec,
+                    &cur.gbuf.albedo_depth,
+                    gp,
+                    rp,
+                    &cur.gbuf.motion,
+                    low_w,
+                    low_h,
+                )?;
+            } else if Some(pass.pass_id) == fg.p_rc_restir_spatial {
+                let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                let gp = gi_params_buf.as_ref().ok_or(Error::Resource("gi params"))?;
+                let cur = &outs.slots[cur_slot];
+                crate::rc::encode_restir_spatial(
+                    pass,
+                    pipes,
+                    rc,
+                    rscene,
+                    &cur.gbuf.tex_guide,
+                    &cur.gbuf.tex_ids,
+                    &outs.raw_direct,
+                    &outs.raw_spec,
+                    &cur.gbuf.albedo_depth,
+                    gp,
+                    &outs.raw_beauty,
+                    &outs.raw_lighting,
+                    low_w,
+                    low_h,
+                )?;
             } else if Some(pass.pass_id) == fg.p_rc_place {
                 let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
                 let rc = rc_res.ok_or(Error::Resource("rc res"))?;
@@ -2238,6 +2288,7 @@ impl AerionRenderer {
         cull: bool,
         gi: bool,
         rc_gi: bool,
+        restir_di: bool,
         temporal: bool,
         atrous: bool,
         stylized: bool,
@@ -2253,6 +2304,7 @@ impl AerionRenderer {
             cull,
             gi,
             rc_gi,
+            restir_di,
             temporal,
             atrous,
             upscale,
@@ -2314,6 +2366,27 @@ impl AerionRenderer {
                 vec![depth, vbuf],
                 vec![cur_tok],
             );
+
+            let (p_rc_restir_init, p_rc_restir_spatial) = if restir_di {
+                let t_ri = g.add_transient("rc_restir_init", ResourceKind::Buffer { bytes: 4 });
+                let t_rs = g.add_transient("rc_restir_out", ResourceKind::Buffer { bytes: 4 });
+                let p_ri = g.add_pass(
+                    "rc_restir_init",
+                    PassKind::Compute,
+                    vec![cur_tok],
+                    vec![t_ri],
+                );
+                let p_rs = g.add_pass(
+                    "rc_restir_spatial",
+                    PassKind::Compute,
+                    vec![cur_tok, t_ri],
+                    vec![t_rs],
+                );
+                cur_tok = t_rs;
+                (Some(p_ri), Some(p_rs))
+            } else {
+                (None, None)
+            };
 
             let (
                 p_gi_trace,
@@ -2507,6 +2580,8 @@ impl AerionRenderer {
                 p_hiz,
                 p_gbuf,
                 p_resolve,
+                p_rc_restir_init,
+                p_rc_restir_spatial,
                 p_gi_trace,
                 p_rc_place,
                 p_rc_world_mark,
