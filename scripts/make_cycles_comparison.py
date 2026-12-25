@@ -73,11 +73,35 @@ SCENES = [
         "scene": "scenes/external/classroom.glb",
         "hdri": "assets/hdri/real/kloofendal_48d_partly_cloudy_puresky.hdr",
         "verion_integrator": "wavefront",
-        "verion_label": "Verion PT (Wavefront Metal)",
+        "verion_label": "Verion PT (Wavefront + SAOH Light Tree)",
         "cycles_label": "Blender 4.5 Cycles (Metal GPU)",
         "max_depth": 8,
         "indirect_clamp": 0.0,
         "settings_note": "434 Objects + 85 Mats + Sunlit GI",
+    },
+    {
+        "id": "dragon",
+        "title": "Stanford Dragon — Transmissive Beer-Lambert Volume Glass & Specular",
+        "scene": "scenes/external/DragonAttenuation.glb",
+        "hdri": "assets/hdri/real/studio_small_08.hdr",
+        "verion_integrator": "wavefront",
+        "verion_label": "Verion PT (Wavefront Metal)",
+        "cycles_label": "Blender 4.5 Cycles (Metal GPU)",
+        "max_depth": 10,
+        "indirect_clamp": 0.0,
+        "settings_note": "KHR_materials_volume + Studio HDRI",
+    },
+    {
+        "id": "cornell",
+        "title": "Cornell Box — Classic Multi-Bounce Indirect Color Bleeding GI",
+        "scene": "scenes/cornell_box.gltf",
+        "hdri": None,
+        "verion_integrator": "wavefront",
+        "verion_label": "Verion PT (Wavefront Metal)",
+        "cycles_label": "Blender 4.5 Cycles (Metal GPU)",
+        "max_depth": 8,
+        "indirect_clamp": 0.0,
+        "settings_note": "Area Light + Multi-Bounce GI",
     },
 ]
 
@@ -333,9 +357,9 @@ def make_wipe_clip(
         "0.5*W))))"
     )
     fc = (
-        f"[0:v]scale={width}:{height},setsar=1,format=rgb24[cyc];"
-        f"[1:v]scale={width}:{height},setsar=1,format=rgb24[ver];"
-        f"[cyc][ver]blend=all_expr='if(lt(abs(X-({w_blend})),1.5),255,if(lt(X,({w_blend})),A,B))'[wiped];"
+        f"[0:v]scale={width}:{height},setsar=1,format=gbrp[cyc];"
+        f"[1:v]scale={width}:{height},setsar=1,format=gbrp[ver];"
+        f"[cyc][ver]blend=all_expr='if(lt(abs(X-({w_blend})),1.5),255,if(lt(X,({w_blend})),A,B))',format=rgb24[wiped];"
         f"[wiped]"
         # Top hardware/global spec banner
         f"drawbox=x=0:y=0:w={width}:h=34:color=black@0.72:t=fill,"
@@ -404,6 +428,7 @@ def main():
     p.add_argument("--height", type=int, default=720)
     p.add_argument("--out", default="renders/verion_vs_cycles_2048spp.mp4")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--refresh-verion", action="store_true")
     args = p.parse_args()
 
     blender_bin = find_blender()
@@ -480,7 +505,7 @@ def main():
         cyc_s = float(m.get("pure_render_s", m["render_s"]))
 
         # 2) Render in Verion (Metal GPU)
-        if args.force or not ver_exr.exists() or not ver_json.exists():
+        if args.force or args.refresh_verion or not ver_exr.exists() or not ver_json.exists():
             print(f"[Verion] Rendering {sid} ({cfg['verion_integrator']}, {args.width}x{args.height}, {args.spp} spp, depth={cfg['max_depth']})...")
             cmd = [
                 str(render_cli),

@@ -248,6 +248,12 @@ struct Args {
     /// Write timing metrics as JSON
     #[arg(long)]
     metrics: Option<PathBuf>,
+    /// Dump progressive AgX-tonemapped PPM snapshots + `timeline.json` into this directory while rendering
+    #[arg(long)]
+    progressive_dir: Option<PathBuf>,
+    /// Optional GPU time budget in seconds for `--progressive-dir` capture (stops once reached)
+    #[arg(long)]
+    progressive_budget: Option<f64>,
     /// Render an animation frame range `START..END` (exclusive) or `START..=END` (inclusive)
     #[arg(long, value_name = "RANGE")]
     frames: Option<String>,
@@ -826,14 +832,60 @@ fn run_with<Backend: verion_gpu::RayTracingBackend>(
             let bar = ProgressBar::new(args.spp as u64).with_style(
                 ProgressStyle::with_template("{bar:40} {pos}/{len} spp ({eta})").unwrap(),
             );
-            while acc.samples() < args.spp {
-                let n = CHUNK_SPP.min(args.spp - acc.samples());
-                renderer
-                    .accumulate(&mut acc, n)
-                    .map_err(|e| format!("render: {e:?}"))?;
-                bar.set_position(acc.samples() as u64);
-                if acc.active_pixels() == 0 {
-                    break;
+            if let Some(ref prog_dir) = args.progressive_dir {
+                fs::create_dir_all(prog_dir)
+                    .map_err(|e| format!("create {}: {e}", prog_dir.display()))?;
+                let budget = args.progressive_budget.unwrap_or(f64::INFINITY);
+                let mut timeline: Vec<String> = Vec::new();
+                let mut snap_idx = 0u32;
+                let mut step_spp = 1u32;
+                let mut last_snap_t = -1.0f64;
+                while acc.samples() < args.spp && acc.gpu_seconds() < budget {
+                    let n = step_spp.min(args.spp - acc.samples());
+                    renderer
+                        .accumulate(&mut acc, n)
+                        .map_err(|e| format!("render: {e:?}"))?;
+                    bar.set_position(acc.samples() as u64);
+                    let cur_t = acc.gpu_seconds();
+                    if snap_idx == 0
+                        || cur_t - last_snap_t >= 0.12
+                        || acc.samples() >= args.spp
+                        || cur_t >= budget
+                    {
+                        let mean = acc.mean();
+                        let fname = format!("frame_{snap_idx:04}.ppm");
+                        write_agx_ppm(&prog_dir.join(&fname), w, h, &mean)
+                            .map_err(|e| format!("write {fname}: {e}"))?;
+                        timeline.push(format!(
+                            "{{\"frame\":\"{fname}\",\"spp\":{},\"gpu_s\":{:.6}}}",
+                            acc.samples(),
+                            cur_t
+                        ));
+                        snap_idx += 1;
+                        last_snap_t = cur_t;
+                    }
+                    // Grow batch gently so fast scenes capture smoothly up to 10s without readback overhead.
+                    if cur_t > 0.25 && step_spp < 16 {
+                        let spp_per_sec = (acc.samples() as f64 / cur_t.max(1e-4)).max(1.0);
+                        step_spp = ((spp_per_sec * 0.18).round() as u32).clamp(1, 16);
+                    }
+                    if acc.active_pixels() == 0 {
+                        break;
+                    }
+                }
+                let tl_json = format!("[\n  {}\n]\n", timeline.join(",\n  "));
+                fs::write(prog_dir.join("timeline.json"), tl_json)
+                    .map_err(|e| format!("write timeline.json: {e}"))?;
+            } else {
+                while acc.samples() < args.spp {
+                    let n = CHUNK_SPP.min(args.spp - acc.samples());
+                    renderer
+                        .accumulate(&mut acc, n)
+                        .map_err(|e| format!("render: {e:?}"))?;
+                    bar.set_position(acc.samples() as u64);
+                    if acc.active_pixels() == 0 {
+                        break;
+                    }
                 }
             }
             bar.finish_and_clear();
@@ -1003,6 +1055,33 @@ fn main() {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+/// Writes a linear Rec.709 RGB image as an AgX + sRGB-encoded binary PPM (`P6`) for fast
+/// zero-dependency live progressive capture (`--progressive-dir`).
+fn write_agx_ppm(
+    path: &std::path::Path,
+    w: u32,
+    h: u32,
+    pixels: &[[f32; 3]],
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let header = format!("P6\n{w} {h}\n255\n");
+    let mut bytes = Vec::with_capacity(header.len() + pixels.len() * 3);
+    bytes.extend_from_slice(header.as_bytes());
+    let xform = verion_scene::OutputTransform {
+        target: verion_scene::ColorSpace::LinearRec709,
+        tone_map: verion_scene::ToneMap::AgX,
+        oetf: verion_scene::Oetf::Srgb,
+    };
+    for &p in pixels {
+        let s = xform.apply(verion_scene::ColorSpace::LinearRec709, p);
+        bytes.push((s[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        bytes.push((s[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        bytes.push((s[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+    }
+    let mut f = fs::File::create(path)?;
+    f.write_all(&bytes)
 }
 
 #[cfg(test)]

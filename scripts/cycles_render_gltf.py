@@ -138,7 +138,42 @@ def main():
         # glTF cameras specify vertical FOV; ensure Blender keeps exact vertical FOV across aspects.
         cam.data.sensor_fit = "VERTICAL"
     else:
-        raise SystemExit(f"No camera found in {args.scene}")
+        # Mirror Verion's `Scene::frame_camera()`: compute world AABB in glTF Y-up space,
+        # place camera at `(cx, cy, cz + r / sin(0.4) * 1.05)` looking down `-z_gltf` (`+y_blender`),
+        # with `vertical_fov = 0.8` rad.
+        from mathutils import Vector
+
+        lo = [float("inf")] * 3
+        hi = [float("-inf")] * 3
+        bpy.context.view_layer.update()
+        for obj in bpy.data.objects:
+            if obj.type != "MESH":
+                continue
+            mw = obj.matrix_world
+            for v in obj.data.vertices:
+                wp = mw @ v.co
+                # Blender (x, y, z) -> glTF (x, z, -y)
+                gx, gy, gz = wp.x, wp.z, -wp.y
+                lo[0], hi[0] = min(lo[0], gx), max(hi[0], gx)
+                lo[1], hi[1] = min(lo[1], gy), max(hi[1], gy)
+                lo[2], hi[2] = min(lo[2], gz), max(hi[2], gz)
+        c = [(lo[a] + hi[a]) * 0.5 for a in range(3)]
+        r = math.sqrt(sum((hi[a] - lo[a]) ** 2 for a in range(3))) * 0.5
+        vfov = 0.8
+        dist = r / math.sin(vfov * 0.5) * 1.05
+        # glTF camera pos `(c[0], c[1], c[2] + dist)` -> Blender `(c[0], -(c[2] + dist), c[1])`
+        cam_data = bpy.data.cameras.new("AutoFrameCam")
+        cam_data.sensor_fit = "VERTICAL"
+        cam_data.sensor_height = 24.0
+        cam_data.lens = 24.0 / (2.0 * math.tan(vfov * 0.5))
+        cam_data.clip_start = 0.001
+        cam_data.clip_end = 10000.0
+        cam = bpy.data.objects.new("AutoFrameCam", cam_data)
+        scene.collection.objects.link(cam)
+        cam.location = Vector((c[0], -(c[2] + dist), c[1]))
+        # Default Blender camera looks down -Z with +Y up; rotate +90deg around X -> looks +Y, +Z up.
+        cam.rotation_euler = (math.pi * 0.5, 0.0, 0.0)
+        scene.camera = cam
 
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     t0 = time.perf_counter()
