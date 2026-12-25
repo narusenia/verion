@@ -14,23 +14,36 @@ use objc2_metal::{
 use crate::{Error, MetalContext, MetalRenderScene, Obj, PassContext, upload_shared};
 
 const RC_PROBE_PLACE_MSL: &str = include_str!("../shaders/rc_probe_place.metal");
+const RC_WORLD_MARK_MSL: &str = include_str!("../shaders/rc_world_mark.metal");
+const RC_WORLD_TRACE_MSL: &str = include_str!("../shaders/rc_world_trace.metal");
 const RC_PROBE_TRACE_MSL: &str = include_str!("../shaders/rc_probe_trace.metal");
 const RC_PROBE_FILTER_MSL: &str = include_str!("../shaders/rc_probe_filter.metal");
 const RC_PROBE_SH_MSL: &str = include_str!("../shaders/rc_probe_sh.metal");
 const RC_GATHER_MSL: &str = include_str!("../shaders/rc_gather.metal");
+const RC_SHARC_RESOLVE_MSL: &str = include_str!("../shaders/rc_sharc_resolve.metal");
 
 const RC_OCT_RES: u32 = 8;
 const RC_HEADER_WORDS: usize = 8;
 const RC_SH_WORDS: usize = 32;
+const RC_WRC_CASCADES: usize = 4;
+const RC_WRC_CELLS_PER_CASCADE: usize = 4096;
+const RC_WRC_POOL_SIZE: usize = 4096;
+const RC_WRC_ATLAS_DIM: u32 = 512; // 64 * 8
+const RC_SHARC_CAPACITY: usize = 262_144;
 
 pub(crate) struct RcPipelines {
     place: Obj<dyn MTLComputePipelineState>,
+    world_mark: Obj<dyn MTLComputePipelineState>,
+    world_trace: Obj<dyn MTLComputePipelineState>,
+    world_trace_tex_enc: Obj<dyn MTLArgumentEncoder>,
     trace: Obj<dyn MTLComputePipelineState>,
     trace_tex_enc: Obj<dyn MTLArgumentEncoder>,
     filter: Obj<dyn MTLComputePipelineState>,
     sh: Obj<dyn MTLComputePipelineState>,
     gather: Obj<dyn MTLComputePipelineState>,
     gather_tex_enc: Obj<dyn MTLArgumentEncoder>,
+    sharc_resolve: Obj<dyn MTLComputePipelineState>,
+    world_trace_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     trace_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
     gather_tex_cache: Option<(u64, Obj<dyn MTLBuffer>)>,
 }
@@ -82,20 +95,29 @@ fn compile_compute_with_tex_heap(
 impl RcPipelines {
     pub(crate) fn new(ctx: &MetalContext) -> Result<Self, Error> {
         let place = compile_compute(ctx, RC_PROBE_PLACE_MSL, "rc_probe_place")?;
+        let world_mark = compile_compute(ctx, RC_WORLD_MARK_MSL, "rc_world_mark")?;
+        let (world_trace, world_trace_tex_enc) =
+            compile_compute_with_tex_heap(ctx, RC_WORLD_TRACE_MSL, "rc_world_trace")?;
         let (trace, trace_tex_enc) =
             compile_compute_with_tex_heap(ctx, RC_PROBE_TRACE_MSL, "rc_probe_trace")?;
         let filter = compile_compute(ctx, RC_PROBE_FILTER_MSL, "rc_probe_filter")?;
         let sh = compile_compute(ctx, RC_PROBE_SH_MSL, "rc_probe_sh")?;
         let (gather, gather_tex_enc) =
             compile_compute_with_tex_heap(ctx, RC_GATHER_MSL, "rc_gather")?;
+        let sharc_resolve = compile_compute(ctx, RC_SHARC_RESOLVE_MSL, "rc_sharc_resolve")?;
         Ok(Self {
             place,
+            world_mark,
+            world_trace,
+            world_trace_tex_enc,
             trace,
             trace_tex_enc,
             filter,
             sh,
             gather,
             gather_tex_enc,
+            sharc_resolve,
+            world_trace_tex_cache: None,
             trace_tex_cache: None,
             gather_tex_cache: None,
         })
@@ -107,6 +129,16 @@ impl RcPipelines {
         rscene: &MetalRenderScene,
     ) -> Result<(), Error> {
         let rev = rscene.textures().rev();
+        if self
+            .world_trace_tex_cache
+            .as_ref()
+            .is_none_or(|(r, _)| *r != rev)
+        {
+            let arg = rscene
+                .textures()
+                .encode_argument_buffer(ctx, &self.world_trace_tex_enc)?;
+            self.world_trace_tex_cache = Some((rev, arg));
+        }
         if self.trace_tex_cache.as_ref().is_none_or(|(r, _)| *r != rev) {
             let arg = rscene
                 .textures()
@@ -124,6 +156,14 @@ impl RcPipelines {
             self.gather_tex_cache = Some((rev, arg));
         }
         Ok(())
+    }
+
+    fn world_trace_tex_arg(&self) -> &ProtocolObject<dyn MTLBuffer> {
+        &self
+            .world_trace_tex_cache
+            .as_ref()
+            .expect("world trace tex arg")
+            .1
     }
 
     fn trace_tex_arg(&self) -> &ProtocolObject<dyn MTLBuffer> {
@@ -178,6 +218,14 @@ pub(crate) struct RcResources {
     pub probe_radiance: Obj<dyn MTLTexture>,
     pub probe_filtered: [Obj<dyn MTLTexture>; 2],
     pub probe_sh: Obj<dyn MTLBuffer>,
+    // Phase 2: World-Space Directional Radiance Cache (WRC) + SHaRC v2 directional buffers.
+    pub wrc_clipmap: Obj<dyn MTLBuffer>,
+    pub wrc_probe_meta: Obj<dyn MTLBuffer>,
+    pub wrc_update_queue: Obj<dyn MTLBuffer>,
+    pub wrc_probe_atlas: Obj<dyn MTLTexture>,
+    pub sharc_dir_accum: Obj<dyn MTLBuffer>,
+    pub sharc_dir: Obj<dyn MTLBuffer>,
+    pub wrc_needs_clear: bool,
     pub slot: usize,
     pub has_prev: bool,
 }
@@ -220,6 +268,24 @@ impl RcResources {
         ];
         let probe_sh = alloc_private(ctx, sh_bytes)?;
 
+        let wrc_clipmap = alloc_private(
+            ctx,
+            RC_WRC_CASCADES * RC_WRC_CELLS_PER_CASCADE * size_of::<u32>(),
+        )?;
+        let wrc_probe_meta = alloc_private(ctx, RC_WRC_POOL_SIZE * 4 * size_of::<u32>())?;
+        let mut init_queue = vec![0u32; 4 + RC_WRC_POOL_SIZE];
+        init_queue[1] = 1;
+        init_queue[2] = 1;
+        let wrc_update_queue = upload_shared(ctx, &init_queue)?;
+        let wrc_probe_atlas = alloc_tex(
+            ctx,
+            MTLPixelFormat::RGBA16Float,
+            RC_WRC_ATLAS_DIM,
+            RC_WRC_ATLAS_DIM,
+        )?;
+        let sharc_dir_accum = alloc_private(ctx, RC_SHARC_CAPACITY * 4 * size_of::<u32>())?;
+        let sharc_dir = alloc_private(ctx, RC_SHARC_CAPACITY * 4 * size_of::<f32>())?;
+
         Ok(Self {
             low_w,
             low_h,
@@ -235,6 +301,13 @@ impl RcResources {
             probe_radiance,
             probe_filtered,
             probe_sh,
+            wrc_clipmap,
+            wrc_probe_meta,
+            wrc_update_queue,
+            wrc_probe_atlas,
+            sharc_dir_accum,
+            sharc_dir,
+            wrc_needs_clear: true,
             slot: 0,
             has_prev: false,
         })
@@ -247,16 +320,25 @@ impl RcResources {
 
     pub(crate) fn reset_history(&mut self) {
         self.has_prev = false;
+        self.wrc_needs_clear = true;
     }
 
-    pub(crate) fn reset_indirect_args(&self) {
-        // SAFETY: `indirect_args` is a 16-byte StorageModeShared buffer written before command encoding.
+    pub(crate) fn reset_indirect_args(&self, reset_wrc_cursor: bool) {
+        // SAFETY: `indirect_args` and `wrc_update_queue` are StorageModeShared written before encoding.
         unsafe {
             let ptr = self.indirect_args.contents().as_ptr().cast::<u32>();
             *ptr.add(0) = self.base_count;
             *ptr.add(1) = 1;
             *ptr.add(2) = 1;
             *ptr.add(3) = 0;
+
+            let qptr = self.wrc_update_queue.contents().as_ptr().cast::<u32>();
+            *qptr.add(0) = 0;
+            *qptr.add(1) = 1;
+            *qptr.add(2) = 1;
+            if reset_wrc_cursor {
+                *qptr.add(3) = 0;
+            }
         }
     }
 
@@ -270,7 +352,38 @@ impl RcResources {
 
     pub(crate) fn advance(&mut self) {
         self.has_prev = true;
+        self.wrc_needs_clear = false;
         self.slot ^= 1;
+    }
+
+    pub(crate) fn build_wrc_params(
+        &self,
+        base_spacing: f32,
+        probe_budget: u32,
+        frame_index: u32,
+        clear_all: bool,
+        cam_pos: [f32; 3],
+        max_radiance: f32,
+        t_split_scale: f32,
+    ) -> [u32; 16] {
+        [
+            base_spacing.max(0.25).to_bits(),
+            probe_budget.clamp(64, RC_WRC_POOL_SIZE as u32),
+            frame_index,
+            u32::from(clear_all),
+            cam_pos[0].to_bits(),
+            cam_pos[1].to_bits(),
+            cam_pos[2].to_bits(),
+            max_radiance.to_bits(),
+            self.max_probes,
+            t_split_scale.to_bits(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
     }
 
     pub(crate) fn build_params(
@@ -345,6 +458,101 @@ pub(crate) fn encode_place(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_world_mark(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    rc_params: &ProtocolObject<dyn MTLBuffer>,
+    wrc_params: &ProtocolObject<dyn MTLBuffer>,
+) -> Result<(), Error> {
+    let cur = rc.cur_slot();
+    let enc = pass.compute_encoder()?;
+    enc.setComputePipelineState(&pipes.world_mark);
+    // SAFETY: buffer(0..6) match `rc_world_mark.metal`.
+    unsafe {
+        enc.setBuffer_offset_atIndex(Some(rc_params), 0, 0);
+        enc.setBuffer_offset_atIndex(Some(&rc.headers[cur]), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(&rc.indirect_args), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(wrc_params), 0, 3);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_clipmap), 0, 4);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_probe_meta), 0, 5);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_update_queue), 0, 6);
+    }
+    let groups = rc.max_probes.max(64).div_ceil(64) as usize;
+    enc.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize {
+            width: groups,
+            height: 1,
+            depth: 1,
+        },
+        MTLSize {
+            width: 64,
+            height: 1,
+            depth: 1,
+        },
+    );
+    enc.endEncoding();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_world_trace(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    rscene: &MetalRenderScene,
+    gi_params: &ProtocolObject<dyn MTLBuffer>,
+    wrc_params: &ProtocolObject<dyn MTLBuffer>,
+    hash_keys: &ProtocolObject<dyn MTLBuffer>,
+    hash_radiance: &ProtocolObject<dyn MTLBuffer>,
+) -> Result<(), Error> {
+    let enc = pass.compute_encoder()?;
+    enc.setComputePipelineState(&pipes.world_trace);
+    // SAFETY: texture(0) and buffer(0..18) match `rc_world_trace.metal`.
+    unsafe {
+        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas), 0);
+
+        enc.setBuffer_offset_atIndex(Some(pipes.world_trace_tex_arg()), 0, 0);
+        enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 1);
+        enc.setBuffer_offset_atIndex(Some(rscene.positions()), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(rscene.indices()), 0, 3);
+        enc.setBuffer_offset_atIndex(Some(rscene.instances()), 0, 4);
+        enc.setBuffer_offset_atIndex(Some(rscene.materials()), 0, 5);
+        enc.setBuffer_offset_atIndex(Some(rscene.lights()), 0, 6);
+        enc.setBuffer_offset_atIndex(Some(rscene.emitters()), 0, 7);
+        enc.setBuffer_offset_atIndex(Some(rscene.emit_cdf()), 0, 8);
+        enc.setBuffer_offset_atIndex(Some(&rscene.env().pixels), 0, 9);
+        enc.setBuffer_offset_atIndex(Some(rscene.uvs()), 0, 10);
+        enc.setBuffer_offset_atIndex(Some(rscene.vnormals()), 0, 11);
+        enc.setBuffer_offset_atIndex(Some(gi_params), 0, 12);
+        enc.setBuffer_offset_atIndex(Some(wrc_params), 0, 13);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_update_queue), 0, 14);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_probe_meta), 0, 15);
+        enc.setBuffer_offset_atIndex(Some(hash_keys), 0, 16);
+        enc.setBuffer_offset_atIndex(Some(hash_radiance), 0, 17);
+        enc.setBuffer_offset_atIndex(Some(&rc.sharc_dir), 0, 18);
+    }
+    rscene.textures().use_resources(&enc);
+    for blas in rscene.tlas().blases() {
+        enc.useResource_usage(ProtocolObject::from_ref(&**blas), MTLResourceUsage::Read);
+    }
+    // SAFETY: `wrc_update_queue[0..3]` holds `[queuedProbes, 1, 1]` written by `rc_world_mark`.
+    unsafe {
+        enc.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+            &rc.wrc_update_queue,
+            0,
+            MTLSize {
+                width: 8,
+                height: 8,
+                depth: 1,
+            },
+        );
+    }
+    enc.endEncoding();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_trace(
     pass: &PassContext<'_>,
     pipes: &RcPipelines,
@@ -357,6 +565,7 @@ pub(crate) fn encode_trace(
     cur_motion: &ProtocolObject<dyn MTLBuffer>,
     gi_params: &ProtocolObject<dyn MTLBuffer>,
     rc_params: &ProtocolObject<dyn MTLBuffer>,
+    wrc_params: &ProtocolObject<dyn MTLBuffer>,
     hash_keys: &ProtocolObject<dyn MTLBuffer>,
     hash_accum: &ProtocolObject<dyn MTLBuffer>,
     hash_radiance: &ProtocolObject<dyn MTLBuffer>,
@@ -364,13 +573,14 @@ pub(crate) fn encode_trace(
     let cur = rc.cur_slot();
     let enc = pass.compute_encoder()?;
     enc.setComputePipelineState(&pipes.trace);
-    // SAFETY: texture(0..4) and buffer(0..18) match `rc_probe_trace.metal`.
+    // SAFETY: texture(0..5) and buffer(0..23) match `rc_probe_trace.metal`.
     unsafe {
-        enc.setTexture_atIndex(Some(cur_guide), 0);
-        enc.setTexture_atIndex(Some(cur_ids), 1);
-        enc.setTexture_atIndex(Some(prev_direct), 2);
-        enc.setTexture_atIndex(Some(prev_ind), 3);
-        enc.setTexture_atIndex(Some(&rc.probe_radiance), 4);
+        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas), 0);
+        enc.setTexture_atIndex(Some(cur_guide), 1);
+        enc.setTexture_atIndex(Some(cur_ids), 2);
+        enc.setTexture_atIndex(Some(prev_direct), 3);
+        enc.setTexture_atIndex(Some(prev_ind), 4);
+        enc.setTexture_atIndex(Some(&rc.probe_radiance), 5);
 
         enc.setBuffer_offset_atIndex(Some(pipes.trace_tex_arg()), 0, 0);
         enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 1);
@@ -387,10 +597,15 @@ pub(crate) fn encode_trace(
         enc.setBuffer_offset_atIndex(Some(gi_params), 0, 12);
         enc.setBuffer_offset_atIndex(Some(rc_params), 0, 13);
         enc.setBuffer_offset_atIndex(Some(&rc.headers[cur]), 0, 14);
-        enc.setBuffer_offset_atIndex(Some(cur_motion), 0, 15);
-        enc.setBuffer_offset_atIndex(Some(hash_keys), 0, 16);
-        enc.setBuffer_offset_atIndex(Some(hash_accum), 0, 17);
-        enc.setBuffer_offset_atIndex(Some(hash_radiance), 0, 18);
+        enc.setBuffer_offset_atIndex(Some(wrc_params), 0, 15);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_clipmap), 0, 16);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_probe_meta), 0, 17);
+        enc.setBuffer_offset_atIndex(Some(cur_motion), 0, 18);
+        enc.setBuffer_offset_atIndex(Some(hash_keys), 0, 19);
+        enc.setBuffer_offset_atIndex(Some(hash_accum), 0, 20);
+        enc.setBuffer_offset_atIndex(Some(hash_radiance), 0, 21);
+        enc.setBuffer_offset_atIndex(Some(&rc.sharc_dir_accum), 0, 22);
+        enc.setBuffer_offset_atIndex(Some(&rc.sharc_dir), 0, 23);
     }
     rscene.textures().use_resources(&enc);
     for blas in rscene.tlas().blases() {
@@ -553,6 +768,43 @@ pub(crate) fn encode_gather(
         MTLSize {
             width: 8,
             height: 8,
+            depth: 1,
+        },
+    );
+    enc.endEncoding();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_sharc_resolve(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    cparams: &[u32; 8],
+    hash_keys: &ProtocolObject<dyn MTLBuffer>,
+    hash_accum: &ProtocolObject<dyn MTLBuffer>,
+    hash_radiance: &ProtocolObject<dyn MTLBuffer>,
+) -> Result<(), Error> {
+    let enc = pass.compute_encoder()?;
+    enc.setComputePipelineState(&pipes.sharc_resolve);
+    // SAFETY: buffer(0..5) match `rc_sharc_resolve.metal`.
+    unsafe {
+        enc.setBytes_length_atIndex(NonNull::from(cparams).cast(), size_of_val(cparams), 0);
+        enc.setBuffer_offset_atIndex(Some(hash_keys), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(hash_accum), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(hash_radiance), 0, 3);
+        enc.setBuffer_offset_atIndex(Some(&rc.sharc_dir_accum), 0, 4);
+        enc.setBuffer_offset_atIndex(Some(&rc.sharc_dir), 0, 5);
+    }
+    enc.dispatchThreadgroups_threadsPerThreadgroup(
+        MTLSize {
+            width: RC_SHARC_CAPACITY.div_ceil(256),
+            height: 1,
+            depth: 1,
+        },
+        MTLSize {
+            width: 256,
+            height: 1,
             depth: 1,
         },
     );

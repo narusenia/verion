@@ -29,6 +29,10 @@ StructuredBuffer<float> vnormals;
 StructuredBuffer<uint> params;   // Aerion 60-word GI/camera params
 StructuredBuffer<uint> rcParams; // 16-word RC params
 StructuredBuffer<uint> rcProbeHeaders;
+StructuredBuffer<uint> wrcParams;
+StructuredBuffer<uint> wrcClipmap;
+StructuredBuffer<uint> wrcProbeMeta;
+Texture2D<float4> wrcProbeAtlas;
 
 Texture2D<float4> curGuide;
 Texture2D<uint2> curIds;
@@ -39,6 +43,8 @@ StructuredBuffer<float> curMotion;
 RWStructuredBuffer<uint> hashKeys;
 RWStructuredBuffer<uint> hashAccum;
 StructuredBuffer<float> hashRadiance;
+RWStructuredBuffer<uint> sharcDirAccum;
+StructuredBuffer<float> sharcDir;
 
 RWTexture2D<float4> rcProbeRadianceOut; // (radiance.rgb, hitT)
 
@@ -223,7 +229,7 @@ float hashCellSize(float3 pos, float3 camOrg, float baseCell)
     return max(baseCell * exp2(float(lod)), 1.0e-3);
 }
 
-bool hashQuery(float3 pos, float3 n, float3 camOrg, float baseCell, float2 jitter2, out float3 outRad)
+bool hashQueryDirectional(float3 pos, float3 n, float3 viewDir, float3 camOrg, float baseCell, float2 jitter2, out float3 outRad)
 {
     float cell = hashCellSize(pos, camOrg, baseCell);
     float3 t, b;
@@ -240,7 +246,9 @@ bool hashQuery(float3 pos, float3 n, float3 camOrg, float baseCell, float2 jitte
             float w = hashRadiance[4u * idx + 3u];
             if (w > 0.05)
             {
-                outRad = float3(hashRadiance[4u * idx], hashRadiance[4u * idx + 1u], hashRadiance[4u * idx + 2u]);
+                float3 l0 = float3(hashRadiance[4u * idx], hashRadiance[4u * idx + 1u], hashRadiance[4u * idx + 2u]);
+                float4 l1 = float4(sharcDir[4u * idx], sharcDir[4u * idx + 1u], sharcDir[4u * idx + 2u], sharcDir[4u * idx + 3u]);
+                outRad = rcEvalSharcDirectional(l0, l1, viewDir);
                 return true;
             }
             outRad = float3(0.0);
@@ -253,8 +261,9 @@ bool hashQuery(float3 pos, float3 n, float3 camOrg, float baseCell, float2 jitte
     return false;
 }
 
-void hashDeposit(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad)
+void hashDepositDirectional(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad, float3 dirL1, bool hasDir)
 {
+    static const uint DIR_BIAS = 32768u;
     float3 c = clamp(rad, float3(0.0), float3(64.0));
     uint sig;
     uint slot = hashCell(pos, n, camOrg, baseCell, sig);
@@ -272,6 +281,18 @@ void hashDeposit(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad
                 InterlockedAdd(hashAccum[4u * idx + 0u], uint(c.x * FIXED_SCALE + 0.5));
                 InterlockedAdd(hashAccum[4u * idx + 1u], uint(c.y * FIXED_SCALE + 0.5));
                 InterlockedAdd(hashAccum[4u * idx + 2u], uint(c.z * FIXED_SCALE + 0.5));
+            }
+            if (hasDir)
+            {
+                uint prevDCnt;
+                InterlockedAdd(sharcDirAccum[4u * idx + 3u], 1u, prevDCnt);
+                if (prevDCnt < 16384u)
+                {
+                    float3 d = clamp(dirL1, float3(-1.0), float3(1.0));
+                    InterlockedAdd(sharcDirAccum[4u * idx + 0u], uint(int(DIR_BIAS) + int(round(d.x * RC_SHARC_DIR_SCALE))));
+                    InterlockedAdd(sharcDirAccum[4u * idx + 1u], uint(int(DIR_BIAS) + int(round(d.y * RC_SHARC_DIR_SCALE))));
+                    InterlockedAdd(sharcDirAccum[4u * idx + 2u], uint(int(DIR_BIAS) + int(round(d.z * RC_SHARC_DIR_SCALE))));
+                }
             }
             return;
         }
@@ -523,12 +544,14 @@ float3 shadeSecondaryHit(
 float3 traceRtProbeRay(
     float3 org,
     float3 dir,
+    float minT,
     float maxT,
     float3 camOrg,
     float baseCell,
     bool useHashCache,
     uint seed,
-    out float outHitT)
+    out float outHitT,
+    out bool outHit)
 {
     bool hasEnv = (params[7u] > 0u && params[8u] > 0u);
     float3 sky = float3(pf(14u), pf(15u), pf(16u));
@@ -544,7 +567,7 @@ float3 traceRtProbeRay(
         RayDesc ray;
         ray.Origin = org;
         ray.Direction = dir;
-        ray.TMin = 1.0e-3;
+        ray.TMin = minT;
         ray.TMax = maxT;
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
         q.TraceRayInline(scene, RAY_FLAG_NONE, 0x02u, ray);
@@ -560,7 +583,7 @@ float3 traceRtProbeRay(
     }
     else
     {
-        float tMin = 1.0e-3;
+        float tMin = minT;
         for (uint step = 0u; step < 6u; step++)
         {
             RayDesc ray;
@@ -590,6 +613,7 @@ float3 traceRtProbeRay(
         }
     }
 
+    outHit = hitFound;
     if (!hitFound)
     {
         outHitT = 1.0e5;
@@ -687,7 +711,7 @@ float3 traceRtProbeRay(
     if (useHashCache)
     {
         float2 cj = float2(hash01(seed + 41u), hash01(seed + 59u));
-        hashQuery(hitP, hitN, camOrg, baseCell, cj, cachedInd);
+        hashQueryDirectional(hitP, hitN, -dir, camOrg, baseCell, cj, cachedInd);
     }
 
     return shadeSecondaryHit(instIdx, hitP, nOut, hitN, hitAlb, hitEm, hitMetal, cachedInd, seed);
@@ -703,6 +727,8 @@ float3 clampFirefly(float3 c, float maxRad)
 
 groupshared float3 gsIrrSum[64];
 groupshared float gsIrrW[64];
+groupshared float3 gsDirSum[64];
+groupshared float gsLumW[64];
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -768,7 +794,46 @@ void rc_probe_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
         }
         if (!hitSS)
         {
-            rad = traceRtProbeRay(rayOrg, dir, 1.0e30, camOrg, baseCell, useCache, seed, hitT);
+            // Radiance-Cascades-style near/far interval merging:
+            // Trace local interval [1e-3, t_split] via HWRT for razor-sharp contact & zero thin-wall
+            // light leak; on miss past t_split, merge seamlessly into World-Space Directional RC!
+            bool useWrc = ((rcParams[8u] & 2u) != 0u) && (wrcParams[3u] == 0u);
+            float tSplit = 1.0e30;
+            if (useWrc)
+            {
+                float wrcBase = asfloat(wrcParams[0u]);
+                float tScale = max(asfloat(wrcParams[9u]), 1.5);
+                uint wCascade = rcWrcSelectCascade(h.worldPos, camOrg, wrcBase);
+                if (wCascade < RC_WRC_CASCADES)
+                    tSplit = max(rcWrcCellSize(wrcBase, wCascade) * tScale, 1.5);
+            }
+
+            bool hitLocal = false;
+            rad = traceRtProbeRay(rayOrg, dir, 1.0e-3, tSplit, camOrg, baseCell, useCache, seed, hitT, hitLocal);
+            if (!hitLocal && useWrc && tSplit < 1.0e20)
+            {
+                float3 wrcRad;
+                float wrcHit;
+                if (rcSampleWorldRadianceCache(
+                        rayOrg + dir * tSplit,
+                        dir,
+                        wrcParams,
+                        wrcClipmap,
+                        wrcProbeMeta,
+                        wrcProbeAtlas,
+                        wrcRad,
+                        wrcHit))
+                {
+                    rad = wrcRad;
+                    hitT = tSplit + wrcHit;
+                }
+                else
+                {
+                    // Cold-start / out-of-clipmap fallback: seamlessly complete the tail interval.
+                    bool hitFar = false;
+                    rad = traceRtProbeRay(rayOrg, dir, tSplit, 1.0e30, camOrg, baseCell, useCache, seed + 199u, hitT, hitFar);
+                }
+            }
         }
         // Soft firefly ceiling at 2x maxRad per octahedral direction so bright near-emitter walls
         // preserve full energy through SH9 integration while rejecting extreme fireflies.
@@ -777,11 +842,14 @@ void rc_probe_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
 
     rcProbeRadianceOut[dstCoord] = float4(rad, hitT);
 
-    // Coalesced groupshared deposit of probe incoming irradiance into Spatial Hash Cache
-    // (1 atomic deposit per probe instead of 1 per pixel -> ~256x lower atomic contention).
+    // Coalesced groupshared deposit of probe incoming irradiance (L0) + luminance-weighted dominant
+    // incident direction (L1) into SHaRC v2 Spatial Hash Cache (1 atomic deposit per probe).
     float wCos = max(nd, 0.0) * rcOctCellSolidAngle(cellCenterUv);
+    float lRad = lum(rad) * wCos;
     gsIrrSum[tid] = rad * wCos;
     gsIrrW[tid] = wCos;
+    gsDirSum[tid] = dir * lRad;
+    gsLumW[tid] = lRad;
     GroupMemoryBarrierWithGroupSync();
 
     for (uint s = 32u; s > 0u; s >>= 1u)
@@ -790,6 +858,8 @@ void rc_probe_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
         {
             gsIrrSum[tid] += gsIrrSum[tid + s];
             gsIrrW[tid] += gsIrrW[tid + s];
+            gsDirSum[tid] += gsDirSum[tid + s];
+            gsLumW[tid] += gsLumW[tid + s];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -797,6 +867,8 @@ void rc_probe_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
     if (tid == 0u && useCache && gsIrrW[0] > 1.0e-5)
     {
         float3 irrOverPi = gsIrrSum[0] / gsIrrW[0];
-        hashDeposit(h.worldPos, h.normal, camOrg, baseCell, irrOverPi);
+        bool hasDir = gsLumW[0] > 1.0e-5;
+        float3 dirL1 = hasDir ? (gsDirSum[0] / gsLumW[0]) : float3(0.0);
+        hashDepositDirectional(h.worldPos, h.normal, camOrg, baseCell, irrOverPi, dirL1, hasDir);
     }
 }

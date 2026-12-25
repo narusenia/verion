@@ -218,3 +218,178 @@ float2 rcBlueNoise2(uint2 px, uint frame, uint dim)
     float n = float((frame + dim * 13u) & 4095u);
     return float2(frac(b0 + n * 0.7548776662), frac(b1 + n * 0.5698402910));
 }
+
+// --- Phase 2: World-Space Directional Radiance Cache (WRC) Clipmap & SHaRC v2 Helpers ---
+static const uint RC_WRC_CASCADES = 4u;
+static const uint RC_WRC_GRID = 16u;
+static const uint RC_WRC_CELLS_PER_CASCADE = 4096u; // 16 * 16 * 16
+static const uint RC_WRC_POOL_SIZE = 4096u;
+static const uint RC_WRC_ATLAS_COLS = 64u;          // 64 * 8 = 512px atlas width/height
+static const float RC_SHARC_DIR_SCALE = 512.0;      // signed fixed-point scale for L1 direction atomics
+
+// wrcParams (16 uint words):
+//  0: baseSpacing [f32] (meters, cascade 0 cell size)
+//  1: probeBudget [u32] (max WRC probes traced per frame, e.g. 1024)
+//  2: frameIdx    [u32]
+//  3: clearAll    [u32] (1 = flush all WRC probes immediately)
+//  4: camPos.x    [f32]
+//  5: camPos.y    [f32]
+//  6: camPos.z    [f32]
+//  7: maxRadiance [f32]
+//  8: maxScreenProbes [u32]
+//  9: tSplitScale [f32] (t_split = cellSize * tSplitScale, default 2.5)
+// 10..15: reserved
+
+float rcWrcCellSize(float baseSpacing, uint cascade)
+{
+    return max(baseSpacing, 0.25) * exp2(float(cascade));
+}
+
+int3 rcWrcCamCell(float3 camPos, float cellSize)
+{
+    return int3(floor(camPos / cellSize));
+}
+
+uint rcWrcClipIndex(uint cascade, int3 worldCell)
+{
+    uint3 tc = uint3(worldCell & int3(15, 15, 15));
+    return cascade * RC_WRC_CELLS_PER_CASCADE + ((tc.z * RC_WRC_GRID + tc.y) * RC_WRC_GRID + tc.x);
+}
+
+uint2 rcWrcAtlasOrigin(uint poolSlot)
+{
+    uint col = poolSlot % RC_WRC_ATLAS_COLS;
+    uint row = poolSlot / RC_WRC_ATLAS_COLS;
+    return uint2(col * RC_OCT_RES, row * RC_OCT_RES);
+}
+
+float3 rcWrcCellCenter(int3 worldCell, float cellSize)
+{
+    return (float3(worldCell) + 0.5) * cellSize;
+}
+
+uint rcWrcPackMeta(uint cascade, uint lastFrame, uint sampleCount)
+{
+    return (cascade & 7u) | ((lastFrame & 0x1FFFu) << 3u) | ((min(sampleCount, 65535u) & 0xFFFFu) << 16u);
+}
+
+uint rcWrcMetaCascade(uint packed) { return packed & 7u; }
+uint rcWrcMetaLastFrame(uint packed) { return (packed >> 3u) & 0x1FFFu; }
+uint rcWrcMetaSampleCount(uint packed) { return (packed >> 16u) & 0xFFFFu; }
+
+// Selects the finest WRC clipmap cascade whose interior 14x14x14 region covers `worldPos`
+// (ensuring all 2x2x2 trilinear probe corners remain inside the 16x16x16 toroidal volume).
+uint rcWrcSelectCascade(float3 worldPos, float3 camPos, float baseSpacing)
+{
+    for (uint c = 0u; c < RC_WRC_CASCADES; c++)
+    {
+        float cs = rcWrcCellSize(baseSpacing, c);
+        int3 cc = rcWrcCamCell(camPos, cs);
+        int3 wc = int3(floor(worldPos / cs - 0.5));
+        int3 rel = wc - cc;
+        if (rel.x >= -7 && rel.x <= 6 && rel.y >= -7 && rel.y <= 6 && rel.z >= -7 && rel.z <= 6)
+            return c;
+    }
+    return RC_WRC_CASCADES;
+}
+
+// Queries the World-Space Directional Radiance Cache at `worldPos` along direction `dir`
+// via trilinear interpolation of valid 8x8 octahedral probes in the finest covering cascade.
+// Returns `true` if at least one converged world probe covers `worldPos`.
+bool rcSampleWorldRadianceCache(
+    float3 worldPos,
+    float3 dir,
+    StructuredBuffer<uint> wrcParams,
+    StructuredBuffer<uint> wrcClipmap,
+    StructuredBuffer<uint> wrcProbeMeta,
+    Texture2D<float4> wrcProbeAtlas,
+    out float3 outRad,
+    out float outHitT)
+{
+    outRad = float3(0.0);
+    outHitT = 1.0e5;
+    if (wrcParams[3u] != 0u)
+        return false;
+
+    float baseSpacing = asfloat(wrcParams[0u]);
+    float3 camPos = float3(asfloat(wrcParams[4u]), asfloat(wrcParams[5u]), asfloat(wrcParams[6u]));
+    uint startC = rcWrcSelectCascade(worldPos, camPos, baseSpacing);
+    if (startC >= RC_WRC_CASCADES)
+        return false;
+
+    float2 octUv = saturate(rcOctEncode(dir));
+    float2 octPos = octUv * float(RC_OCT_RES) - 0.5;
+    int2 o0 = clamp(int2(floor(octPos)), int2(0, 0), int2(int(RC_OCT_RES) - 1, int(RC_OCT_RES) - 1));
+    int2 o1 = min(o0 + int2(1, 1), int2(int(RC_OCT_RES) - 1, int(RC_OCT_RES) - 1));
+    float2 ofrac = saturate(octPos - float2(o0));
+
+    // Try finest cascade first; fall back to coarser cascade if the finest has not populated yet.
+    for (uint c = startC; c < RC_WRC_CASCADES; c++)
+    {
+        float cs = rcWrcCellSize(baseSpacing, c);
+        float3 gridF = worldPos / cs - 0.5;
+        int3 baseCell = int3(floor(gridF));
+        float3 fracC = saturate(gridF - float3(baseCell));
+
+        float3 radSum = float3(0.0);
+        float hitSum = 0.0;
+        float wSum = 0.0;
+
+        [unroll]
+        for (uint corner = 0u; corner < 8u; corner++)
+        {
+            int3 off = int3(int(corner & 1u), int((corner >> 1u) & 1u), int((corner >> 2u) & 1u));
+            int3 wc = baseCell + off;
+            uint clipIdx = rcWrcClipIndex(c, wc);
+            uint slot = wrcClipmap[clipIdx];
+            if (slot >= RC_WRC_POOL_SIZE)
+                continue;
+
+            uint mo = slot * 4u;
+            int3 storedCell = int3(asint(wrcProbeMeta[mo]), asint(wrcProbeMeta[mo + 1u]), asint(wrcProbeMeta[mo + 2u]));
+            uint packed = wrcProbeMeta[mo + 3u];
+            if (any(storedCell != wc) || rcWrcMetaCascade(packed) != c || rcWrcMetaSampleCount(packed) == 0u)
+                continue;
+
+            float wx = (off.x != 0) ? fracC.x : (1.0 - fracC.x);
+            float wy = (off.y != 0) ? fracC.y : (1.0 - fracC.y);
+            float wz = (off.z != 0) ? fracC.z : (1.0 - fracC.z);
+            float w = wx * wy * wz;
+            if (w <= 1.0e-5)
+                continue;
+
+            uint2 origin = rcWrcAtlasOrigin(slot);
+            float4 s00 = wrcProbeAtlas.Load(int3(int2(origin) + o0, 0));
+            float4 s10 = wrcProbeAtlas.Load(int3(int2(origin) + int2(o1.x, o0.y), 0));
+            float4 s01 = wrcProbeAtlas.Load(int3(int2(origin) + int2(o0.x, o1.y), 0));
+            float4 s11 = wrcProbeAtlas.Load(int3(int2(origin) + o1, 0));
+            float4 s = lerp(lerp(s00, s10, ofrac.x), lerp(s01, s11, ofrac.x), ofrac.y);
+
+            radSum += s.rgb * w;
+            hitSum += s.a * w;
+            wSum += w;
+        }
+
+        if (wSum > 0.05)
+        {
+            outRad = radSum / wSum;
+            outHitT = hitSum / wSum;
+            return true;
+        }
+    }
+    return false;
+}
+
+// SHaRC v2 directional modulation: modulates L0 irradiance using L1 dominant incident direction
+// while preserving energy conservation (factor bounded in [0.65, 1.35]).
+float3 rcEvalSharcDirectional(float3 radL0, float4 dirL1, float3 queryDir)
+{
+    if (dirL1.w <= 0.05)
+        return radL0;
+    float dLen = length(dirL1.xyz);
+    if (dLen <= 1.0e-4)
+        return radL0;
+    float align = dot(dirL1.xyz / dLen, queryDir);
+    float mod = clamp(1.0 + 0.30 * saturate(dLen) * align, 0.65, 1.35);
+    return radL0 * mod;
+}

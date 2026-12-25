@@ -96,6 +96,8 @@ struct FrameGraph {
     p_resolve: PassId,
     p_gi_trace: Option<PassId>,
     p_rc_place: Option<PassId>,
+    p_rc_world_mark: Option<PassId>,
+    p_rc_world_trace: Option<PassId>,
     p_rc_trace: Option<PassId>,
     p_rc_filter: Option<PassId>,
     p_rc_sh: Option<PassId>,
@@ -986,9 +988,10 @@ impl AerionRenderer {
             None
         };
 
-        let rc_params_buf = if rc_on {
+        let (rc_params_buf, wrc_params_buf) = if rc_on {
             let rc = self.rc_res.as_ref().expect("rc res");
-            rc.reset_indirect_args();
+            let wrc_clear = rc.wrc_needs_clear || clear_gi;
+            rc.reset_indirect_args(wrc_clear);
             let view = rscene.view();
             let rc_flags = u32::from(opts.gi.rc.adaptive_probes)
                 | (u32::from(opts.gi.rc.world_radiance_cache) << 1)
@@ -1005,9 +1008,31 @@ impl AerionRenderer {
                 u32::from(view.orthographic),
                 opts.gi.max_radiance,
             );
-            Some(upload_shared(&self.ctx, &rp)?)
+            let base_cell = if opts.gi.cell_size > 0.0 {
+                opts.gi.cell_size
+            } else {
+                scene.bounds().map_or(0.1, |(lo, hi)| {
+                    let ext = (0..3).map(|a| hi[a] - lo[a]).fold(0.5f32, f32::max);
+                    (ext / 40.0).clamp(0.05, 0.5)
+                })
+            };
+            let cam_xf = scene.camera().transform;
+            let cam_pos = [cam_xf[0][3], cam_xf[1][3], cam_xf[2][3]];
+            let wp = rc.build_wrc_params(
+                (base_cell * 6.0).clamp(0.5, 4.0),
+                opts.gi.rc.world_probe_budget,
+                self.frame_index,
+                wrc_clear,
+                cam_pos,
+                opts.gi.max_radiance,
+                2.5,
+            );
+            (
+                Some(upload_shared(&self.ctx, &rp)?),
+                Some(upload_shared(&self.ctx, &wp)?),
+            )
         } else {
-            None
+            (None, None)
         };
 
         let gbuf_params_buf = if upscaling {
@@ -1414,12 +1439,41 @@ impl AerionRenderer {
                     gp,
                     rp,
                 )?;
+            } else if Some(pass.pass_id) == fg.p_rc_world_mark {
+                let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                let rp = rc_params_buf.as_ref().ok_or(Error::Resource("rc params"))?;
+                let wp = wrc_params_buf
+                    .as_ref()
+                    .ok_or(Error::Resource("wrc params"))?;
+                crate::rc::encode_world_mark(pass, pipes, rc, rp, wp)?;
+            } else if Some(pass.pass_id) == fg.p_rc_world_trace {
+                let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
+                let gp = gi_params_buf.as_ref().ok_or(Error::Resource("gi params"))?;
+                let wp = wrc_params_buf
+                    .as_ref()
+                    .ok_or(Error::Resource("wrc params"))?;
+                crate::rc::encode_world_trace(
+                    pass,
+                    pipes,
+                    rc,
+                    rscene,
+                    gp,
+                    wp,
+                    &cache.keys,
+                    &cache.radiance,
+                )?;
             } else if Some(pass.pass_id) == fg.p_rc_trace {
                 let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
                 let rc = rc_res.ok_or(Error::Resource("rc res"))?;
                 let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
                 let gp = gi_params_buf.as_ref().ok_or(Error::Resource("gi params"))?;
                 let rp = rc_params_buf.as_ref().ok_or(Error::Resource("rc params"))?;
+                let wp = wrc_params_buf
+                    .as_ref()
+                    .ok_or(Error::Resource("wrc params"))?;
                 let cur = &outs.slots[cur_slot];
                 let prev_hist = outs.slots[prev_slot].hist.as_ref();
                 let prev_ind = match prev_hist {
@@ -1438,6 +1492,7 @@ impl AerionRenderer {
                     &cur.gbuf.motion,
                     gp,
                     rp,
+                    wp,
                     &cache.keys,
                     &cache.accum,
                     &cache.radiance,
@@ -1482,7 +1537,6 @@ impl AerionRenderer {
                     low_h,
                 )?;
             } else if Some(pass.pass_id) == fg.p_gi_cache {
-                let pipes = gi_pipes.ok_or(Error::Resource("gi pipelines"))?;
                 let cache = gi_cache.ok_or(Error::Resource("gi cache"))?;
                 let cparams: [u32; 8] = [
                     GI_HASH_CAPACITY,
@@ -1494,32 +1548,47 @@ impl AerionRenderer {
                     0,
                     0,
                 ];
-                let enc = pass.compute_encoder()?;
-                enc.setComputePipelineState(&pipes.cache_resolve);
-                // SAFETY: bindings 0..3 match `gi_cache_resolve.metal`.
-                unsafe {
-                    enc.setBytes_length_atIndex(
-                        NonNull::from(&cparams).cast(),
-                        size_of_val(&cparams),
-                        0,
+                if rc_on {
+                    let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                    let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                    crate::rc::encode_sharc_resolve(
+                        pass,
+                        pipes,
+                        rc,
+                        &cparams,
+                        &cache.keys,
+                        &cache.accum,
+                        &cache.radiance,
+                    )?;
+                } else {
+                    let pipes = gi_pipes.ok_or(Error::Resource("gi pipelines"))?;
+                    let enc = pass.compute_encoder()?;
+                    enc.setComputePipelineState(&pipes.cache_resolve);
+                    // SAFETY: bindings 0..3 match `gi_cache_resolve.metal`.
+                    unsafe {
+                        enc.setBytes_length_atIndex(
+                            NonNull::from(&cparams).cast(),
+                            size_of_val(&cparams),
+                            0,
+                        );
+                        enc.setBuffer_offset_atIndex(Some(&cache.keys), 0, 1);
+                        enc.setBuffer_offset_atIndex(Some(&cache.accum), 0, 2);
+                        enc.setBuffer_offset_atIndex(Some(&cache.radiance), 0, 3);
+                    }
+                    enc.dispatchThreadgroups_threadsPerThreadgroup(
+                        MTLSize {
+                            width: (GI_HASH_CAPACITY as usize).div_ceil(256),
+                            height: 1,
+                            depth: 1,
+                        },
+                        MTLSize {
+                            width: 256,
+                            height: 1,
+                            depth: 1,
+                        },
                     );
-                    enc.setBuffer_offset_atIndex(Some(&cache.keys), 0, 1);
-                    enc.setBuffer_offset_atIndex(Some(&cache.accum), 0, 2);
-                    enc.setBuffer_offset_atIndex(Some(&cache.radiance), 0, 3);
+                    enc.endEncoding();
                 }
-                enc.dispatchThreadgroups_threadsPerThreadgroup(
-                    MTLSize {
-                        width: (GI_HASH_CAPACITY as usize).div_ceil(256),
-                        height: 1,
-                        depth: 1,
-                    },
-                    MTLSize {
-                        width: 256,
-                        height: 1,
-                        depth: 1,
-                    },
-                );
-                enc.endEncoding();
             } else if Some(pass.pass_id) == fg.p_temporal {
                 let pipes = temp_pipes.ok_or(Error::Resource("temporal pipelines"))?;
                 let cur = &outs.slots[cur_slot];
@@ -2228,70 +2297,103 @@ impl AerionRenderer {
                 vec![cur_tok],
             );
 
-            let (p_gi_trace, p_rc_place, p_rc_trace, p_rc_filter, p_rc_sh, p_rc_gather, p_gi_cache) =
-                if rc_gi {
-                    let t_place = g.add_transient("rc_probes", ResourceKind::Buffer { bytes: 4 });
-                    let t_trace = g.add_transient("rc_rad", ResourceKind::Buffer { bytes: 4 });
-                    let t_filt = g.add_transient("rc_filt", ResourceKind::Buffer { bytes: 4 });
-                    let t_sh = g.add_transient("rc_sh", ResourceKind::Buffer { bytes: 4 });
-                    let t_gather = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
-                    let p_pl = g.add_pass(
-                        "rc_probe_place",
-                        PassKind::Compute,
-                        vec![cur_tok],
-                        vec![t_place],
-                    );
-                    let p_tr = g.add_pass(
-                        "rc_probe_trace",
-                        PassKind::Compute,
-                        vec![cur_tok, t_place],
-                        vec![t_trace],
-                    );
-                    let p_fi = g.add_pass(
-                        "rc_probe_filter",
-                        PassKind::Compute,
-                        vec![t_place, t_trace],
-                        vec![t_filt],
-                    );
-                    let p_sh = g.add_pass(
-                        "rc_probe_sh",
-                        PassKind::Compute,
-                        vec![t_place, t_filt],
-                        vec![t_sh],
-                    );
-                    let p_ga = g.add_pass(
-                        "rc_gather",
-                        PassKind::Compute,
-                        vec![cur_tok, t_place, t_filt, t_sh],
-                        vec![t_gather],
-                    );
-                    let p_gc = g.add_pass(
-                        "gi_cache_resolve",
-                        PassKind::Compute,
-                        vec![t_trace, t_gather],
-                        vec![],
-                    );
-                    cur_tok = t_gather;
-                    (
-                        None,
-                        Some(p_pl),
-                        Some(p_tr),
-                        Some(p_fi),
-                        Some(p_sh),
-                        Some(p_ga),
-                        Some(p_gc),
-                    )
-                } else if gi {
-                    let gi_tok = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
-                    let p_gt =
-                        g.add_pass("gi_trace", PassKind::Compute, vec![cur_tok], vec![gi_tok]);
-                    let p_gc =
-                        g.add_pass("gi_cache_resolve", PassKind::Compute, vec![gi_tok], vec![]);
-                    cur_tok = gi_tok;
-                    (Some(p_gt), None, None, None, None, None, Some(p_gc))
-                } else {
-                    (None, None, None, None, None, None, None)
-                };
+            let (
+                p_gi_trace,
+                p_rc_place,
+                p_rc_world_mark,
+                p_rc_world_trace,
+                p_rc_trace,
+                p_rc_filter,
+                p_rc_sh,
+                p_rc_gather,
+                p_gi_cache,
+            ) = if rc_gi {
+                let t_place = g.add_transient("rc_probes", ResourceKind::Buffer { bytes: 4 });
+                let t_wmark = g.add_transient("rc_wrc_q", ResourceKind::Buffer { bytes: 4 });
+                let t_wtrace = g.add_transient("rc_wrc_atlas", ResourceKind::Buffer { bytes: 4 });
+                let t_trace = g.add_transient("rc_rad", ResourceKind::Buffer { bytes: 4 });
+                let t_filt = g.add_transient("rc_filt", ResourceKind::Buffer { bytes: 4 });
+                let t_sh = g.add_transient("rc_sh", ResourceKind::Buffer { bytes: 4 });
+                let t_gather = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
+                let p_pl = g.add_pass(
+                    "rc_probe_place",
+                    PassKind::Compute,
+                    vec![cur_tok],
+                    vec![t_place],
+                );
+                let p_wm = g.add_pass(
+                    "rc_world_mark",
+                    PassKind::Compute,
+                    vec![t_place],
+                    vec![t_wmark],
+                );
+                let p_wt = g.add_pass(
+                    "rc_world_trace",
+                    PassKind::Compute,
+                    vec![t_wmark],
+                    vec![t_wtrace],
+                );
+                let p_tr = g.add_pass(
+                    "rc_probe_trace",
+                    PassKind::Compute,
+                    vec![cur_tok, t_place, t_wtrace],
+                    vec![t_trace],
+                );
+                let p_fi = g.add_pass(
+                    "rc_probe_filter",
+                    PassKind::Compute,
+                    vec![t_place, t_trace],
+                    vec![t_filt],
+                );
+                let p_sh = g.add_pass(
+                    "rc_probe_sh",
+                    PassKind::Compute,
+                    vec![t_place, t_filt],
+                    vec![t_sh],
+                );
+                let p_ga = g.add_pass(
+                    "rc_gather",
+                    PassKind::Compute,
+                    vec![cur_tok, t_place, t_filt, t_sh],
+                    vec![t_gather],
+                );
+                let p_gc = g.add_pass(
+                    "rc_sharc_resolve",
+                    PassKind::Compute,
+                    vec![t_trace, t_gather],
+                    vec![],
+                );
+                cur_tok = t_gather;
+                (
+                    None,
+                    Some(p_pl),
+                    Some(p_wm),
+                    Some(p_wt),
+                    Some(p_tr),
+                    Some(p_fi),
+                    Some(p_sh),
+                    Some(p_ga),
+                    Some(p_gc),
+                )
+            } else if gi {
+                let gi_tok = g.add_transient("gi_irrad", ResourceKind::Buffer { bytes: 4 });
+                let p_gt = g.add_pass("gi_trace", PassKind::Compute, vec![cur_tok], vec![gi_tok]);
+                let p_gc = g.add_pass("gi_cache_resolve", PassKind::Compute, vec![gi_tok], vec![]);
+                cur_tok = gi_tok;
+                (
+                    Some(p_gt),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(p_gc),
+                )
+            } else {
+                (None, None, None, None, None, None, None, None, None)
+            };
 
             let p_temporal = if temporal {
                 let next = g.add_transient("svgf_temporal_out", ResourceKind::Buffer { bytes: 4 });
@@ -2367,6 +2469,8 @@ impl AerionRenderer {
                 p_resolve,
                 p_gi_trace,
                 p_rc_place,
+                p_rc_world_mark,
+                p_rc_world_trace,
                 p_rc_trace,
                 p_rc_filter,
                 p_rc_sh,

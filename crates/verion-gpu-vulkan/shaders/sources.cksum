@@ -22,7 +22,7 @@ shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 1028981552 6915
 shaders/include/pt_core.slang 2914582515 120235
-shaders/include/rc_common.slang 4156051877 7033
+shaders/include/rc_common.slang 2524352128 13680
 shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/stylize_core.slang 1022715111 26064
 shaders/include/terminator.slang 2863405913 2850

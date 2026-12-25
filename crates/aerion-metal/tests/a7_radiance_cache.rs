@@ -386,3 +386,118 @@ fn instant_lighting_toggle_clears_rc_without_afterglow() {
         "stale RC radiance persisted after lights turned off: {dark_mean}"
     );
 }
+
+#[test]
+fn world_radiance_cache_merges_far_offscreen_bounce() {
+    let Ok(ctx) = MetalContext::new() else { return };
+    // Large 12m x 4m x 12m hall: camera at z=+5 looks at white back wall (z=-5).
+    // Strong warm red-orange wall at x=-6 (behind/off-screen left) lit by a high-intensity
+    // point light at (-5, 0, 0) that is shielded from direct camera view by a baffle at x=-2.
+    let mut scene = Scene::new();
+    let white = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.85; 3],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let warm_red = scene.add_material(Material {
+        base: BaseBsdf {
+            base_color: [0.95, 0.2, 0.05],
+            roughness: 0.9,
+            ..BaseBsdf::default()
+        },
+        ..Material::default()
+    });
+    let quad = |p0: [f32; 3], p1: [f32; 3], p2: [f32; 3], p3: [f32; 3]| {
+        Mesh::new(vec![p0, p1, p2, p3], None, None, vec![0, 1, 2, 0, 2, 3]).unwrap()
+    };
+    let id_xf = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let back = scene.add_mesh(quad(
+        [-6.0, -2.0, -5.0],
+        [6.0, -2.0, -5.0],
+        [6.0, 2.0, -5.0],
+        [-6.0, 2.0, -5.0],
+    ));
+    let floor = scene.add_mesh(quad(
+        [-6.0, -2.0, 6.0],
+        [6.0, -2.0, 6.0],
+        [6.0, -2.0, -5.0],
+        [-6.0, -2.0, -5.0],
+    ));
+    let left_red = scene.add_mesh(quad(
+        [-6.0, -2.0, 6.0],
+        [-6.0, -2.0, -5.0],
+        [-6.0, 2.0, -5.0],
+        [-6.0, 2.0, 6.0],
+    ));
+    for (mesh, mat) in [(back, white), (floor, white), (left_red, warm_red)] {
+        scene
+            .add_instance(Instance {
+                mesh,
+                material: mat,
+                transform: id_xf,
+            })
+            .unwrap();
+    }
+    scene.add_light(Light::Point {
+        position: [-4.5, 0.5, 0.0],
+        color: [1.0, 0.9, 0.8],
+        intensity: 80.0,
+    });
+    scene.set_camera(Camera {
+        transform: [
+            [1.0, 0.0, 0.0, 2.5],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 5.0],
+        ],
+        ..Camera::default()
+    });
+
+    let (rscene, _) = MetalRenderScene::from_scene(&ctx, &scene).expect("scene");
+    let mut renderer = AerionRenderer::new(&ctx).expect("renderer");
+    let mut opts = RenderOptions::new(128, 128);
+    opts.gi.enabled = true;
+    opts.gi.algorithm = GiAlgorithm::RadianceCache;
+    opts.gi.rc.world_radiance_cache = true;
+    opts.temporal = TemporalOptions {
+        enabled: true,
+        jitter: false,
+        max_history: 12,
+        atrous_iterations: 1,
+        render_scale: 1.0,
+    };
+    for _ in 0..10 {
+        renderer.render(&rscene, &scene, opts).expect("wrc render");
+    }
+    let img_wrc = renderer.read_beauty();
+
+    renderer.reset_temporal_history();
+    opts.gi.rc.world_radiance_cache = false;
+    for _ in 0..10 {
+        renderer
+            .render(&rscene, &scene, opts)
+            .expect("no-wrc render");
+    }
+    let img_direct_rt = renderer.read_beauty();
+
+    let diff = mae(&img_wrc, &img_direct_rt);
+    let mean_r_wrc: f32 = img_wrc.iter().map(|p| p[0]).sum::<f32>() / img_wrc.len() as f32;
+    let mean_b_wrc: f32 = img_wrc.iter().map(|p| p[2]).sum::<f32>() / img_wrc.len() as f32;
+    eprintln!(
+        "[WRC Far-Field Merge Test] MAE(WRC vs full-RT)={diff:.4}  meanR={mean_r_wrc:.4}  meanB={mean_b_wrc:.4}"
+    );
+    assert!(
+        mean_r_wrc > mean_b_wrc * 1.15,
+        "expected warm red bounce from far off-screen wall via WRC: R={mean_r_wrc} B={mean_b_wrc}"
+    );
+    assert!(
+        diff < 0.08,
+        "WRC far-field interval merge diverged too far from full-RT reference: {diff:.4}"
+    );
+}
