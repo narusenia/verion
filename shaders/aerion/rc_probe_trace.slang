@@ -801,6 +801,12 @@ groupshared float3 gsIrrSum[64];
 groupshared float gsIrrW[64];
 groupshared float3 gsDirSum[64];
 groupshared float gsLumW[64];
+groupshared float gsCellImp[64];
+groupshared uint gsCellActive[64];
+groupshared uint gsHelperTarget[64];
+groupshared uint gsHelperSubIdx[64];
+groupshared float3 gsRayRad[64];
+groupshared float gsRayHit[64];
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -839,19 +845,92 @@ void rc_probe_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
     float3 centerDir = rcOctDecode(cellCenterUv);
     float centerNd = dot(centerDir, h.normal);
 
-    float2 bn = rcBlueNoise2(dstCoord, frameIdx, 0u);
-    float3 rad = float3(0.0);
-    float hitT = 0.0;
-    float3 dir = centerDir;
-    float nd = centerNd;
+    bool useIs = (rcParams[8u] & 4u) != 0u;
+    bool isActive = (centerNd > -0.05);
+    float cellImp = (useIs && isActive) ? rcProbePdf[dstCoord] : 0.0;
+    gsCellImp[tid] = max(cellImp - 1.6, 0.0);
+    gsCellActive[tid] = isActive ? 1u : 0u;
+    gsHelperTarget[tid] = isActive ? tid : 64u;
+    gsHelperSubIdx[tid] = 0u;
+    GroupMemoryBarrierWithGroupSync();
 
-    if (centerNd > -0.05)
+    // Constant-64-ray Lumen-style importance reallocation with ZERO warp stalls:
+    // Every active upper-hemisphere thread traces 1 ray for its own cell; idle back-hemisphere
+    // threads (~28-32 threads/probe) are repurposed via discrete inverse-CDF to trace extra
+    // stratified sub-rays inside the brightest aperture/window cells (cellImp > 1.6)!
+    if (useIs && !isActive)
     {
-        bool useIs = (rcParams[8u] & 4u) != 0u;
-        float cellImp = useIs ? rcProbePdf[dstCoord] : 1.0;
-        // Radiance-Guided Structured Supersampling: concentrate 2x-4x stratified sub-cell rays
-        // strictly onto high-contrast bright apertures/windows (zero overhead on smooth rooms!).
-        uint subRays = (useIs && cellImp >= 3.2) ? 4u : ((useIs && cellImp >= 2.0) ? 2u : 1u);
+        float excessSum = 0.0;
+        uint idleRank = 0u;
+        uint idleTotal = 0u;
+        for (uint i = 0u; i < 64u; i++)
+        {
+            excessSum += gsCellImp[i];
+            if (gsCellActive[i] == 0u)
+            {
+                if (i < tid)
+                    idleRank++;
+                idleTotal++;
+            }
+        }
+        if (excessSum > 0.25 && idleTotal > 0u)
+        {
+            float uCdf = (float(idleRank) + 0.5) / float(idleTotal);
+            float targetMass = uCdf * excessSum;
+            float acc = 0.0;
+            uint chosen = 64u;
+            for (uint i = 0u; i < 64u; i++)
+            {
+                float w = gsCellImp[i];
+                if (w > 0.0)
+                {
+                    acc += w;
+                    if (acc >= targetMass)
+                    {
+                        chosen = i;
+                        break;
+                    }
+                }
+            }
+            if (chosen < 64u)
+            {
+                gsHelperTarget[tid] = chosen;
+                gsHelperSubIdx[tid] = 1u + (idleRank & 7u);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    uint targetCell = gsHelperTarget[tid];
+    uint subIdx = gsHelperSubIdx[tid];
+    float3 tracedRad = float3(0.0);
+    float tracedHitT = 0.0;
+
+    if (targetCell < 64u)
+    {
+        uint2 tCellXy = uint2(targetCell & 7u, targetCell >> 3u);
+        float2 bn = rcBlueNoise2(rcProbeAtlasOrigin(probeIdx, atlasCols) + tCellXy, frameIdx + subIdx * 17u, subIdx);
+        float2 subOff;
+        if (subIdx == 0u)
+        {
+            subOff = lerp(float2(0.15), float2(0.85), bn);
+        }
+        else
+        {
+            // Stratified 2x2 quadrant jitter for helper rays on bright apertures.
+            uint q = (subIdx - 1u) & 3u;
+            float2 qBase = float2(float(q & 1u), float(q >> 1u)) * 0.5;
+            subOff = qBase + lerp(float2(0.08), float2(0.42), bn);
+        }
+
+        float2 octUv = (float2(tCellXy) + subOff) * (1.0 / float(RC_OCT_RES));
+        float3 sDir = rcOctDecode(octUv);
+        float sNd = dot(sDir, h.normal);
+        if (sNd < 0.02)
+        {
+            sDir = normalize(sDir + h.normal * (0.02 - sNd));
+            sNd = dot(sDir, h.normal);
+        }
 
         float3 rayOrg = h.worldPos + h.normal * max(baseCell * 0.02, 2.5e-3);
         bool useWrc = ((rcParams[8u] & 2u) != 0u) && (wrcParams[3u] == 0u);
@@ -865,88 +944,73 @@ void rc_probe_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
                 tSplit = max(rcWrcCellSize(wrcBase, wCascade) * tScale, 1.5);
         }
 
-        float3 radAcc = float3(0.0);
-        float hitAcc = 0.0;
-        for (uint sr = 0u; sr < subRays; sr++)
+        uint seed = probeIdx * 1973u + targetCell * 97u + subIdx * 4099u + frameIdx * 9277u + 26699u;
+        bool hitSS = false;
+        if (useSS && sNd > 0.12)
         {
-            float2 subOff;
-            if (subRays == 4u)
+            hitSS = screenSpaceTrace(
+                rayOrg, sDir, float(lowW), float(lowH), aspect, tanHalf, baseCell, subOff.x, tracedRad, tracedHitT);
+        }
+        if (!hitSS)
+        {
+            bool hitLocal = false;
+            tracedRad = traceRtProbeRay(rayOrg, sDir, 1.0e-3, tSplit, camOrg, baseCell, useCache, seed, tracedHitT, hitLocal);
+            if (!hitLocal && useWrc && tSplit < 1.0e20)
             {
-                float2 qBase = float2(float(sr & 1u), float(sr >> 1u)) * 0.5;
-                float2 sBn = frac(bn + float2(float(sr) * 0.381966, float(sr) * 0.618034));
-                subOff = qBase + lerp(float2(0.08), float2(0.42), sBn);
-            }
-            else if (subRays == 2u)
-            {
-                float2 sBn = (sr == 0u) ? bn : (1.0 - bn);
-                subOff = lerp(float2(0.12), float2(0.88), sBn);
-            }
-            else
-            {
-                subOff = lerp(float2(0.15), float2(0.85), bn);
-            }
-
-            float2 octUv = (float2(ltid.xy) + subOff) * (1.0 / float(RC_OCT_RES));
-            float3 sDir = rcOctDecode(octUv);
-            float sNd = dot(sDir, h.normal);
-            if (sNd < 0.02)
-            {
-                sDir = normalize(sDir + h.normal * (0.02 - sNd));
-                sNd = dot(sDir, h.normal);
-            }
-            if (sr == 0u)
-            {
-                dir = sDir;
-                nd = sNd;
-            }
-
-            uint seed = probeIdx * 1973u + tid * 97u + sr * 4099u + frameIdx * 9277u + 26699u;
-            float3 sRad = float3(0.0);
-            float sHitT = 0.0;
-            bool hitSS = false;
-            if (useSS && sNd > 0.12)
-            {
-                hitSS = screenSpaceTrace(
-                    rayOrg, sDir, float(lowW), float(lowH), aspect, tanHalf, baseCell, subOff.x, sRad, sHitT);
-            }
-            if (!hitSS)
-            {
-                // Radiance-Cascades-style near/far interval merging:
-                // Trace local interval [1e-3, t_split] via HWRT for razor-sharp contact & zero thin-wall
-                // light leak; on miss past t_split, merge seamlessly into World-Space Directional RC!
-                bool hitLocal = false;
-                sRad = traceRtProbeRay(rayOrg, sDir, 1.0e-3, tSplit, camOrg, baseCell, useCache, seed, sHitT, hitLocal);
-                if (!hitLocal && useWrc && tSplit < 1.0e20)
+                float3 wrcRad;
+                float wrcHit;
+                if (rcSampleWorldRadianceCache(
+                        rayOrg + sDir * tSplit,
+                        sDir,
+                        wrcParams,
+                        wrcClipmap,
+                        wrcProbeMeta,
+                        wrcProbeAtlas,
+                        wrcRad,
+                        wrcHit))
                 {
-                    float3 wrcRad;
-                    float wrcHit;
-                    if (rcSampleWorldRadianceCache(
-                            rayOrg + sDir * tSplit,
-                            sDir,
-                            wrcParams,
-                            wrcClipmap,
-                            wrcProbeMeta,
-                            wrcProbeAtlas,
-                            wrcRad,
-                            wrcHit))
-                    {
-                        sRad = wrcRad;
-                        sHitT = tSplit + wrcHit;
-                    }
-                    else
-                    {
-                        bool hitFar = false;
-                        sRad = traceRtProbeRay(rayOrg, sDir, tSplit, 1.0e30, camOrg, baseCell, useCache, seed + 199u, sHitT, hitFar);
-                    }
+                    tracedRad = wrcRad;
+                    tracedHitT = tSplit + wrcHit;
+                }
+                else
+                {
+                    bool hitFar = false;
+                    tracedRad = traceRtProbeRay(rayOrg, sDir, tSplit, 1.0e30, camOrg, baseCell, useCache, seed + 199u, tracedHitT, hitFar);
                 }
             }
-            sRad = clampFirefly(max(sRad, float3(0.0)), maxRad * 2.0);
-            radAcc += sRad;
-            hitAcc += sHitT;
         }
-        float invSub = 1.0 / float(subRays);
-        rad = radAcc * invSub;
-        hitT = hitAcc * invSub;
+        tracedRad = clampFirefly(max(tracedRad, float3(0.0)), maxRad * 2.0);
+    }
+
+    gsRayRad[tid] = tracedRad;
+    gsRayHit[tid] = tracedHitT;
+    GroupMemoryBarrierWithGroupSync();
+
+    // Combine each active upper-hemisphere cell's own ray with any helper rays mapped to it
+    // (exact unbiased average with zero PDF-division fireflies!).
+    float3 rad = float3(0.0);
+    float hitT = 0.0;
+    float3 dir = centerDir;
+    float nd = max(centerNd, 0.0);
+    if (isActive)
+    {
+        float3 rSum = gsRayRad[tid];
+        float hSum = gsRayHit[tid];
+        float rCnt = 1.0;
+        if (useIs)
+        {
+            for (uint i = 0u; i < 64u; i++)
+            {
+                if (gsCellActive[i] == 0u && gsHelperTarget[i] == tid)
+                {
+                    rSum += gsRayRad[i];
+                    hSum += gsRayHit[i];
+                    rCnt += 1.0;
+                }
+            }
+        }
+        rad = rSum / rCnt;
+        hitT = hSum / rCnt;
     }
 
     rcProbeRadianceOut[dstCoord] = float4(rad, hitT);

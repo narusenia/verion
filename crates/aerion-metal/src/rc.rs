@@ -16,6 +16,7 @@ use crate::{Error, MetalContext, MetalRenderScene, Obj, PassContext, upload_shar
 const RC_PROBE_PLACE_MSL: &str = include_str!("../shaders/rc_probe_place.metal");
 const RC_WORLD_MARK_MSL: &str = include_str!("../shaders/rc_world_mark.metal");
 const RC_WORLD_TRACE_MSL: &str = include_str!("../shaders/rc_world_trace.metal");
+const RC_WORLD_FILTER_MSL: &str = include_str!("../shaders/rc_world_filter.metal");
 const RC_PROBE_PDF_MSL: &str = include_str!("../shaders/rc_probe_pdf.metal");
 const RC_PROBE_TRACE_MSL: &str = include_str!("../shaders/rc_probe_trace.metal");
 const RC_PROBE_FILTER_MSL: &str = include_str!("../shaders/rc_probe_filter.metal");
@@ -37,6 +38,7 @@ pub(crate) struct RcPipelines {
     world_mark: Obj<dyn MTLComputePipelineState>,
     world_trace: Obj<dyn MTLComputePipelineState>,
     world_trace_tex_enc: Obj<dyn MTLArgumentEncoder>,
+    world_filter: Obj<dyn MTLComputePipelineState>,
     probe_pdf: Obj<dyn MTLComputePipelineState>,
     trace: Obj<dyn MTLComputePipelineState>,
     trace_tex_enc: Obj<dyn MTLArgumentEncoder>,
@@ -99,6 +101,7 @@ impl RcPipelines {
         let world_mark = compile_compute(ctx, RC_WORLD_MARK_MSL, "rc_world_mark")?;
         let (world_trace, world_trace_tex_enc) =
             compile_compute_with_tex_heap(ctx, RC_WORLD_TRACE_MSL, "rc_world_trace")?;
+        let world_filter = compile_compute(ctx, RC_WORLD_FILTER_MSL, "rc_world_filter")?;
         let probe_pdf = compile_compute(ctx, RC_PROBE_PDF_MSL, "rc_probe_pdf")?;
         let (trace, trace_tex_enc) =
             compile_compute_with_tex_heap(ctx, RC_PROBE_TRACE_MSL, "rc_probe_trace")?;
@@ -112,6 +115,7 @@ impl RcPipelines {
             world_mark,
             world_trace,
             world_trace_tex_enc,
+            world_filter,
             probe_pdf,
             trace,
             trace_tex_enc,
@@ -227,6 +231,7 @@ pub(crate) struct RcResources {
     pub wrc_probe_meta: Obj<dyn MTLBuffer>,
     pub wrc_update_queue: Obj<dyn MTLBuffer>,
     pub wrc_probe_atlas: Obj<dyn MTLTexture>,
+    pub wrc_probe_atlas_filtered: Obj<dyn MTLTexture>,
     pub sharc_dir_accum: Obj<dyn MTLBuffer>,
     pub sharc_dir: Obj<dyn MTLBuffer>,
     pub wrc_needs_clear: bool,
@@ -288,6 +293,12 @@ impl RcResources {
             RC_WRC_ATLAS_DIM,
             RC_WRC_ATLAS_DIM,
         )?;
+        let wrc_probe_atlas_filtered = alloc_tex(
+            ctx,
+            MTLPixelFormat::RGBA16Float,
+            RC_WRC_ATLAS_DIM,
+            RC_WRC_ATLAS_DIM,
+        )?;
         let sharc_dir_accum = alloc_private(ctx, RC_SHARC_CAPACITY * 4 * size_of::<u32>())?;
         let sharc_dir = alloc_private(ctx, RC_SHARC_CAPACITY * 4 * size_of::<f32>())?;
 
@@ -311,6 +322,7 @@ impl RcResources {
             wrc_probe_meta,
             wrc_update_queue,
             wrc_probe_atlas,
+            wrc_probe_atlas_filtered,
             sharc_dir_accum,
             sharc_dir,
             wrc_needs_clear: true,
@@ -561,6 +573,40 @@ pub(crate) fn encode_world_trace(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_world_filter(
+    pass: &PassContext<'_>,
+    pipes: &RcPipelines,
+    rc: &RcResources,
+    wrc_params: &ProtocolObject<dyn MTLBuffer>,
+) -> Result<(), Error> {
+    let enc = pass.compute_encoder()?;
+    enc.setComputePipelineState(&pipes.world_filter);
+    // SAFETY: texture(0..1) and buffer(0..3) match `rc_world_filter.metal`.
+    unsafe {
+        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas), 0);
+        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas_filtered), 1);
+
+        enc.setBuffer_offset_atIndex(Some(wrc_params), 0, 0);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_clipmap), 0, 1);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_probe_meta), 0, 2);
+        enc.setBuffer_offset_atIndex(Some(&rc.wrc_update_queue), 0, 3);
+    }
+    unsafe {
+        enc.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
+            &rc.wrc_update_queue,
+            0,
+            MTLSize {
+                width: 8,
+                height: 8,
+                depth: 1,
+            },
+        );
+    }
+    enc.endEncoding();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_probe_pdf(
     pass: &PassContext<'_>,
     pipes: &RcPipelines,
@@ -577,7 +623,7 @@ pub(crate) fn encode_probe_pdf(
     unsafe {
         enc.setTexture_atIndex(Some(&rc.tile_adaptive[prev]), 0);
         enc.setTexture_atIndex(Some(&rc.probe_filtered[prev]), 1);
-        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas), 2);
+        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas_filtered), 2);
         enc.setTexture_atIndex(Some(&rc.probe_pdf), 3);
 
         enc.setBuffer_offset_atIndex(Some(rc_params), 0, 0);
@@ -627,7 +673,7 @@ pub(crate) fn encode_trace(
     enc.setComputePipelineState(&pipes.trace);
     // SAFETY: texture(0..6) and buffer(0..23) match `rc_probe_trace.metal`.
     unsafe {
-        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas), 0);
+        enc.setTexture_atIndex(Some(&rc.wrc_probe_atlas_filtered), 0);
         enc.setTexture_atIndex(Some(cur_guide), 1);
         enc.setTexture_atIndex(Some(cur_ids), 2);
         enc.setTexture_atIndex(Some(prev_direct), 3);

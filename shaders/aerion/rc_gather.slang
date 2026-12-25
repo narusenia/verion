@@ -393,17 +393,85 @@ void hashDeposit(float3 pos, float3 n, float3 camOrg, float baseCell, float3 rad
     }
 }
 
+float iesFactor(uint po, float3 d)
+{
+    float3 l = float3(
+        asfloat(lights[po]) * d.x + asfloat(lights[po + 1u]) * d.y + asfloat(lights[po + 2u]) * d.z,
+        asfloat(lights[po + 3u]) * d.x + asfloat(lights[po + 4u]) * d.y + asfloat(lights[po + 5u]) * d.z,
+        asfloat(lights[po + 6u]) * d.x + asfloat(lights[po + 7u]) * d.y + asfloat(lights[po + 8u]) * d.z);
+    float theta = acos(clamp(-l.z, -1.0, 1.0)) * (180.0 / PI);
+    float phi = atan2(l.y, l.x) * (180.0 / PI);
+    if (phi < 0.0)
+        phi += 360.0;
+    uint i = min(uint(theta), 179u);
+    uint j = min(uint(phi), 359u);
+    float ft = theta - float(i);
+    float fp = phi - float(j);
+    uint t = po + 9u;
+    float a = lerp(asfloat(lights[t + j * 181u + i]), asfloat(lights[t + j * 181u + i + 1u]), ft);
+    float b = lerp(asfloat(lights[t + (j + 1u) * 181u + i]), asfloat(lights[t + (j + 1u) * 181u + i + 1u]), ft);
+    return lerp(a, b, fp);
+}
+
+float opacityAt(uint instIdx, uint prim, float2 bary)
+{
+    uint inst = instIdx * 16u;
+    uint mi = instances[inst + 2u] * 44u;
+    float op = materials[mi + 22u];
+    uint texOp = uint(materials[mi + 23u]);
+    if (texOp == 0u)
+        return op;
+    uint vo = instances[inst];
+    uint tri = instances[inst + 1u] + 3u * prim;
+    uint i0 = indices[tri] + vo;
+    uint i1 = indices[tri + 1u] + vo;
+    uint i2 = indices[tri + 2u] + vo;
+    float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+    float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+    float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
+    float2 uv = (1.0 - bary.x - bary.y) * uv0 + bary.x * uv1 + bary.y * uv2;
+    return op * texHeap.textures[NonUniformResourceIndex(texOp - 1u)]
+        .SampleLevel(texHeap.linearSampler, uv, 0.0)
+        .r;
+}
+
 float shadowSimple(float3 org, float3 dir, float maxT)
 {
-    RayDesc ray;
-    ray.Origin = org;
-    ray.Direction = dir;
-    ray.TMin = 1.0e-4;
-    ray.TMax = maxT;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(scene, RAY_FLAG_NONE, 0x10u, ray);
-    q.Proceed();
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    if (params[9u] == 0u)
+    {
+        RayDesc ray;
+        ray.Origin = org;
+        ray.Direction = dir;
+        ray.TMin = 1.0e-4;
+        ray.TMax = maxT;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, RAY_FLAG_NONE, 0x10u, ray);
+        q.Proceed();
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    }
+    float trans = 1.0;
+    float tMin = 1.0e-4;
+    for (uint step = 0u; step < 6u; step++)
+    {
+        if (tMin >= maxT || trans < 0.02)
+            break;
+        RayDesc ray;
+        ray.Origin = org;
+        ray.Direction = dir;
+        ray.TMin = tMin;
+        ray.TMax = maxT;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, RAY_FLAG_NONE, 0x10u, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            break;
+        float op = opacityAt(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+        if (op >= 0.99)
+            return 0.0;
+        trans *= (1.0 - op);
+        tMin = q.CommittedRayT() + 1.0e-3;
+    }
+    return trans;
 }
 
 float3 cosineHemisphere(float u1, float u2, float3 n)
@@ -448,6 +516,8 @@ float3 shadeSpecDirectOnly(uint instIdx, float3 hitP, float3 nOut, float3 hitN, 
             dist = sqrt(d2);
             wi = toL / dist;
             liRad = col / d2;
+            if (lights[o + 15u] != 0u)
+                liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
             if (kind == 2u)
             {
                 float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
@@ -964,6 +1034,93 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
         if (useCache && any(diffBrdfWeight > float3(1.0e-3)) && (((tid.x ^ tid.y) & 1u) == (frameIdx & 1u)))
         {
             hashDeposit(p, n, camOrg, baseCell, clampedIrr);
+        }
+    }
+
+    // 1b. Real-time Hardware RayQuery backlit subsurface transmission (matches A4 gi_trace 1-to-1).
+    if (sss > 0.001 && kD > 1.0e-3 && giW > 1.0e-3 && volDensity <= 0.0)
+    {
+        float3 sssRad = float3(materials[mi + 25u], materials[mi + 26u], materials[mi + 27u]);
+        float3 aSss = clamp(albedo, float3(0.001), float3(0.999));
+        float3 sssAlpha = 1.0 - exp(aSss * (-5.09406 + aSss * (2.61188 - aSss * 4.31805)));
+        float3 sssDiffLen = sssRad * rsqrt(max(float3(1.0) - sssAlpha, float3(0.015))) * 1.15;
+        float sssDiffMax = max(sssDiffLen.x, max(sssDiffLen.y, sssDiffLen.z));
+        if (sssDiffMax > 1.0e-4)
+        {
+            uint targetInst = ids.x - 1u;
+            uint mask = recvMask(targetInst);
+            uint lightCount = params[5u];
+            for (uint li = 0u; li < lightCount; li++)
+            {
+                uint o = li * 20u;
+                uint kind = lights[o];
+                if (kind == 3u || (lights[o + 14u] & mask) == 0u)
+                    continue;
+                float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+                float3 wi;
+                float dist;
+                float3 liRad;
+                if (kind == 1u)
+                {
+                    wi = -normalize(vec);
+                    dist = 1.0e30;
+                    liRad = col;
+                }
+                else
+                {
+                    float3 toL = vec - p;
+                    float d2 = dot(toL, toL);
+                    dist = sqrt(d2);
+                    wi = toL / max(dist, 1.0e-5);
+                    liRad = col / max(d2, 1.0e-4);
+                    if (lights[o + 15u] != 0u)
+                        liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
+                    if (kind == 2u)
+                    {
+                        float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                        float att = saturate(dot(axis, -wi) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                        liRad *= att * att;
+                    }
+                }
+                if (dot(n, wi) < 0.05)
+                {
+                    RayDesc sr;
+                    sr.Origin = p - n * 4.0e-3;
+                    sr.Direction = wi;
+                    sr.TMin = 0.0;
+                    sr.TMax = sssDiffMax * 3.0;
+                    RayQuery<RAY_FLAG_FORCE_OPAQUE> sq;
+                    sq.TraceRayInline(scene, 0, 0xFF, sr);
+                    while (sq.Proceed()) { }
+                    if (sq.CommittedStatus() == COMMITTED_TRIANGLE_HIT && sq.CommittedInstanceIndex() == targetInst)
+                    {
+                        float thick = sq.CommittedRayT();
+                        if (thick > 4.0e-3)
+                        {
+                            uint ei = targetInst * 16u;
+                            uint etri = instances[ei + 1u] + 3u * sq.CommittedPrimitiveIndex();
+                            uint evo = instances[ei];
+                            InstXform exf = loadInstXform(ei + 4u);
+                            float3 ep0 = xformPoint(exf, vertexPos(indices[etri] + evo));
+                            float3 ep1 = xformPoint(exf, vertexPos(indices[etri + 1u] + evo));
+                            float3 ep2 = xformPoint(exf, vertexPos(indices[etri + 2u] + evo));
+                            float3 nExit = normalize(cross(ep1 - ep0, ep2 - ep0));
+                            if (dot(wi, nExit) > 0.0)
+                            {
+                                float3 pExit = sr.Origin + wi * thick;
+                                float exitLit = shadowSimple(pExit + nExit * 3.0e-3, wi, dist * (1.0 - 1.0e-3));
+                                if (exitLit > 0.0)
+                                {
+                                    float3 sssTrans = exp(-thick / max(sssDiffLen, float3(1.0e-3)));
+                                    float exitCos = 0.30 + 0.70 * saturate(dot(nExit, wi));
+                                    indirectDiffuse += (kD * albedo / PI) * sss * sssTrans * exitLit * exitCos * liRad;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

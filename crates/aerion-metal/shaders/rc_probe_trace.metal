@@ -201,6 +201,12 @@ struct KernelContext_0
     texture2d<float, access::sample> wrcProbeAtlas_0;
     uint device* hashAccum_0;
     uint device* sharcDirAccum_0;
+    array<float, int(64)> threadgroup* gsCellImp_0;
+    array<uint, int(64)> threadgroup* gsCellActive_0;
+    array<uint, int(64)> threadgroup* gsHelperTarget_0;
+    array<uint, int(64)> threadgroup* gsHelperSubIdx_0;
+    array<float3, int(64)> threadgroup* gsRayRad_0;
+    array<float, int(64)> threadgroup* gsRayHit_0;
     array<float3, int(64)> threadgroup* gsIrrSum_0;
     array<float, int(64)> threadgroup* gsIrrW_0;
     array<float3, int(64)> threadgroup* gsDirSum_0;
@@ -3720,128 +3726,167 @@ void hashDepositDirectional_0(float3 pos_3, float3 n_8, float3 camOrg_4, float b
 }
 
 
-#line 807
+#line 813
 [[kernel]] void rc_probe_trace(uint3 gid_0 [[threadgroup_position_in_grid]], uint3 ltid_0 [[thread_position_in_threadgroup]], uint device* rcParams_1 [[buffer(13)]], uint device* rcProbeHeaders_1 [[buffer(14)]], texture2d<float, access::read_write> rcProbeRadianceOut_1 [[texture(6)]], uint device* params_1 [[buffer(12)]], texture2d<float, access::sample> rcProbePdf_1 [[texture(5)]], uint device* wrcParams_2 [[buffer(15)]], texture2d<uint, access::sample> curIds_1 [[texture(2)]], texture2d<float, access::sample> curGuide_1 [[texture(1)]], float device* curMotion_1 [[buffer(18)]], texture2d<float, access::sample> prevDirect_1 [[texture(3)]], texture2d<float, access::sample> prevIndirect_1 [[texture(4)]], metal::raytracing::acceleration_structure<metal::raytracing::instancing> scene_1 [[buffer(1)]], uint device* instances_1 [[buffer(4)]], float device* materials_1 [[buffer(5)]], uint device* indices_1 [[buffer(3)]], float device* uvs_1 [[buffer(10)]], TexHeap_default_0 constant* texHeap_1 [[buffer(0)]], float device* envPixels_1 [[buffer(9)]], float device* positions_1 [[buffer(2)]], float device* vnormals_1 [[buffer(11)]], uint device* hashKeys_1 [[buffer(19)]], float device* hashRadiance_1 [[buffer(21)]], float device* sharcDir_1 [[buffer(23)]], uint device* lights_1 [[buffer(6)]], float device* emitCdf_1 [[buffer(8)]], float device* emitters_1 [[buffer(7)]], uint device* wrcClipmap_2 [[buffer(16)]], uint device* wrcProbeMeta_2 [[buffer(17)]], texture2d<float, access::sample> wrcProbeAtlas_2 [[texture(0)]], uint device* hashAccum_1 [[buffer(20)]], uint device* sharcDirAccum_1 [[buffer(22)]])
 {
 
-#line 807
+#line 813
+    uint idleRank_0;
+
+#line 813
     thread KernelContext_0 kernelContext_16;
 
-#line 807
+#line 813
     (&kernelContext_16)->rcParams_0 = rcParams_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->rcProbeHeaders_0 = rcProbeHeaders_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->rcProbeRadianceOut_0 = rcProbeRadianceOut_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->params_0 = params_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->rcProbePdf_0 = rcProbePdf_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->wrcParams_0 = wrcParams_2;
 
-#line 807
+#line 813
     (&kernelContext_16)->curIds_0 = curIds_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->curGuide_0 = curGuide_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->curMotion_0 = curMotion_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->prevDirect_0 = prevDirect_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->prevIndirect_0 = prevIndirect_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->scene_0 = scene_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->instances_0 = instances_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->materials_0 = materials_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->indices_0 = indices_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->uvs_0 = uvs_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->texHeap_0 = texHeap_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->envPixels_0 = envPixels_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->positions_0 = positions_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->vnormals_0 = vnormals_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->hashKeys_0 = hashKeys_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->hashRadiance_0 = hashRadiance_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->sharcDir_0 = sharcDir_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->lights_0 = lights_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->emitCdf_0 = emitCdf_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->emitters_0 = emitters_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->wrcClipmap_0 = wrcClipmap_2;
 
-#line 807
+#line 813
     (&kernelContext_16)->wrcProbeMeta_0 = wrcProbeMeta_2;
 
-#line 807
+#line 813
     (&kernelContext_16)->wrcProbeAtlas_0 = wrcProbeAtlas_2;
 
-#line 807
+#line 813
     (&kernelContext_16)->hashAccum_0 = hashAccum_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->sharcDirAccum_0 = sharcDirAccum_1;
 
-#line 807
+#line 813
+    threadgroup array<float, int(64)> gsCellImp_1;
+
+#line 813
+    (&kernelContext_16)->gsCellImp_0 = &gsCellImp_1;
+
+#line 813
+    threadgroup array<uint, int(64)> gsCellActive_1;
+
+#line 813
+    (&kernelContext_16)->gsCellActive_0 = &gsCellActive_1;
+
+#line 813
+    threadgroup array<uint, int(64)> gsHelperTarget_1;
+
+#line 813
+    (&kernelContext_16)->gsHelperTarget_0 = &gsHelperTarget_1;
+
+#line 813
+    threadgroup array<uint, int(64)> gsHelperSubIdx_1;
+
+#line 813
+    (&kernelContext_16)->gsHelperSubIdx_0 = &gsHelperSubIdx_1;
+
+#line 813
+    threadgroup array<float3, int(64)> gsRayRad_1;
+
+#line 813
+    (&kernelContext_16)->gsRayRad_0 = &gsRayRad_1;
+
+#line 813
+    threadgroup array<float, int(64)> gsRayHit_1;
+
+#line 813
+    (&kernelContext_16)->gsRayHit_0 = &gsRayHit_1;
+
+#line 813
     threadgroup array<float3, int(64)> gsIrrSum_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->gsIrrSum_0 = &gsIrrSum_1;
 
-#line 807
+#line 813
     threadgroup array<float, int(64)> gsIrrW_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->gsIrrW_0 = &gsIrrW_1;
 
-#line 807
+#line 813
     threadgroup array<float3, int(64)> gsDirSum_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->gsDirSum_0 = &gsDirSum_1;
 
-#line 807
+#line 813
     threadgroup array<float, int(64)> gsLumW_1;
 
-#line 807
+#line 813
     (&kernelContext_16)->gsLumW_0 = &gsLumW_1;
 
     uint probeIdx_1 = gid_0.x;
@@ -3849,17 +3894,17 @@ void hashDepositDirectional_0(float3 pos_3, float3 n_8, float3 camOrg_4, float b
     if(probeIdx_1 >= rcParams_1[6U])
     {
 
-#line 812
+#line 818
         return;
     }
     uint tid_0 = ltid_0.y * 8U + ltid_0.x;
+    uint atlasCols_1 = (&kernelContext_16)->rcParams_0[5U];
+    uint2 _S216 = rcProbeAtlasOrigin_0(probeIdx_1, atlasCols_1);
 
-    uint2 _S216 = rcProbeAtlasOrigin_0(probeIdx_1, (&kernelContext_16)->rcParams_0[5U]);
-
-#line 816
+#line 822
     uint2 _S217 = ltid_0.xy;
 
-#line 816
+#line 822
     uint2 dstCoord_0 = _S216 + _S217;
 
     RcProbeHeader_0 h_3 = rcLoadProbeHeader_0((&kernelContext_16)->rcProbeHeaders_0, probeIdx_1);
@@ -3872,699 +3917,867 @@ void hashDepositDirectional_0(float3 pos_3, float3 n_8, float3 camOrg_4, float b
     uint lowW_0 = (&kernelContext_16)->params_0[0U];
     uint lowH_0 = (&kernelContext_16)->params_0[1U];
 
-#line 826
+#line 832
     float _S218 = pf_0(2U, &kernelContext_16);
 
-#line 826
+#line 832
     float _S219 = pf_0(59U, &kernelContext_16);
 
 
     float _S220 = float(lowW_0);
 
-#line 829
+#line 835
     float _S221 = float(lowH_0);
 
-#line 829
-    float _S222 = _S220 / _S221 * max(_S219, 9.9999997473787516e-05f);
+#line 835
+    float aspect_2 = _S220 / _S221 * max(_S219, 9.9999997473787516e-05f);
     uint frameIdx_0 = (&kernelContext_16)->params_0[4U];
     uint giFlags_0 = (&kernelContext_16)->params_0[52U];
 
-#line 831
-    bool _S223;
+#line 837
+    bool useSS_0;
     if((giFlags_0 & 1U) != 0U)
     {
 
-#line 832
-        _S223 = (&kernelContext_16)->params_0[55U] != 0U;
+#line 838
+        useSS_0 = (&kernelContext_16)->params_0[55U] != 0U;
 
-#line 832
+#line 838
     }
     else
     {
 
-#line 832
-        _S223 = false;
+#line 838
+        useSS_0 = false;
 
-#line 832
+#line 838
     }
     bool useCache_0 = (giFlags_0 & 4U) != 0U;
 
-#line 833
-    float _S224 = pf_0(53U, &kernelContext_16);
-    float _S225 = max(_S224, 0.05000000074505806f);
+#line 839
+    float _S222 = pf_0(53U, &kernelContext_16);
+    float _S223 = max(_S222, 0.05000000074505806f);
 
-#line 834
-    float _S226 = pf_0(54U, &kernelContext_16);
+#line 840
+    float _S224 = pf_0(54U, &kernelContext_16);
 
-#line 834
-    float _S227 = pf_0(24U, &kernelContext_16);
+#line 840
+    float _S225 = pf_0(24U, &kernelContext_16);
 
-#line 834
-    float _S228 = pf_0(28U, &kernelContext_16);
+#line 840
+    float _S226 = pf_0(28U, &kernelContext_16);
 
-#line 834
-    float _S229 = pf_0(32U, &kernelContext_16);
+#line 840
+    float _S227 = pf_0(32U, &kernelContext_16);
 
-    float3 camOrg_5 = float3(_S227, _S228, _S229);
+    float3 camOrg_5 = float3(_S225, _S226, _S227);
 
-    float2 _S230 = float2(_S217);
+#line 842
+    float2 _S228 = float2(0.5f) ;
 
-#line 838
-    float2 _S231 = float2(0.5f) ;
+#line 842
+    float2 _S229 = float2(0.125f) ;
 
-#line 838
-    float2 _S232 = float2(0.125f) ;
-
-#line 838
-    float2 cellCenterUv_0 = (_S230 + _S231) * _S232;
+    float2 cellCenterUv_0 = (float2(_S217) + _S228) * _S229;
     float3 centerDir_0 = rcOctDecode_0(cellCenterUv_0);
     float centerNd_0 = dot(centerDir_0, h_3.normal_0);
 
-    float2 _S233 = rcBlueNoise2_0(dstCoord_0, frameIdx_0, 0U);
-    float3 _S234 = float3(0.0f) ;
+    bool useIs_0 = ((&kernelContext_16)->rcParams_0[8U] & 4U) != 0U;
+    bool isActive_0 = centerNd_0 > -0.05000000074505806f;
 
-#line 843
+#line 849
+    bool useWrc_0;
+    if(useIs_0)
+    {
+
+#line 850
+        useWrc_0 = isActive_0;
+
+#line 850
+    }
+    else
+    {
+
+#line 850
+        useWrc_0 = false;
+
+#line 850
+    }
+
+#line 850
+    float cellImp_0;
+
+#line 850
+    if(useWrc_0)
+    {
+
+#line 850
+        int3 _S230 = int3(uint3(dstCoord_0, 0U));
+
+#line 850
+        cellImp_0 = (((&kernelContext_16)->rcProbePdf_0).read(vec<uint,2>(((_S230)).xy), uint(((_S230)).z)).x);
+
+#line 850
+    }
+    else
+    {
+
+#line 850
+        cellImp_0 = 0.0f;
+
+#line 850
+    }
+    (*(&kernelContext_16)->gsCellImp_0)[tid_0] = max(cellImp_0 - 1.6000000238418579f, 0.0f);
+
+#line 851
+    array<uint, int(64)> threadgroup* _S231 = (&kernelContext_16)->gsCellActive_0;
+
+#line 851
+    uint s_5;
+    if(isActive_0)
+    {
+
+#line 852
+        s_5 = 1U;
+
+#line 852
+    }
+    else
+    {
+
+#line 852
+        s_5 = 0U;
+
+#line 852
+    }
+
+#line 852
+    (*_S231)[tid_0] = s_5;
+
+#line 852
+    array<uint, int(64)> threadgroup* _S232 = (&kernelContext_16)->gsHelperTarget_0;
+    if(isActive_0)
+    {
+
+#line 853
+        s_5 = tid_0;
+
+#line 853
+    }
+    else
+    {
+
+#line 853
+        s_5 = 64U;
+
+#line 853
+    }
+
+#line 853
+    (*_S232)[tid_0] = s_5;
+
+#line 853
+    array<uint, int(64)> threadgroup* _S233 = (&kernelContext_16)->gsHelperSubIdx_0;
+    (*_S233)[tid_0] = 0U;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+#line 861
+    if(useIs_0)
+    {
+
+#line 861
+        useWrc_0 = !isActive_0;
+
+#line 861
+    }
+    else
+    {
+
+#line 861
+        useWrc_0 = false;
+
+#line 861
+    }
+
+#line 861
     float hitT_1;
 
-#line 843
-    float nd_0;
+#line 861
+    float rCnt_0;
 
-#line 843
-    uint s_5;
-
-#line 843
-    float3 rad_1;
-
-#line 843
-    float3 dir_5;
-
-#line 843
-    float3 dirL1_2;
-
-#line 848
-    if(centerNd_0 > -0.05000000074505806f)
+#line 861
+    if(useWrc_0)
     {
-        bool useIs_0 = ((&kernelContext_16)->rcParams_0[8U] & 4U) != 0U;
-        if(useIs_0)
+
+#line 861
+        s_5 = 0U;
+
+#line 861
+        hitT_1 = 0.0f;
+
+#line 861
+        uint idleRank_1 = 0U;
+
+#line 861
+        uint idleTotal_0 = 0U;
+
+#line 866
+        for(;;)
         {
 
-#line 851
-            int3 _S235 = int3(uint3(dstCoord_0, 0U));
+#line 866
+            if(s_5 < 64U)
+            {
+            }
+            else
+            {
 
-#line 851
-            hitT_1 = (((&kernelContext_16)->rcProbePdf_0).read(vec<uint,2>(((_S235)).xy), uint(((_S235)).z)).x);
+#line 866
+                break;
+            }
+            float excessSum_0 = hitT_1 + (*(&kernelContext_16)->gsCellImp_0)[s_5];
+            if(((*(&kernelContext_16)->gsCellActive_0)[s_5]) == 0U)
+            {
+                if(s_5 < tid_0)
+                {
 
-#line 851
+#line 871
+                    idleRank_0 = idleRank_1 + 1U;
+
+#line 871
+                }
+                else
+                {
+
+#line 871
+                    idleRank_0 = idleRank_1;
+
+#line 871
+                }
+
+                uint _S234 = idleTotal_0 + 1U;
+
+#line 873
+                idleRank_1 = idleRank_0;
+
+#line 873
+                idleTotal_0 = _S234;
+
+#line 869
+            }
+
+#line 866
+            s_5 = s_5 + 1U;
+
+#line 866
+            hitT_1 = excessSum_0;
+
+#line 866
+        }
+
+#line 876
+        if(hitT_1 > 0.25f)
+        {
+
+#line 876
+            useWrc_0 = idleTotal_0 > 0U;
+
+#line 876
         }
         else
         {
 
-#line 851
-            hitT_1 = 1.0f;
-
-#line 851
-        }
-
-#line 851
-        bool useWrc_0;
-
-
-        if(useIs_0)
-        {
-
-#line 854
-            useWrc_0 = hitT_1 >= 3.2000000476837158f;
-
-#line 854
-        }
-        else
-        {
-
-#line 854
+#line 876
             useWrc_0 = false;
 
-#line 854
+#line 876
         }
 
-#line 854
+#line 876
         if(useWrc_0)
         {
 
-#line 854
-            s_5 = 4U;
+            float _S235 = (float(idleRank_1) + 0.5f) / float(idleTotal_0) * hitT_1;
 
-#line 854
+#line 879
+            s_5 = 0U;
+
+#line 879
+            rCnt_0 = 0.0f;
+
+
+            for(;;)
+            {
+
+#line 882
+                if(s_5 < 64U)
+                {
+                }
+                else
+                {
+
+#line 882
+                    idleRank_0 = 64U;
+
+#line 882
+                    break;
+                }
+                float w_3 = (*(&kernelContext_16)->gsCellImp_0)[s_5];
+                if(((*(&kernelContext_16)->gsCellImp_0)[s_5]) > 0.0f)
+                {
+                    float acc_0 = rCnt_0 + w_3;
+                    if(acc_0 >= _S235)
+                    {
+
+#line 888
+                        idleRank_0 = s_5;
+
+
+                        break;
+                    }
+
+#line 891
+                    rCnt_0 = acc_0;
+
+#line 885
+                }
+
+#line 882
+                s_5 = s_5 + 1U;
+
+#line 882
+            }
+
+#line 895
+            if(idleRank_0 < 64U)
+            {
+                (*_S232)[tid_0] = idleRank_0;
+                (*_S233)[tid_0] = 1U + (idleRank_1 & 7U);
+
+#line 895
+            }
+
+#line 876
+        }
+
+#line 861
+    }
+
+#line 902
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint targetCell_0 = (*_S232)[tid_0];
+    uint subIdx_0 = (*_S233)[tid_0];
+    float3 _S236 = float3(0.0f) ;
+
+#line 906
+    thread float3 tracedRad_0 = _S236;
+    thread float tracedHitT_0 = 0.0f;
+
+#line 907
+    float3 rad_1;
+
+    if(targetCell_0 < 64U)
+    {
+        uint2 tCellXy_0 = uint2(targetCell_0 & 7U, targetCell_0 >> 3U);
+        uint2 _S237 = rcProbeAtlasOrigin_0(probeIdx_1, atlasCols_1);
+
+#line 912
+        float2 bn_0 = rcBlueNoise2_0(_S237 + tCellXy_0, frameIdx_0 + subIdx_0 * 17U, subIdx_0);
+
+#line 912
+        float2 subOff_0;
+
+        if(subIdx_0 == 0U)
+        {
+
+#line 914
+            subOff_0 = mix(float2(0.15000000596046448f) , float2(0.85000002384185791f) , bn_0);
+
+#line 914
         }
         else
         {
 
-#line 854
-            if(useIs_0)
-            {
+#line 921
+            uint q_4 = (subIdx_0 - 1U) & 3U;
 
-#line 854
-                useWrc_0 = hitT_1 >= 2.0f;
+#line 921
+            subOff_0 = float2(float(q_4 & 1U), float(q_4 >> 1U)) * _S228 + mix(float2(0.079999998211860657f) , float2(0.41999998688697815f) , bn_0);
 
-#line 854
-            }
-            else
-            {
-
-#line 854
-                useWrc_0 = false;
-
-#line 854
-            }
-
-#line 854
-            if(useWrc_0)
-            {
-
-#line 854
-                s_5 = 2U;
-
-#line 854
-            }
-            else
-            {
-
-#line 854
-                s_5 = 1U;
-
-#line 854
-            }
-
-#line 854
+#line 914
         }
 
-        float3 _S236 = h_3.worldPos_0 + h_3.normal_0 * float3(max(_S225 * 0.019999999552965164f, 0.0024999999441206455f)) ;
+#line 927
+        float3 sDir_0 = rcOctDecode_0((float2(tCellXy_0) + subOff_0) * _S229);
+        float sNd_0 = dot(sDir_0, h_3.normal_0);
+        if(sNd_0 < 0.019999999552965164f)
+        {
+            float3 sDir_1 = normalize(sDir_0 + h_3.normal_0 * float3((0.019999999552965164f - sNd_0)) );
+
+#line 931
+            hitT_1 = dot(sDir_1, h_3.normal_0);
+
+#line 931
+            rad_1 = sDir_1;
+
+#line 929
+        }
+        else
+        {
+
+#line 929
+            hitT_1 = sNd_0;
+
+#line 929
+            rad_1 = sDir_0;
+
+#line 929
+        }
+
+#line 935
+        float3 rayOrg_0 = h_3.worldPos_0 + h_3.normal_0 * float3(max(_S223 * 0.019999999552965164f, 0.0024999999441206455f)) ;
         if(((&kernelContext_16)->rcParams_0[8U] & 2U) != 0U)
         {
 
-#line 857
+#line 936
             useWrc_0 = (&kernelContext_16)->wrcParams_0[3U] == 0U;
 
-#line 857
+#line 936
         }
         else
         {
 
-#line 857
+#line 936
             useWrc_0 = false;
 
-#line 857
+#line 936
         }
-
-#line 857
-        float tSplit_0;
 
         if(useWrc_0)
         {
             float wrcBase_0 = (as_type<float>(((&kernelContext_16)->wrcParams_0[0U])));
-            float _S237 = max((as_type<float>(((&kernelContext_16)->wrcParams_0[9U]))), 1.5f);
+            float _S238 = max((as_type<float>(((&kernelContext_16)->wrcParams_0[9U]))), 1.5f);
             uint wCascade_0 = rcWrcSelectCascade_0(h_3.worldPos_0, camOrg_5, wrcBase_0);
             if(wCascade_0 < 4U)
             {
 
-#line 864
-                tSplit_0 = max(rcWrcCellSize_0(wrcBase_0, wCascade_0) * _S237, 1.5f);
+#line 943
+                rCnt_0 = max(rcWrcCellSize_0(wrcBase_0, wCascade_0) * _S238, 1.5f);
 
-#line 864
+#line 943
             }
             else
             {
 
-#line 864
-                tSplit_0 = 1.00000001504746622e+30f;
+#line 943
+                rCnt_0 = 1.00000001504746622e+30f;
 
-#line 864
+#line 943
             }
 
-#line 859
+#line 938
         }
         else
         {
 
-#line 859
-            tSplit_0 = 1.00000001504746622e+30f;
-
-#line 859
-        }
-
-#line 859
-        nd_0 = centerNd_0;
-
-#line 859
-        rad_1 = centerDir_0;
-
-#line 859
-        uint sr_0 = 0U;
-
-#line 859
-        dir_5 = _S234;
-
-#line 859
-        float hitAcc_0 = 0.0f;
-
-#line 870
-        for(;;)
-        {
-
-#line 870
-            if(sr_0 < s_5)
-            {
-            }
-            else
-            {
-
-#line 870
-                break;
-            }
-
-#line 870
-            float2 subOff_0;
-
-
-            if(s_5 == 4U)
-            {
-
-                float _S238 = float(sr_0);
-
-#line 876
-                subOff_0 = float2(float(sr_0 & 1U), float(sr_0 >> 1U)) * _S231 + mix(float2(0.079999998211860657f) , float2(0.41999998688697815f) , fract(_S233 + float2(_S238 * 0.3819659948348999f, _S238 * 0.6180340051651001f)));
-
-#line 873
-            }
-            else
-            {
-
-
-
-                if(s_5 == 2U)
-                {
-                    if(sr_0 == 0U)
-                    {
-
-#line 881
-                        subOff_0 = _S233;
-
-#line 881
-                    }
-                    else
-                    {
-
-#line 881
-                        subOff_0 = float2(1.0f)  - _S233;
-
-#line 881
-                    }
-
-#line 881
-                    subOff_0 = mix(float2(0.11999999731779099f) , float2(0.87999999523162842f) , subOff_0);
-
-#line 879
-                }
-                else
-                {
-
-#line 879
-                    subOff_0 = mix(float2(0.15000000596046448f) , float2(0.85000002384185791f) , _S233);
-
-#line 879
-                }
-
-#line 873
-            }
-
-#line 890
-            float3 sDir_0 = rcOctDecode_0((_S230 + subOff_0) * _S232);
-            float sNd_0 = dot(sDir_0, h_3.normal_0);
-
-#line 891
-            float sNd_1;
-            if(sNd_0 < 0.019999999552965164f)
-            {
-                float3 sDir_1 = normalize(sDir_0 + h_3.normal_0 * float3((0.019999999552965164f - sNd_0)) );
-                float _S239 = dot(sDir_1, h_3.normal_0);
-
-#line 895
-                dirL1_2 = sDir_1;
-
-#line 895
-                sNd_1 = _S239;
-
-#line 892
-            }
-            else
-            {
-
-#line 892
-                dirL1_2 = sDir_0;
-
-#line 892
-                sNd_1 = sNd_0;
-
-#line 892
-            }
-
-#line 897
-            if(sr_0 == 0U)
-            {
-
-#line 897
-                nd_0 = sNd_1;
-
-#line 897
-                rad_1 = dirL1_2;
-
-#line 897
-            }
-
-#line 903
-            uint seed_3 = probeIdx_1 * 1973U + tid_0 * 97U + sr_0 * 4099U + frameIdx_0 * 9277U + 26699U;
-            thread float3 sRad_0 = _S234;
-            thread float sHitT_0 = 0.0f;
-
-#line 905
-            bool _S240;
-
-            if(_S223)
-            {
-
-#line 907
-                _S240 = sNd_1 > 0.11999999731779099f;
-
-#line 907
-            }
-            else
-            {
-
-#line 907
-                _S240 = false;
-
-#line 907
-            }
-
-#line 907
-            bool hitSS_0;
-
-#line 907
-            if(_S240)
-            {
-
-#line 907
-                bool _S241 = screenSpaceTrace_0(_S236, dirL1_2, _S220, _S221, _S222, _S218, _S225, subOff_0.x, &sRad_0, &sHitT_0, &kernelContext_16);
-
-#line 907
-                hitSS_0 = _S241;
-
-#line 907
-            }
-            else
-            {
-
-#line 907
-                hitSS_0 = false;
-
-#line 907
-            }
-
-#line 912
-            if(!hitSS_0)
-            {
-
-
-
-                thread bool hitLocal_0 = false;
-
-#line 917
-                float3 _S242 = traceRtProbeRay_0(_S236, dirL1_2, 0.0010000000474974513f, tSplit_0, camOrg_5, _S225, useCache_0, seed_3, &sHitT_0, &hitLocal_0, &kernelContext_16);
-                sRad_0 = _S242;
-
-#line 918
-                bool _S243;
-                if(!hitLocal_0)
-                {
-
-#line 919
-                    _S243 = useWrc_0;
-
-#line 919
-                }
-                else
-                {
-
-#line 919
-                    _S243 = false;
-
-#line 919
-                }
-
-#line 919
-                bool _S244;
-
-#line 919
-                if(_S243)
-                {
-
-#line 919
-                    _S244 = tSplit_0 < 1.00000002004087734e+20f;
-
-#line 919
-                }
-                else
-                {
-
-#line 919
-                    _S244 = false;
-
-#line 919
-                }
-
-#line 919
-                if(_S244)
-                {
-                    thread float3 wrcRad_0;
-                    thread float wrcHit_0;
-                    bool _S245 = rcSampleWorldRadianceCache_0(_S236 + dirL1_2 * float3(tSplit_0) , dirL1_2, (&kernelContext_16)->wrcParams_0, (&kernelContext_16)->wrcClipmap_0, (&kernelContext_16)->wrcProbeMeta_0, (&kernelContext_16)->wrcProbeAtlas_0, &wrcRad_0, &wrcHit_0);
-
-#line 923
-                    if(_S245)
-                    {
-
-#line 933
-                        sRad_0 = wrcRad_0;
-                        sHitT_0 = tSplit_0 + wrcHit_0;
-
-#line 923
-                    }
-                    else
-                    {
+#line 938
+            rCnt_0 = 1.00000001504746622e+30f;
 
 #line 938
-                        thread bool hitFar_0 = false;
-
-#line 938
-                        float3 _S246 = traceRtProbeRay_0(_S236, dirL1_2, tSplit_0, 1.00000001504746622e+30f, camOrg_5, _S225, useCache_0, seed_3 + 199U, &sHitT_0, &hitFar_0, &kernelContext_16);
-                        sRad_0 = _S246;
-
-#line 923
-                    }
-
-#line 919
-                }
-
-#line 912
-            }
-
-#line 943
-            float3 _S247 = clampFirefly_0(max(sRad_0, _S234), _S226 * 2.0f);
-
-#line 943
-            sRad_0 = _S247;
-            float3 radAcc_0 = dir_5 + _S247;
-            float hitAcc_1 = hitAcc_0 + sHitT_0;
-
-#line 870
-            sr_0 = sr_0 + 1U;
-
-#line 870
-            dir_5 = radAcc_0;
-
-#line 870
-            hitAcc_0 = hitAcc_1;
-
-#line 870
         }
 
 #line 947
-        float invSub_0 = 1.0f / float(s_5);
+        uint seed_3 = probeIdx_1 * 1973U + targetCell_0 * 97U + subIdx_0 * 4099U + frameIdx_0 * 9277U + 26699U;
 
-        float _S248 = hitAcc_0 * invSub_0;
+        if(useSS_0)
+        {
 
-#line 845
-        float3 _S249 = rad_1;
+#line 949
+            useSS_0 = hitT_1 > 0.11999999731779099f;
 
-#line 845
-        rad_1 = dir_5 * float3(invSub_0) ;
+#line 949
+        }
+        else
+        {
 
-#line 845
+#line 949
+            useSS_0 = false;
+
+#line 949
+        }
+
+#line 949
+        bool hitSS_0;
+
+#line 949
+        if(useSS_0)
+        {
+
+#line 949
+            bool _S239 = screenSpaceTrace_0(rayOrg_0, rad_1, _S220, _S221, aspect_2, _S218, _S223, subOff_0.x, &tracedRad_0, &tracedHitT_0, &kernelContext_16);
+
+#line 949
+            hitSS_0 = _S239;
+
+#line 949
+        }
+        else
+        {
+
+#line 949
+            hitSS_0 = false;
+
+#line 949
+        }
+
+#line 954
+        if(!hitSS_0)
+        {
+            thread bool hitLocal_0 = false;
+
+#line 956
+            float3 _S240 = traceRtProbeRay_0(rayOrg_0, rad_1, 0.0010000000474974513f, rCnt_0, camOrg_5, _S223, useCache_0, seed_3, &tracedHitT_0, &hitLocal_0, &kernelContext_16);
+            tracedRad_0 = _S240;
+            if(!hitLocal_0)
+            {
+
+#line 958
+                useSS_0 = useWrc_0;
+
+#line 958
+            }
+            else
+            {
+
+#line 958
+                useSS_0 = false;
+
+#line 958
+            }
+
+#line 958
+            if(useSS_0)
+            {
+
+#line 958
+                useSS_0 = rCnt_0 < 1.00000002004087734e+20f;
+
+#line 958
+            }
+            else
+            {
+
+#line 958
+                useSS_0 = false;
+
+#line 958
+            }
+
+#line 958
+            if(useSS_0)
+            {
+                thread float3 wrcRad_0;
+                thread float wrcHit_0;
+                bool _S241 = rcSampleWorldRadianceCache_0(rayOrg_0 + rad_1 * float3(rCnt_0) , rad_1, (&kernelContext_16)->wrcParams_0, (&kernelContext_16)->wrcClipmap_0, (&kernelContext_16)->wrcProbeMeta_0, (&kernelContext_16)->wrcProbeAtlas_0, &wrcRad_0, &wrcHit_0);
+
+#line 962
+                if(_S241)
+                {
+
+#line 972
+                    tracedRad_0 = wrcRad_0;
+                    tracedHitT_0 = rCnt_0 + wrcHit_0;
+
+#line 962
+                }
+                else
+                {
+
+#line 977
+                    thread bool hitFar_0 = false;
+
+#line 977
+                    float3 _S242 = traceRtProbeRay_0(rayOrg_0, rad_1, rCnt_0, 1.00000001504746622e+30f, camOrg_5, _S223, useCache_0, seed_3 + 199U, &tracedHitT_0, &hitFar_0, &kernelContext_16);
+                    tracedRad_0 = _S242;
+
+#line 962
+                }
+
+#line 958
+            }
+
+#line 954
+        }
+
+#line 982
+        tracedRad_0 = clampFirefly_0(max(tracedRad_0, _S236), _S224 * 2.0f);
+
+#line 909
+    }
+
+#line 909
+    array<float3, int(64)> threadgroup* _S243 = (&kernelContext_16)->gsRayRad_0;
+
+#line 985
+    (*_S243)[tid_0] = tracedRad_0;
+
+#line 985
+    array<float, int(64)> threadgroup* _S244 = (&kernelContext_16)->gsRayHit_0;
+    (*_S244)[tid_0] = tracedHitT_0;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+#line 994
+    float _S245 = max(centerNd_0, 0.0f);
+    if(isActive_0)
+    {
+        float3 _S246 = (*_S243)[tid_0];
+        float _S247 = (*_S244)[tid_0];
+
+        if(useIs_0)
+        {
+
+#line 1000
+            s_5 = 0U;
+
+#line 1000
+            rad_1 = _S246;
+
+#line 1000
+            hitT_1 = _S247;
+
+#line 1000
+            rCnt_0 = 1.0f;
+
+            for(;;)
+            {
+
+#line 1002
+                if(s_5 < 64U)
+                {
+                }
+                else
+                {
+
+#line 1002
+                    break;
+                }
+                if(((*(&kernelContext_16)->gsCellActive_0)[s_5]) == 0U)
+                {
+
+#line 1004
+                    useSS_0 = ((*(&kernelContext_16)->gsHelperTarget_0)[s_5]) == tid_0;
+
+#line 1004
+                }
+                else
+                {
+
+#line 1004
+                    useSS_0 = false;
+
+#line 1004
+                }
+
+#line 1004
+                if(useSS_0)
+                {
+
+                    float hSum_0 = hitT_1 + (*(&kernelContext_16)->gsRayHit_0)[s_5];
+                    float rCnt_1 = rCnt_0 + 1.0f;
+
+#line 1008
+                    rad_1 = rad_1 + (*(&kernelContext_16)->gsRayRad_0)[s_5];
+
+#line 1008
+                    hitT_1 = hSum_0;
+
+#line 1008
+                    rCnt_0 = rCnt_1;
+
+#line 1004
+                }
+
+#line 1002
+                s_5 = s_5 + 1U;
+
+#line 1002
+            }
+
+#line 1000
+        }
+        else
+        {
+
+#line 1000
+            rad_1 = _S246;
+
+#line 1000
+            rCnt_0 = 1.0f;
+
+#line 1000
+            hitT_1 = _S247;
+
+#line 1000
+        }
+
+#line 1013
+        float _S248 = hitT_1 / rCnt_0;
+
+#line 1013
+        rad_1 = rad_1 / float3(rCnt_0) ;
+
+#line 1013
         hitT_1 = _S248;
 
-#line 845
-        dir_5 = _S249;
-
-
+#line 995
     }
     else
     {
 
-#line 848
-        rad_1 = _S234;
+#line 995
+        rad_1 = _S236;
 
-#line 848
+#line 995
         hitT_1 = 0.0f;
 
-#line 848
-        nd_0 = centerNd_0;
-
-#line 848
-        dir_5 = centerDir_0;
-
-#line 848
+#line 995
     }
 
-#line 952
+#line 1016
     (&kernelContext_16)->rcProbeRadianceOut_0.write(float4(rad_1, hitT_1),dstCoord_0);
 
 
 
-    float wCos_0 = max(nd_0, 0.0f) * rcOctCellSolidAngle_0(cellCenterUv_0);
+    float wCos_0 = max(_S245, 0.0f) * rcOctCellSolidAngle_0(cellCenterUv_0);
     float lRad_0 = lum_0(rad_1) * wCos_0;
 
-#line 957
-    array<float3, int(64)> threadgroup* _S250 = (&kernelContext_16)->gsIrrSum_0;
-    (*_S250)[tid_0] = rad_1 * float3(wCos_0) ;
+#line 1021
+    array<float3, int(64)> threadgroup* _S249 = (&kernelContext_16)->gsIrrSum_0;
+    (*_S249)[tid_0] = rad_1 * float3(wCos_0) ;
 
-#line 958
-    array<float, int(64)> threadgroup* _S251 = (&kernelContext_16)->gsIrrW_0;
-    (*_S251)[tid_0] = wCos_0;
+#line 1022
+    array<float, int(64)> threadgroup* _S250 = (&kernelContext_16)->gsIrrW_0;
+    (*_S250)[tid_0] = wCos_0;
 
-#line 959
-    array<float3, int(64)> threadgroup* _S252 = (&kernelContext_16)->gsDirSum_0;
-    (*_S252)[tid_0] = dir_5 * float3(lRad_0) ;
+#line 1023
+    array<float3, int(64)> threadgroup* _S251 = (&kernelContext_16)->gsDirSum_0;
+    (*_S251)[tid_0] = centerDir_0 * float3(lRad_0) ;
 
-#line 960
-    array<float, int(64)> threadgroup* _S253 = (&kernelContext_16)->gsLumW_0;
-    (*_S253)[tid_0] = lRad_0;
+#line 1024
+    array<float, int(64)> threadgroup* _S252 = (&kernelContext_16)->gsLumW_0;
+    (*_S252)[tid_0] = lRad_0;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-#line 962
+#line 1026
     s_5 = 32U;
 
     for(;;)
     {
 
-#line 964
+#line 1028
         if(s_5 > 0U)
         {
         }
         else
         {
 
-#line 964
+#line 1028
             break;
         }
         if(tid_0 < s_5)
         {
-            uint _S254 = tid_0 + s_5;
+            uint _S253 = tid_0 + s_5;
 
-#line 968
-            (*_S250)[tid_0] = (*_S250)[tid_0] + (*(&kernelContext_16)->gsIrrSum_0)[_S254];
-            (*_S251)[tid_0] = (*_S251)[tid_0] + (*(&kernelContext_16)->gsIrrW_0)[_S254];
-            (*_S252)[tid_0] = (*_S252)[tid_0] + (*(&kernelContext_16)->gsDirSum_0)[_S254];
-            (*_S253)[tid_0] = (*_S253)[tid_0] + (*(&kernelContext_16)->gsLumW_0)[_S254];
+#line 1032
+            (*_S249)[tid_0] = (*_S249)[tid_0] + (*(&kernelContext_16)->gsIrrSum_0)[_S253];
+            (*_S250)[tid_0] = (*_S250)[tid_0] + (*(&kernelContext_16)->gsIrrW_0)[_S253];
+            (*_S251)[tid_0] = (*_S251)[tid_0] + (*(&kernelContext_16)->gsDirSum_0)[_S253];
+            (*_S252)[tid_0] = (*_S252)[tid_0] + (*(&kernelContext_16)->gsLumW_0)[_S253];
 
-#line 966
+#line 1030
         }
 
-#line 973
+#line 1037
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-#line 964
+#line 1028
         s_5 = s_5 >> 1U;
 
-#line 964
+#line 1028
     }
 
-#line 976
+#line 1040
     if(tid_0 == 0U)
     {
 
-#line 976
-        _S223 = useCache_0;
+#line 1040
+        useSS_0 = useCache_0;
 
-#line 976
+#line 1040
     }
     else
     {
 
-#line 976
-        _S223 = false;
+#line 1040
+        useSS_0 = false;
 
-#line 976
+#line 1040
     }
 
-#line 976
-    if(_S223)
+#line 1040
+    if(useSS_0)
     {
 
-#line 976
-        _S223 = ((*(&kernelContext_16)->gsIrrW_0)[int(0)]) > 9.9999997473787516e-06f;
+#line 1040
+        useSS_0 = ((*(&kernelContext_16)->gsIrrW_0)[int(0)]) > 9.9999997473787516e-06f;
 
-#line 976
+#line 1040
     }
     else
     {
 
-#line 976
-        _S223 = false;
+#line 1040
+        useSS_0 = false;
 
-#line 976
+#line 1040
     }
 
-#line 976
-    if(_S223)
+#line 1040
+    if(useSS_0)
     {
         float3 irrOverPi_0 = (*(&kernelContext_16)->gsIrrSum_0)[int(0)] / float3((*(&kernelContext_16)->gsIrrW_0)[int(0)]) ;
 
-#line 978
-        array<float, int(64)> threadgroup* _S255 = (&kernelContext_16)->gsLumW_0;
-        bool hasDir_1 = ((*_S255)[int(0)]) > 9.9999997473787516e-06f;
+#line 1042
+        array<float, int(64)> threadgroup* _S254 = (&kernelContext_16)->gsLumW_0;
+        bool hasDir_1 = ((*_S254)[int(0)]) > 9.9999997473787516e-06f;
+
+#line 1043
+        float3 dirL1_2;
         if(hasDir_1)
         {
 
-#line 980
-            dirL1_2 = (*(&kernelContext_16)->gsDirSum_0)[int(0)] / float3((*_S255)[int(0)]) ;
+#line 1044
+            dirL1_2 = (*(&kernelContext_16)->gsDirSum_0)[int(0)] / float3((*_S254)[int(0)]) ;
 
-#line 980
+#line 1044
         }
         else
         {
 
-#line 980
-            dirL1_2 = _S234;
+#line 1044
+            dirL1_2 = _S236;
 
-#line 980
+#line 1044
         }
 
-#line 980
-        hashDepositDirectional_0(h_3.worldPos_0, h_3.normal_0, camOrg_5, _S225, irrOverPi_0, dirL1_2, hasDir_1, &kernelContext_16);
+#line 1044
+        hashDepositDirectional_0(h_3.worldPos_0, h_3.normal_0, camOrg_5, _S223, irrOverPi_0, dirL1_2, hasDir_1, &kernelContext_16);
 
-#line 976
+#line 1040
     }
 
-#line 983
+#line 1047
     return;
 }
 

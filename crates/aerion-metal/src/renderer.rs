@@ -98,6 +98,7 @@ struct FrameGraph {
     p_rc_place: Option<PassId>,
     p_rc_world_mark: Option<PassId>,
     p_rc_world_trace: Option<PassId>,
+    p_rc_world_filter: Option<PassId>,
     p_rc_probe_pdf: Option<PassId>,
     p_rc_trace: Option<PassId>,
     p_rc_filter: Option<PassId>,
@@ -1466,6 +1467,13 @@ impl AerionRenderer {
                     &cache.keys,
                     &cache.radiance,
                 )?;
+            } else if Some(pass.pass_id) == fg.p_rc_world_filter {
+                let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
+                let rc = rc_res.ok_or(Error::Resource("rc res"))?;
+                let wp = wrc_params_buf
+                    .as_ref()
+                    .ok_or(Error::Resource("wrc params"))?;
+                crate::rc::encode_world_filter(pass, pipes, rc, wp)?;
             } else if Some(pass.pass_id) == fg.p_rc_probe_pdf {
                 let pipes = rc_pipes.ok_or(Error::Resource("rc pipes"))?;
                 let rc = rc_res.ok_or(Error::Resource("rc res"))?;
@@ -2312,6 +2320,7 @@ impl AerionRenderer {
                 p_rc_place,
                 p_rc_world_mark,
                 p_rc_world_trace,
+                p_rc_world_filter,
                 p_rc_probe_pdf,
                 p_rc_trace,
                 p_rc_filter,
@@ -2322,6 +2331,7 @@ impl AerionRenderer {
                 let t_place = g.add_transient("rc_probes", ResourceKind::Buffer { bytes: 4 });
                 let t_wmark = g.add_transient("rc_wrc_q", ResourceKind::Buffer { bytes: 4 });
                 let t_wtrace = g.add_transient("rc_wrc_atlas", ResourceKind::Buffer { bytes: 4 });
+                let t_wfilt = g.add_transient("rc_wrc_filt", ResourceKind::Buffer { bytes: 4 });
                 let t_pdf = g.add_transient("rc_pdf", ResourceKind::Buffer { bytes: 4 });
                 let t_trace = g.add_transient("rc_rad", ResourceKind::Buffer { bytes: 4 });
                 let t_filt = g.add_transient("rc_filt", ResourceKind::Buffer { bytes: 4 });
@@ -2345,16 +2355,22 @@ impl AerionRenderer {
                     vec![t_wmark],
                     vec![t_wtrace],
                 );
+                let p_wf = g.add_pass(
+                    "rc_world_filter",
+                    PassKind::Compute,
+                    vec![t_wmark, t_wtrace],
+                    vec![t_wfilt],
+                );
                 let p_pdf = g.add_pass(
                     "rc_probe_pdf",
                     PassKind::Compute,
-                    vec![t_place, t_wtrace],
+                    vec![t_place, t_wfilt],
                     vec![t_pdf],
                 );
                 let p_tr = g.add_pass(
                     "rc_probe_trace",
                     PassKind::Compute,
-                    vec![cur_tok, t_place, t_wtrace, t_pdf],
+                    vec![cur_tok, t_place, t_wfilt, t_pdf],
                     vec![t_trace],
                 );
                 let p_fi = g.add_pass(
@@ -2387,6 +2403,7 @@ impl AerionRenderer {
                     Some(p_pl),
                     Some(p_wm),
                     Some(p_wt),
+                    Some(p_wf),
                     Some(p_pdf),
                     Some(p_tr),
                     Some(p_fi),
@@ -2409,10 +2426,13 @@ impl AerionRenderer {
                     None,
                     None,
                     None,
+                    None,
                     Some(p_gc),
                 )
             } else {
-                (None, None, None, None, None, None, None, None, None, None)
+                (
+                    None, None, None, None, None, None, None, None, None, None, None,
+                )
             };
 
             let p_temporal = if temporal {
@@ -2491,6 +2511,7 @@ impl AerionRenderer {
                 p_rc_place,
                 p_rc_world_mark,
                 p_rc_world_trace,
+                p_rc_world_filter,
                 p_rc_probe_pdf,
                 p_rc_trace,
                 p_rc_filter,

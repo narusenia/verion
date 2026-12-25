@@ -184,17 +184,85 @@ bool sharcQueryDirectional(float3 pos, float3 n, float3 viewDir, float3 camOrg, 
     return false;
 }
 
+float iesFactor(uint po, float3 d)
+{
+    float3 l = float3(
+        asfloat(lights[po]) * d.x + asfloat(lights[po + 1u]) * d.y + asfloat(lights[po + 2u]) * d.z,
+        asfloat(lights[po + 3u]) * d.x + asfloat(lights[po + 4u]) * d.y + asfloat(lights[po + 5u]) * d.z,
+        asfloat(lights[po + 6u]) * d.x + asfloat(lights[po + 7u]) * d.y + asfloat(lights[po + 8u]) * d.z);
+    float theta = acos(clamp(-l.z, -1.0, 1.0)) * (180.0 / PI);
+    float phi = atan2(l.y, l.x) * (180.0 / PI);
+    if (phi < 0.0)
+        phi += 360.0;
+    uint i = min(uint(theta), 179u);
+    uint j = min(uint(phi), 359u);
+    float ft = theta - float(i);
+    float fp = phi - float(j);
+    uint t = po + 9u;
+    float a = lerp(asfloat(lights[t + j * 181u + i]), asfloat(lights[t + j * 181u + i + 1u]), ft);
+    float b = lerp(asfloat(lights[t + (j + 1u) * 181u + i]), asfloat(lights[t + (j + 1u) * 181u + i + 1u]), ft);
+    return lerp(a, b, fp);
+}
+
+float opacityAt(uint instIdx, uint prim, float2 bary)
+{
+    uint inst = instIdx * 16u;
+    uint mi = instances[inst + 2u] * 44u;
+    float op = materials[mi + 22u];
+    uint texOp = uint(materials[mi + 23u]);
+    if (texOp == 0u)
+        return op;
+    uint vo = instances[inst];
+    uint tri = instances[inst + 1u] + 3u * prim;
+    uint i0 = indices[tri] + vo;
+    uint i1 = indices[tri + 1u] + vo;
+    uint i2 = indices[tri + 2u] + vo;
+    float2 uv0 = float2(uvs[8u * i0], uvs[8u * i0 + 1u]);
+    float2 uv1 = float2(uvs[8u * i1], uvs[8u * i1 + 1u]);
+    float2 uv2 = float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
+    float2 uv = (1.0 - bary.x - bary.y) * uv0 + bary.x * uv1 + bary.y * uv2;
+    return op * texHeap.textures[NonUniformResourceIndex(texOp - 1u)]
+        .SampleLevel(texHeap.linearSampler, uv, 0.0)
+        .r;
+}
+
 float shadowSimple(float3 org, float3 dir, float maxT)
 {
-    RayDesc ray;
-    ray.Origin = org;
-    ray.Direction = dir;
-    ray.TMin = 1.0e-4;
-    ray.TMax = maxT;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(scene, RAY_FLAG_NONE, 0x10u, ray);
-    q.Proceed();
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    if (params[9u] == 0u)
+    {
+        RayDesc ray;
+        ray.Origin = org;
+        ray.Direction = dir;
+        ray.TMin = 1.0e-4;
+        ray.TMax = maxT;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, RAY_FLAG_NONE, 0x10u, ray);
+        q.Proceed();
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
+    }
+    float trans = 1.0;
+    float tMin = 1.0e-4;
+    for (uint step = 0u; step < 6u; step++)
+    {
+        if (tMin >= maxT || trans < 0.02)
+            break;
+        RayDesc ray;
+        ray.Origin = org;
+        ray.Direction = dir;
+        ray.TMin = tMin;
+        ray.TMax = maxT;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, RAY_FLAG_NONE, 0x10u, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            break;
+        float op = opacityAt(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics());
+        if (op >= 0.99)
+            return 0.0;
+        trans *= (1.0 - op);
+        tMin = q.CommittedRayT() + 1.0e-3;
+    }
+    return trans;
 }
 
 float3 clampFirefly(float3 c, float maxRad)
@@ -243,29 +311,72 @@ void rc_world_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
     float3 camOrg = float3(pf(24u), pf(28u), pf(32u));
     uint seed = slot * 1973u + tid * 97u + frameIdx * 9277u + 41357u;
 
-    // World probes start at `tMin = cs * 0.25` to skip immediate self-geometry inside the cell.
-    RayDesc ray;
-    ray.Origin = probePos;
-    ray.Direction = dir;
-    ray.TMin = max(cs * 0.15, 0.02);
-    ray.TMax = 1.0e30;
-    RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(scene, RAY_FLAG_NONE, 0x02u, ray);
-    q.Proceed();
-
-    float3 rad = float3(0.0);
+    // World probes start at `tMin = cs * 0.15` to skip immediate self-geometry inside the cell,
+    // honoring alpha cutouts when `params[9u] != 0` so foliage/fences transmit sky & bounce light.
+    bool hitFound = false;
+    uint instIdx = 0u;
+    uint prim = 0u;
+    float2 bary = float2(0.0);
     float hitT = 1.0e5;
 
-    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    if (params[9u] == 0u)
+    {
+        RayDesc ray;
+        ray.Origin = probePos;
+        ray.Direction = dir;
+        ray.TMin = max(cs * 0.15, 0.02);
+        ray.TMax = 1.0e30;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, RAY_FLAG_NONE, 0x02u, ray);
+        q.Proceed();
+        if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+        {
+            hitFound = true;
+            instIdx = q.CommittedInstanceIndex();
+            prim = q.CommittedPrimitiveIndex();
+            bary = q.CommittedTriangleBarycentrics();
+            hitT = q.CommittedRayT();
+        }
+    }
+    else
+    {
+        float tMin = max(cs * 0.15, 0.02);
+        for (uint step = 0u; step < 6u; step++)
+        {
+            RayDesc ray;
+            ray.Origin = probePos;
+            ray.Direction = dir;
+            ray.TMin = tMin;
+            ray.TMax = 1.0e30;
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+            q.TraceRayInline(scene, RAY_FLAG_NONE, 0x02u, ray);
+            q.Proceed();
+            if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+                break;
+            uint cInst = q.CommittedInstanceIndex();
+            uint cPrim = q.CommittedPrimitiveIndex();
+            float2 cBary = q.CommittedTriangleBarycentrics();
+            float op = opacityAt(cInst, cPrim, cBary);
+            if (op >= 0.99 || (op > 0.05 && hash01(seed + 101u + step * 31u) < op))
+            {
+                hitFound = true;
+                instIdx = cInst;
+                prim = cPrim;
+                bary = cBary;
+                hitT = q.CommittedRayT();
+                break;
+            }
+            tMin = q.CommittedRayT() + 1.0e-3;
+        }
+    }
+
+    float3 rad = float3(0.0);
+    if (!hitFound)
     {
         rad = hasEnv ? envRadiance(dir) : sky;
     }
     else
     {
-        hitT = q.CommittedRayT();
-        uint instIdx = q.CommittedInstanceIndex();
-        uint prim = q.CommittedPrimitiveIndex();
-        float2 bary = q.CommittedTriangleBarycentrics();
         uint inst = instIdx * 16u;
         uint vo = instances[inst];
         uint tri = instances[inst + 1u] + 3u * prim;
@@ -306,14 +417,39 @@ void rc_world_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
         float3 hitAlb = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
         float hitMetal = materials[mi + 6u];
         uint texBase = uint(materials[mi + 10u]);
-        if (texBase > 0u)
+        uint texMR = uint(materials[mi + 11u]);
+        uint matFlags = asuint(materials[mi + 35u]);
+        if ((matFlags & 1u) != 0u)
+        {
+            float3 c0 = float3(uvs[8u * i0 + 4u], uvs[8u * i0 + 5u], uvs[8u * i0 + 6u]);
+            float3 c1 = float3(uvs[8u * i1 + 4u], uvs[8u * i1 + 5u], uvs[8u * i1 + 6u]);
+            float3 c2 = float3(uvs[8u * i2 + 4u], uvs[8u * i2 + 5u], uvs[8u * i2 + 6u]);
+            hitAlb *= (b0 * c0 + b1 * c1 + b2 * c2);
+        }
+        if (texBase > 0u || texMR > 0u)
         {
             float2 uv = b0 * float2(uvs[8u * i0], uvs[8u * i0 + 1u])
                       + b1 * float2(uvs[8u * i1], uvs[8u * i1 + 1u])
                       + b2 * float2(uvs[8u * i2], uvs[8u * i2 + 1u]);
-            hitAlb *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
-                .SampleLevel(texHeap.linearSampler, uv, 3.0)
-                .rgb;
+            if (texBase > 0u)
+            {
+                float2 baseUv = uv;
+                if ((matFlags & 2u) != 0u)
+                {
+                    baseUv = b0 * float2(uvs[8u * i0 + 2u], uvs[8u * i0 + 3u])
+                           + b1 * float2(uvs[8u * i1 + 2u], uvs[8u * i1 + 3u])
+                           + b2 * float2(uvs[8u * i2 + 2u], uvs[8u * i2 + 3u]);
+                }
+                hitAlb *= texHeap.textures[NonUniformResourceIndex(texBase - 1u)]
+                    .SampleLevel(texHeap.linearSampler, baseUv, 3.0)
+                    .rgb;
+            }
+            if (texMR > 0u)
+            {
+                hitMetal *= texHeap.textures[NonUniformResourceIndex(texMR - 1u)]
+                    .SampleLevel(texHeap.linearSampler, uv, 3.0)
+                    .b;
+            }
         }
 
         // Direct lighting at distant world-probe hit.
@@ -356,6 +492,8 @@ void rc_world_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
                     dist = sqrt(d2);
                     wi = toL / dist;
                     liRad = col / d2;
+                    if (lights[o + 15u] != 0u)
+                        liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
                     if (kind == 2u)
                     {
                         float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
@@ -413,6 +551,8 @@ void rc_world_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
                 dist = sqrt(d2);
                 wi = toL / dist;
                 liRad = col / d2;
+                if (lights[o + 15u] != 0u)
+                    liRad *= iesFactor(lights[o + 15u] - 1u, -wi);
                 if (kind == 2u)
                 {
                     float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
