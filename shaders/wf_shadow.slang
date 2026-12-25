@@ -18,16 +18,14 @@ void wf_shadow(uint3 tid : SV_DispatchThreadID)
     bool ended = (packed & 1u) != 0u;
     float3 contrib = float3(asfloat(shadowQueue[so + 8]), asfloat(shadowQueue[so + 9]), asfloat(shadowQueue[so + 10]));
 
-    bool vis = !occluded(org, dir, tmax);
+    float3 sTr = shadowTransmittance(org, dir, tmax);
     if (ended)
     {
-        float3 total = get3(13, p);
-        if (vis)
-            total += contrib;
+        float3 total = get3(13, p) + contrib * sTr;
         finishPathTotal(p, total);
     }
-    else if (vis)
+    else if (any(sTr > 0.0))
     {
-        put3(13, p, get3(13, p) + contrib);
+        put3(13, p, get3(13, p) + contrib * sTr);
     }
 }

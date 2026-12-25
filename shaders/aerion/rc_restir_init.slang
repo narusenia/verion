@@ -85,7 +85,7 @@ void rc_restir_init(uint3 tid : SV_DispatchThreadID)
 
     float3 n = normalize(curGuide[tid.xy].xyz);
     float3 albedo = float3(albedoDepth[4u * pixel], albedoDepth[4u * pixel + 1u], albedoDepth[4u * pixel + 2u]);
-    uint mi = (ids.y - 1u) * 48u;
+    uint mi = (ids.y - 1u) * 56u;
     float metallic = materials[mi + 6u];
     float rough = materials[mi + 7u];
     float packedA = texSpec[tid.xy].a;

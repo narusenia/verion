@@ -65,7 +65,7 @@ uint2 fsMain(VsOut inp, uint primId : SV_PrimitiveID) : SV_Target0
 {
     if (cam.hasTranslucent != 0u)
     {
-        uint mi = instances[inp.instanceId * 16u + 2u] * 48u;
+        uint mi = instances[inp.instanceId * 16u + 2u] * 56u;
         float op = materials[mi + 22u];
         uint tex = uint(materials[mi + 23u]);
         if (tex > 0u && op > 0.0)

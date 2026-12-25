@@ -2201,7 +2201,7 @@ VcmLightEmission_0 vcmSampleLightEmission_0(Rng_0 thread* rng_2, KernelContext_0
 }
 
 
-#line 1085 "shaders/include/pt_core.slang"
+#line 1157 "shaders/include/pt_core.slang"
 struct Hit_0
 {
     bool hit_0;
@@ -2223,7 +2223,7 @@ struct RayDesc_0
 };
 
 
-#line 1219 "shaders/include/pt_core.slang"
+#line 1291 "shaders/include/pt_core.slang"
 Hit_0 traceClosestMasked_0(float3 org_1, float3 dir_9, float tMin_0, float tMax_0, uint rayMask_0, KernelContext_0 thread* kernelContext_17)
 {
     thread RayDesc_0 ray_0;
@@ -2236,137 +2236,137 @@ Hit_0 traceClosestMasked_0(float3 org_1, float3 dir_9, float tMin_0, float tMax_
     for(;;)
     {
 
-#line 1228
+#line 1300
         bool _S124 = ((&q_0)->next());
 
-#line 1228
+#line 1300
         if(_S124)
         {
         }
         else
         {
 
-#line 1228
+#line 1300
             break;
         }
 
-#line 1228
+#line 1300
     }
     thread Hit_0 h_1;
     uint _S125 = (_slang_committed_intersection_type_to_uint((&q_0)->get_committed_intersection_type()));
 
-#line 1230
+#line 1302
     bool _S126 = _S125 == 1U;
 
-#line 1230
+#line 1302
     (&h_1)->hit_0 = _S126;
 
-#line 1230
+#line 1302
     uint _S127;
     if(_S126)
     {
 
-#line 1231
+#line 1303
         uint _S128 = ((&q_0)->get_committed_instance_id());
 
-#line 1231
+#line 1303
         _S127 = _S128;
 
-#line 1231
+#line 1303
     }
     else
     {
 
-#line 1231
+#line 1303
         _S127 = 0U;
 
-#line 1231
+#line 1303
     }
 
-#line 1231
+#line 1303
     (&h_1)->inst_0 = _S127;
     if((&h_1)->hit_0)
     {
 
-#line 1232
+#line 1304
         uint _S129 = ((&q_0)->get_committed_primitive_id());
 
-#line 1232
+#line 1304
         _S127 = _S129;
 
-#line 1232
+#line 1304
     }
     else
     {
 
-#line 1232
+#line 1304
         _S127 = 0U;
 
-#line 1232
+#line 1304
     }
 
-#line 1232
+#line 1304
     (&h_1)->prim_0 = _S127;
 
-#line 1232
+#line 1304
     float _S130;
     if((&h_1)->hit_0)
     {
 
-#line 1233
+#line 1305
         float _S131 = ((&q_0)->get_committed_distance());
 
-#line 1233
+#line 1305
         _S130 = _S131;
 
-#line 1233
+#line 1305
     }
     else
     {
 
-#line 1233
+#line 1305
         _S130 = 0.0f;
 
-#line 1233
+#line 1305
     }
 
-#line 1233
+#line 1305
     (&h_1)->t_2 = _S130;
 
-#line 1233
+#line 1305
     float2 _S132;
     if((&h_1)->hit_0)
     {
 
-#line 1234
+#line 1306
         float2 _S133 = ((&q_0)->get_committed_triangle_barycentric_coord());
 
-#line 1234
+#line 1306
         _S132 = _S133;
 
-#line 1234
+#line 1306
     }
     else
     {
 
-#line 1234
+#line 1306
         _S132 = float2(0.0f) ;
 
-#line 1234
+#line 1306
     }
 
-#line 1234
+#line 1306
     (&h_1)->bary_0 = _S132;
     (&h_1)->hasBary_0 = true;
     return h_1;
 }
 
 
-#line 1244
+#line 1316
 Hit_0 traceClosest_0(float3 org_2, float3 dir_10, KernelContext_0 thread* kernelContext_18)
 {
 
-#line 1244
+#line 1316
     Hit_0 _S134 = traceClosestMasked_0(org_2, dir_10, 0.0f, 1.00000001504746622e+30f, 255U, kernelContext_18);
 
     return _S134;
@@ -2391,7 +2391,7 @@ float opacityAt_0(uint instIdx_0, uint prim_1, float2 bary_1, KernelContext_0 th
     uint _S135 = instIdx_0 * 16U;
 
 #line 760
-    uint mi_0 = kernelContext_20->instances_0[_S135 + 2U] * 48U;
+    uint mi_0 = kernelContext_20->instances_0[_S135 + 2U] * 56U;
     float op_0 = kernelContext_20->materials_0[mi_0 + 22U];
     uint tex_1 = uint(kernelContext_20->materials_0[mi_0 + 23U]);
 
@@ -2561,7 +2561,7 @@ float3 vcmWorldToCam_0(float3 p_0, KernelContext_0 thread* kernelContext_22)
 }
 
 
-#line 1096 "shaders/include/pt_core.slang"
+#line 1168 "shaders/include/pt_core.slang"
 float2 sampleAperture_0(float2 q_1, float aperture_0, uint blades_0, float rot_0)
 {
     if(blades_0 < 3U)
@@ -2573,7 +2573,7 @@ float2 sampleAperture_0(float2 q_1, float aperture_0, uint blades_0, float rot_0
     float fn_0 = float(blades_0);
     float _S169 = q_1.y * fn_0;
 
-#line 1105
+#line 1177
     float _S170 = min(floor(_S169), fn_0 - 1.0f);
 
     float dTheta_0 = 6.2831854820251465f / fn_0;
@@ -4373,7 +4373,7 @@ VcmHitInfo_0 vcmDecodeHit_0(const Hit_0 thread* hq_0, float3 org_3, float3 dir_1
     }
 
     uint matIdx_1 = kernelContext_33->instances_0[inst_2 + 2U];
-    uint mi_1 = matIdx_1 * 48U;
+    uint mi_1 = matIdx_1 * 56U;
     uint matFlags_0 = (as_type<uint>((kernelContext_33->materials_0[mi_1 + 35U])));
     float3 albedo_1 = float3(kernelContext_33->materials_0[mi_1], kernelContext_33->materials_0[mi_1 + 1U], kernelContext_33->materials_0[mi_1 + 2U]);
 
@@ -8046,7 +8046,7 @@ uint vcmCellHash_0(int3 cell_0)
         }
 
 #line 192
-        uint miCheck_0 = (&kernelContext_46)->instances_0[_S486.inst_0 * 16U + 2U] * 48U;
+        uint miCheck_0 = (&kernelContext_46)->instances_0[_S486.inst_0 * 16U + 2U] * 56U;
         if(heroLam_0 == 0.0f)
         {
 

@@ -124,7 +124,7 @@ struct pixelInput_0
 
     if((cam_1->hasTranslucent_0) != 0U)
     {
-        uint mi_0 = (&kernelContext_1)->instances_0[_S1.instanceId_0 * 16U + 2U] * 48U;
+        uint mi_0 = (&kernelContext_1)->instances_0[_S1.instanceId_0 * 16U + 2U] * 56U;
         float op_0 = (&kernelContext_1)->materials_0[mi_0 + 22U];
         uint tex_0 = uint((&kernelContext_1)->materials_0[mi_0 + 23U]);
 

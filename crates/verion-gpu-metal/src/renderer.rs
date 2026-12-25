@@ -608,6 +608,7 @@ impl Renderer {
             let (table, tlas) = pack::pack_instances(scene, &self.meshes, &bases);
             report.bytes_uploaded += size_of_val(&table[..]);
             self.instances = upload(&self.ctx, &table)?;
+            self.info.has_shadow_catcher = scene.has_shadow_catchers();
             if plan.tlas {
                 let insts: Vec<Instance> = tlas
                     .iter()

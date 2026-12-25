@@ -826,7 +826,7 @@ bool screenSpaceTrace_0(float3 origin_0, float3 dir_0, float w_1, float h_2, flo
 float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 thread* kernelContext_3)
 {
     uint inst_0 = instIdx_0 * 16U;
-    uint mi_0 = kernelContext_3->instances_0[inst_0 + 2U] * 48U;
+    uint mi_0 = kernelContext_3->instances_0[inst_0 + 2U] * 56U;
     float op_0 = kernelContext_3->materials_0[mi_0 + 22U];
     uint texOp_0 = uint(kernelContext_3->materials_0[mi_0 + 23U]);
     if(texOp_0 == 0U)
@@ -2767,7 +2767,7 @@ float3 traceRtProbeRay_0(float3 org_1, float3 dir_3, float minT_0, float maxT_1,
     uint inst_2 = instIdx_2 * 16U;
     uint vo_1 = kernelContext_14->instances_0[inst_2];
     uint tri_1 = kernelContext_14->instances_0[inst_2 + 1U] + 3U * prim_1;
-    uint mi_1 = kernelContext_14->instances_0[inst_2 + 2U] * 48U;
+    uint mi_1 = kernelContext_14->instances_0[inst_2 + 2U] * 56U;
     uint i0_0 = kernelContext_14->indices_0[tri_1] + vo_1;
     uint i1_0 = kernelContext_14->indices_0[tri_1 + 1U] + vo_1;
     uint i2_0 = kernelContext_14->indices_0[tri_1 + 2U] + vo_1;

@@ -790,7 +790,7 @@ RcDiReservoir_0 rcLoadReservoir_0(uint device* buf_1, uint pixel_1)
 
     float3 n_1 = normalize((((&kernelContext_4)->curGuide_0).read(vec<uint,2>(((_S50)).xy), uint(((_S50)).z))).xyz);
     float3 albedo_1 = float3((&kernelContext_4)->albedoDepth_0[_S52], (&kernelContext_4)->albedoDepth_0[_S52 + 1U], (&kernelContext_4)->albedoDepth_0[_S52 + 2U]);
-    uint mi_0 = (_S51.y - 1U) * 48U;
+    uint mi_0 = (_S51.y - 1U) * 56U;
     float _S55 = (&kernelContext_4)->materials_0[mi_0 + 6U];
     float _S56 = (&kernelContext_4)->materials_0[mi_0 + 7U];
     float packedA_0 = (((&kernelContext_4)->texSpec_0).read(vec<uint,2>(((_S50)).xy), uint(((_S50)).z))).w;

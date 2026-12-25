@@ -618,7 +618,7 @@ VcmHitInfo vcmDecodeHit(Hit hq, float3 org, float3 dir, float pathLen, float lam
     float3 n = outside ? ns : -ns;
 
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 48u;
+    uint mi = matIdx * 56u;
     uint matFlags = asuint(materials[mi + 35u]);
     float3 albedo = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
     if ((matFlags & 1u) != 0u)
@@ -864,7 +864,7 @@ Surface vcmMakeLightVertSurface(VcmLightVertex lv, float3 woCamW, out float3 T, 
     basis(lv.ns, T, B);
     woCamL = float3(dot(woCamW, T), dot(woCamW, B), max(dot(woCamW, lv.ns), 1.0e-4));
     bool outside = (lv.flags & VCM_FLAG_OUTSIDE) != 0u;
-    uint mi = lv.matIdx * 48u;
+    uint mi = lv.matIdx * 56u;
     float alpha = max(lv.rough * lv.rough, 1.0e-3);
     float transmission = clamp(materials[mi + 8u], 0.0, 1.0);
     Surface s;

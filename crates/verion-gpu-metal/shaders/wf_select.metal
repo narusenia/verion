@@ -22,44 +22,44 @@ float pf_0(uint i_0, KernelContext_0 thread* kernelContext_0)
 }
 
 
-#line 3365
+#line 3468
 bool pixelActive_0(uint p_0, KernelContext_0 thread* kernelContext_1)
 {
 
-#line 3365
+#line 3468
     float _S1 = pf_0(33U, kernelContext_1);
 
     if(_S1 <= 0.0f)
     {
 
-#line 3368
+#line 3471
         return true;
     }
 
-#line 3369
+#line 3472
     uint _S2 = 3U * p_0;
 
-#line 3369
+#line 3472
     float device* _S3 = kernelContext_1->pixelStats_0+_S2;
 
-#line 3369
+#line 3472
     float n_0 = *_S3;
     if((*_S3) < float(kernelContext_1->params_0[int(34)]))
     {
 
-#line 3371
+#line 3474
         return true;
     }
 
-#line 3372
+#line 3475
     float mean_0 = *(kernelContext_1->pixelStats_0+(_S2 + 1U)) / n_0;
 
     float _S4 = sqrt(max(*(kernelContext_1->pixelStats_0+(_S2 + 2U)) / n_0 - mean_0 * mean_0, 0.0f) * n_0 / (n_0 - 1.0f) / n_0);
 
-#line 3374
+#line 3477
     float _S5 = pf_0(33U, kernelContext_1);
 
-#line 3374
+#line 3477
     return _S4 > (_S5 * max(mean_0, 0.05000000074505806f));
 }
 

@@ -757,7 +757,7 @@ float reflectivePdf(Surface s, float3 woL, float3 wiL)
 // material factor times the opacity texture's red channel at the hit's UV (finest level, so a cutout stays sharp).
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16 + 2] * 48;
+    uint mi = instances[instIdx * 16 + 2] * 56;
     float op = materials[mi + 22];
     uint tex = uint(materials[mi + 23]);
     if (tex > 0 && op > 0.0)
@@ -819,6 +819,78 @@ bool occluded(float3 o, float3 d, float tmax)
             return false;
     }
     return true;
+}
+
+// Colored shadow transmittance supporting both stochastic opacity cutouts AND Cycles-style
+// Transparent Shadows (`matFlags & 4u`, colored Fresnel transmission through thin glass panes).
+float3 shadowTransmittance(float3 o, float3 d, float tmax)
+{
+    if (!alphaCompiled || params[81] == 0)
+    {
+        RayDesc ray;
+        ray.Origin = o;
+        ray.Direction = d;
+        ray.TMin = 0.0;
+        ray.TMax = tmax;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(scene, 0, 0x10, ray);
+        while (q.Proceed()) { }
+        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? float3(0.0) : float3(1.0);
+    }
+    float3 tr = float3(1.0);
+    for (uint layer = 0u; layer < 8u; layer++)
+    {
+        RayDesc ray;
+        ray.Origin = o;
+        ray.Direction = d;
+        ray.TMin = 0.0;
+        ray.TMax = tmax;
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, 0, 0x10, ray);
+        while (q.Proceed()) { }
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            return tr;
+        uint hitInst = q.CommittedInstanceIndex();
+        uint hitPrim = q.CommittedPrimitiveIndex();
+        float2 bary = q.CommittedTriangleBarycentrics();
+        uint mi = instances[hitInst * 16u + 2u] * 56u;
+        uint matFlags = asuint(materials[mi + 35u]);
+        float trans = transmissionCompiled ? materials[mi + 8u] : 0.0;
+        float metallic = materials[mi + 6u];
+        if (transmissionCompiled && (matFlags & 4u) != 0u && trans > 0.0 && metallic < 1.0)
+        {
+            // Thin glass Transparent Shadow: attenuate by base color and Fresnel transmission.
+            float3 glassTint = float3(materials[mi], materials[mi + 1u], materials[mi + 2u]);
+            float ior = max(materials[mi + 9u], 1.0);
+            float3 nTri = triOutwardNormal(hitInst, hitPrim);
+            float cosN = max(abs(dot(nTri, d)), 0.05);
+            float F = fresnelDielectric(cosN, ior);
+            tr *= glassTint * (trans * (1.0 - metallic) * (1.0 - F));
+            if (max(tr.x, max(tr.y, tr.z)) <= 1.0e-3)
+                return float3(0.0);
+        }
+        else
+        {
+            float opacity = opacityAt(hitInst, hitPrim, bary);
+            if (opacity >= 1.0)
+                return float3(0.0);
+            uint h = asuint(o.x) * 73856093u ^ asuint(o.y) * 19349663u ^ asuint(o.z) * 83492791u
+                ^ asuint(d.x) * 2654435761u ^ asuint(d.y) * 40503u ^ asuint(d.z) * 2246822519u ^ layer * 3266489917u;
+            h ^= h >> 16u;
+            h *= 0x7feb352du;
+            h ^= h >> 15u;
+            h *= 0x846ca68bu;
+            h ^= h >> 16u;
+            if (float(h >> 8u) * (1.0 / 16777216.0) < opacity)
+                return float3(0.0);
+        }
+        float adv = q.CommittedRayT() + 1.0e-4;
+        o += d * adv;
+        tmax -= adv;
+        if (tmax <= 0.0)
+            return tr;
+    }
+    return float3(0.0);
 }
 
 // Compact 16-bit octahedral unit normal encoding so Light Tree MIS PDF evaluation on the next
@@ -1357,7 +1429,7 @@ float3 sssExitShadingNormal(uint instIdx, uint primIdx, float2 bary, float3 ngOu
         if (dot(ns, ngOut) < 0.0)
             ns = -ns;
     }
-    uint mi = instances[inst + 2] * 48;
+    uint mi = instances[inst + 2] * 56;
     uint texNm = uint(materials[mi + 13]);
     if (texNm > 0 && bumpWeight > 0.01)
     {
@@ -2016,7 +2088,7 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
             float opacity = opacityAt(hq.inst, hq.prim, float2(b1, b2));
             if (opacity < 1.0 && rng.next() >= opacity)
             {
-                uint miPass = instances[inst + 2] * 48;
+                uint miPass = instances[inst + 2] * 56;
                 float volDens = materials[miPass + 31];
                 if (sssCompiled && volDens > 0.0 && outside)
                 {
@@ -2114,7 +2186,7 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
         float3 n = outside ? ns : -ns;
         float3 nPreBump = n;
 
-        uint mi = instances[inst + 2] * 48;
+        uint mi = instances[inst + 2] * 56;
         uint matFlags = asuint(materials[mi + 35]);
         float3 albedo = float3(materials[mi], materials[mi + 1], materials[mi + 2]);
         if ((matFlags & 1u) != 0u)
@@ -2140,6 +2212,9 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
         uint texSss = sssCompiled ? uint(materials[mi + 41]) : 0u;
         uint texIrid = layeredBsdfCompiled ? uint(materials[mi + 46]) : 0u;
         uint texIridThick = layeredBsdfCompiled ? uint(materials[mi + 47]) : 0u;
+        uint texOccl = uint(materials[mi + 48]);
+        float occlStrength = materials[mi + 49];
+        float occlFactor = 1.0;
         float2 texRM = float2(1.0); // x = roughness (green), y = metallic (blue)
         float3 texEmission = float3(1.0);
         float3 anisoTexVal = float3(1.0, 0.5, 1.0); // RG=(1,0) -> (1.0, 0.5), B=1.0
@@ -2153,7 +2228,7 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
         float texIridThickVal = 1.0;
         float3 uvTg = float3(0.0);
         bool hasUvTg = false;
-        if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texSss + texIrid + texIridThick > 0 || aniso > 1.0e-4)
+        if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texSss + texIrid + texIridThick + texOccl > 0 || aniso > 1.0e-4)
         {
             float2 uv0 = float2(uvs[8 * i0], uvs[8 * i0 + 1]);
             float2 uv1 = float2(uvs[8 * i1], uvs[8 * i1 + 1]);
@@ -2197,6 +2272,8 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                 texIridMul = sampleTexture(texIrid - 1, uv, footprint).x;
             if (layeredBsdfCompiled && texIridThick > 0)
                 texIridThickVal = sampleTexture(texIridThick - 1, uv, footprint).y;
+            if (texOccl > 0)
+                occlFactor = lerp(1.0, sampleTexture(texOccl - 1, uv, footprint).x, occlStrength);
             if (texNm > 0 || (layeredBsdfCompiled && aniso > 1.0e-4))
             {
                 // Tangent frame from the UV derivatives of this triangle; green points up the image (-v).
@@ -2429,9 +2506,13 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
             surf.iridescenceThickness = 0.0;
         }
 
+        // glTF 2.0 occlusionTexture: attenuates indirect diffuse illumination (`depth >= 1`)
+        // without darkening direct light sources.
+        float aoIndirect = (depth >= 1u) ? occlFactor : 1.0;
+
         // Partition diffuse vs subsurface BEFORE NEE so the exit point reuses the single NEE &
         // bounce path below with zero duplicated RayQuery/light loops (keeps non-SSS occupancy high).
-        float diffSurfaceShare = 1.0;
+        float diffSurfaceShare = aoIndirect;
         float neeSurfaceScale = 1.0;
         float pSssBranch = 0.0;
         if (sssCompiled && sssEff > 0.0)
@@ -2802,7 +2883,7 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
 #endif
                         float wl = nrcCut ? 1.0 : (pl * pl / max(pl * pl + qb * qb, 1.0e-30));
                         Lobes l = evalLobes(surf, woL, wiL);
-                        l.diffuse *= diffSurfaceShare;
+                        l.diffuse *= diffSurfaceShare * (depth == 0u ? occlFactor : 1.0);
                         float3 contrib = thr * (l.diffuse + l.specular) * leE * (wl * neeSurfaceScale / max(pl, 1.0e-30));
                         if (any(contrib > 0.0))
                         {
@@ -2815,6 +2896,26 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                     }
                 }
 
+                if (!deferredShadowCompiled && depth == 0u && (instFlags & 0x40u) != 0u)
+                {
+                    // Shadow Catcher matte (Cycles-style VFX compositing): outputs the background
+                    // plate attenuated by the direct-light shadow ratio, while still participating
+                    // in indirect GI bounces when hit at depth >= 1.
+                    float3 bgPlate = (params[42] != 0u)
+                        ? float3(0.0)
+                        : (sky + (hasEnv ? envRadianceBilinear(dir) : float3(0.0)));
+                    float shadowRatio = 1.0;
+                    if (haveShadow)
+                    {
+                        float3 sTr = shadowTransmittance(sOrg, sDir, sTMax);
+                        float unlitL = lum(sContrib);
+                        if (unlitL > 1.0e-6)
+                            shadowRatio = saturate(lum(sContrib * sTr) / unlitL);
+                    }
+                    st.parts.add(0u, 0u, bgPlate * shadowRatio);
+                    alive = false;
+                    break;
+                }
                 if (haveShadow)
                 {
                     if (deferredShadowCompiled)
@@ -2827,15 +2928,17 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                     }
                     else
                     {
-                        if (!occluded(sOrg, sDir, sTMax))
+                        float3 sTr = shadowTransmittance(sOrg, sDir, sTMax);
+                        if (any(sTr > 0.0))
                         {
-                            st.parts.add(depth, sCls, sContrib);
+                            float3 litContrib = sContrib * sTr;
+                            st.parts.add(depth, sCls, litContrib);
 #ifdef HAS_GUIDE_GRID
                             if (depth >= 1u && (params[114] & 4u) != 0u && ((pixel + sampleIdx) & 3u) == 0u)
                             {
                                 uint writeHalf = ((params[114] >> 1u) & 1u) ^ 1u;
                                 float thrL = max(lum(thr), 1.0e-4);
-                                guideRecord(guideGrid, writeHalf, org, dir, pf(115), lum(sContrib) / thrL);
+                                guideRecord(guideGrid, writeHalf, org, dir, pf(115), lum(litContrib) / thrL);
                             }
 #endif
                         }

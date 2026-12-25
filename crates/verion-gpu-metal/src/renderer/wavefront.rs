@@ -108,7 +108,7 @@ impl Renderer {
         let nrc = self.nrc.is_some();
         let sss = self.has_sss;
         let lighting = acc.lighting.is_some();
-        let deferred_shadow = !restir && !nrc && !sss && !lighting;
+        let deferred_shadow = !restir && !nrc && !sss && !lighting && !self.info.has_shadow_catcher;
         let spec = PipelineSpec {
             restir,
             nrc,

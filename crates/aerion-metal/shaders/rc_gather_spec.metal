@@ -393,7 +393,7 @@ float3 xformPoint_0(const InstXform_0 thread* x_2, float3 v_2)
 float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 thread* kernelContext_8)
 {
     uint inst_1 = instIdx_0 * 16U;
-    uint mi_0 = kernelContext_8->instances_0[inst_1 + 2U] * 48U;
+    uint mi_0 = kernelContext_8->instances_0[inst_1 + 2U] * 56U;
     float op_0 = kernelContext_8->materials_0[mi_0 + 22U];
     uint texOp_0 = uint(kernelContext_8->materials_0[mi_0 + 23U]);
     if(texOp_0 == 0U)
@@ -1777,7 +1777,7 @@ float3 shadeSpecOpaqueHit_0(uint instIdx_2, float3 hitP_1, float3 nOut_1, float3
             uint binst_0 = bi_0 * 16U;
             uint bvo_0 = kernelContext_16->instances_0[binst_0];
             uint btri_0 = kernelContext_16->instances_0[binst_0 + 1U] + 3U * bp_0;
-            uint bmi_0 = kernelContext_16->instances_0[binst_0 + 2U] * 48U;
+            uint bmi_0 = kernelContext_16->instances_0[binst_0 + 2U] * 56U;
             uint bi0_0 = kernelContext_16->indices_0[btri_0] + bvo_0;
             uint bi1_0 = kernelContext_16->indices_0[btri_0 + 1U] + bvo_0;
             uint bi2_0 = kernelContext_16->indices_0[btri_0 + 2U] + bvo_0;
@@ -1995,7 +1995,7 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
         uint inst_2 = instIdx_3 * 16U;
         uint vo_1 = kernelContext_17->instances_0[inst_2];
         uint tri_1 = kernelContext_17->instances_0[inst_2 + 1U] + 3U * prim_1;
-        uint mi_1 = kernelContext_17->instances_0[inst_2 + 2U] * 48U;
+        uint mi_1 = kernelContext_17->instances_0[inst_2 + 2U] * 56U;
         uint i0_0 = kernelContext_17->indices_0[tri_1] + vo_1;
         uint i1_0 = kernelContext_17->indices_0[tri_1 + 1U] + vo_1;
         uint i2_0 = kernelContext_17->indices_0[tri_1 + 2U] + vo_1;
@@ -2955,7 +2955,7 @@ float3 spectralWeight_0(float u_3)
     }
 
 #line 735
-    uint mi_2 = (_S194.y - 1U) * 48U;
+    uint mi_2 = (_S194.y - 1U) * 56U;
     int2 _S196 = int2(_S192);
 
 #line 736

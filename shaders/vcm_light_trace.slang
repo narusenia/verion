@@ -189,7 +189,7 @@ void vcm_light_trace(uint3 tid : SV_DispatchThreadID)
         // On the first dispersive glass hit, lock onto a continuous stratified Hero Wavelength in
         // [380, 720] nm and convert flux to scalar spectral flux at `heroLam` so all downstream
         // refraction, reflection, t=1 splatting, VC, and VM carry exact continuous CIE 1931 color!
-        uint miCheck = instances[hq.inst * 16u + 2u] * 48u;
+        uint miCheck = instances[hq.inst * 16u + 2u] * 56u;
         if (heroLam == 0.0 && vcmSpectralEnabled() && materials[miCheck + 21u] > 0.0 && materials[miCheck + 8u] > 0.0)
         {
             float u0 = float(pcg(pathId ^ (params[43] * 0x9E3779B9u) ^ 0x517CC1B7u)) * (1.0 / 4294967296.0);

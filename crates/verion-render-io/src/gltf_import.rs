@@ -9,7 +9,7 @@ use crate::{
 use gltf::{Document, camera::Projection, khr_lights_punctual::Kind, mesh::Mode};
 use verion_scene::{
     BaseBsdf, Camera, ColorSpace, IDENTITY, Image, ImageId, Instance, Light, LightId, Material,
-    MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform,
+    MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform, instance_flags,
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
@@ -26,6 +26,36 @@ const SUPPORTED: [&str; 11] = [
     "KHR_materials_iridescence",
     "KHR_materials_volume",
 ];
+
+/// Parses optional per-node Verion ray-visibility & matte flags from glTF `node.extras`.
+fn parse_node_visibility_flags(extras: &gltf::json::Extras) -> Option<u8> {
+    let raw = extras.as_ref()?;
+    let val: gltf::json::Value = gltf::json::deserialize::from_str(raw.get()).ok()?;
+    let obj = val.as_object()?;
+    let mut any = false;
+    let mut flags = instance_flags::DEFAULT;
+    let mut set_bit = |key: &str, bit: u8| {
+        if let Some(b) = obj.get(key).and_then(|v| v.as_bool()) {
+            any = true;
+            if b {
+                flags |= bit;
+            } else {
+                flags &= !bit;
+            }
+        }
+    };
+    set_bit("verion_visible_camera", instance_flags::VISIBLE_CAMERA);
+    set_bit("verion_visible_diffuse", instance_flags::VISIBLE_DIFFUSE);
+    set_bit("verion_visible_glossy", instance_flags::VISIBLE_GLOSSY);
+    set_bit(
+        "verion_visible_transmission",
+        instance_flags::VISIBLE_TRANSMISSION,
+    );
+    set_bit("verion_visible_shadow", instance_flags::VISIBLE_SHADOW);
+    set_bit("verion_holdout", instance_flags::HOLDOUT);
+    set_bit("verion_shadow_catcher", instance_flags::SHADOW_CATCHER);
+    any.then_some(flags)
+}
 
 pub struct Import {
     pub scene: Scene,
@@ -223,6 +253,7 @@ impl Importer<'_> {
         let world = mul(parent, &node.transform().matrix());
         let transform = to_transform(&world);
 
+        let node_flags = parse_node_visibility_flags(node.extras());
         if let Some(mesh) = node.mesh() {
             for prim in mesh.primitives() {
                 if let Some((mesh_id, material_id)) = self.primitive(idx, &mesh, &prim)? {
@@ -231,6 +262,9 @@ impl Importer<'_> {
                         material: material_id,
                         transform,
                     })?;
+                    if let Some(flags) = node_flags {
+                        self.scene.set_instance_flags(instance_id, flags);
+                    }
                     self.instance_bindings.push(InstanceBinding {
                         node: idx,
                         instance_id,
@@ -589,10 +623,24 @@ impl Importer<'_> {
                 false,
             );
         }
-        if m.occlusion_texture().is_some() {
-            self.warnings.push(format!(
-                "material {name}: occlusion textures are not supported yet and were ignored"
-            ));
+        if let Some(t) = m.occlusion_texture() {
+            base.occlusion_strength = t.strength().clamp(0.0, 1.0);
+            base.occlusion_texture = self.texture(
+                &name,
+                "occlusion",
+                t.tex_coord(),
+                t.texture().source().index(),
+                false,
+            );
+        }
+        if let Some(raw) = m.extras()
+            && let Ok(val) = gltf::json::deserialize::from_str::<gltf::json::Value>(raw.get())
+            && val
+                .get("verion_transparent_shadows")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        {
+            base.transparent_shadows = true;
         }
         // Alpha: the base color factor times the base color texture's alpha. BLEND is the opacity, MASK is all or
         // nothing at the cutoff. A texture alpha becomes a gray image in `opacity_texture`.

@@ -576,7 +576,7 @@ float3 xformNormal_0(const InstXform_0 thread* xf_2, float3 n_0)
     uint vo_0 = (&kernelContext_5)->instances_0[inst_0];
     uint tri_0 = (&kernelContext_5)->instances_0[inst_0 + 1U] + 3U * prim_0;
     uint matIdx_0 = (&kernelContext_5)->instances_0[inst_0 + 2U];
-    uint mi_0 = matIdx_0 * 48U;
+    uint mi_0 = matIdx_0 * 56U;
 
     uint i0_0 = (&kernelContext_5)->indices_0[tri_0] + vo_0;
     uint i1_0 = (&kernelContext_5)->indices_0[tri_0 + 1U] + vo_0;

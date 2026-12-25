@@ -186,6 +186,7 @@ def convert_legacy_material(mat):
             transmission = 0.96
             ior = 1.02
             roughness = 0.02
+            mat["verion_transparent_shadows"] = True
 
         if em_nodes:
             en = em_nodes[0]
@@ -225,21 +226,36 @@ def convert_legacy_material(mat):
     nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
 
 
-def hide_cycles_helpers():
-    """Hides Cycles camera-invisible helper/portal planes so they do not appear as opaque
-    floating cards in glTF."""
+def tag_ray_visibility_and_hide_portals():
+    """Exports Cycles per-object ray visibility (camera/diffuse/glossy/transmission/shadow,
+    holdout, shadow catcher) into glTF node extras, while hiding pure Cycles light portals."""
     for obj in list(bpy.data.objects):
         if obj.type != "MESH":
             continue
-        vis_cam = getattr(obj, "visible_camera", True)
         lname = obj.name.lower()
         mat_portal = any(
             slot.material is not None and "portal" in slot.material.name.lower()
             for slot in obj.material_slots
         )
-        if not vis_cam or "portal" in lname or mat_portal:
+        if "portal" in lname or mat_portal:
             obj.hide_render = True
             obj.hide_viewport = True
+            continue
+        vis_cam = bool(getattr(obj, "visible_camera", True))
+        vis_diff = bool(getattr(obj, "visible_diffuse", True))
+        vis_gloss = bool(getattr(obj, "visible_glossy", True))
+        vis_trans = bool(getattr(obj, "visible_transmission", True))
+        vis_shad = bool(getattr(obj, "visible_shadow", True))
+        is_holdout = bool(getattr(obj, "is_holdout", False))
+        is_catcher = bool(getattr(obj, "is_shadow_catcher", False))
+        if not (vis_cam and vis_diff and vis_gloss and vis_trans and vis_shad) or is_holdout or is_catcher:
+            obj["verion_visible_camera"] = vis_cam
+            obj["verion_visible_diffuse"] = vis_diff
+            obj["verion_visible_glossy"] = vis_gloss
+            obj["verion_visible_transmission"] = vis_trans
+            obj["verion_visible_shadow"] = vis_shad
+            obj["verion_holdout"] = is_holdout
+            obj["verion_shadow_catcher"] = is_catcher
 
 
 def convert_area_lights_to_meshes():
@@ -326,7 +342,7 @@ def main():
         if after and not before:
             converted += 1
 
-    hide_cycles_helpers()
+    tag_ray_visibility_and_hide_portals()
     convert_area_lights_to_meshes()
     normalize_punctual_lights()
     print(f"Converted {converted} legacy Cycles materials to Principled BSDF")
@@ -338,6 +354,7 @@ def main():
         export_apply=True,
         export_cameras=True,
         export_lights=True,
+        export_extras=True,
         export_import_convert_lighting_mode="RAW",
         export_materials="EXPORT",
         export_image_format="AUTO",

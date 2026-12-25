@@ -517,7 +517,7 @@ Lobes evalLobes(Surface s, float3 woL, float3 wiL)
 
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
-    uint mi = instances[instIdx * 16u + 2u] * 48u;
+    uint mi = instances[instIdx * 16u + 2u] * 56u;
     float op = materials[mi + 22u];
     uint tex = uint(materials[mi + 23u]);
     if (tex > 0u && op > 0.0)
@@ -789,7 +789,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
     uint matIdx = instances[inst + 2u];
-    uint mi = matIdx * 48u;
+    uint mi = matIdx * 56u;
 
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
@@ -1552,7 +1552,7 @@ void resolve_direct(uint3 tid : SV_DispatchThreadID)
             uint lVo = instances[lInst];
             uint lTri = instances[lInst + 1u] + 3u * lPrim;
             uint lMatIdx = instances[lInst + 2u];
-            uint lMi = lMatIdx * 48u;
+            uint lMi = lMatIdx * 56u;
             uint li0 = indices[lTri] + lVo;
             uint li1 = indices[lTri + 1u] + lVo;
             uint li2 = indices[lTri + 2u] + lVo;

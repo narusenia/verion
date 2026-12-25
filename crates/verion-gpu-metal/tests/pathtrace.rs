@@ -2231,3 +2231,113 @@ fn path_guiding_conserves_energy_in_both_integrators() {
         );
     }
 }
+
+#[test]
+fn shadow_catcher_attenuates_background_in_shadow_and_matches_sky_when_lit() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    let floor_m = s.add_mesh(plane(10.0, 0.0));
+    let blocker_m = s.add_mesh(plane(0.25, 0.0));
+    let mat = s.add_material(material([0.5; 3], [0.0; 3]));
+    let floor_id = s
+        .add_instance(Instance {
+            mesh: floor_m,
+            material: mat,
+            transform: IDENTITY,
+        })
+        .unwrap();
+    s.set_instance_flags(
+        floor_id,
+        verion_scene::instance_flags::DEFAULT | verion_scene::instance_flags::SHADOW_CATCHER,
+    );
+    // Small blocker floating above the center of the shadow catcher floor, invisible to camera.
+    let mut blocker_xf = IDENTITY;
+    blocker_xf[2][3] = 0.5;
+    let blocker_id = s
+        .add_instance(Instance {
+            mesh: blocker_m,
+            material: mat,
+            transform: blocker_xf,
+        })
+        .unwrap();
+    s.set_instance_flags(
+        blocker_id,
+        verion_scene::instance_flags::DEFAULT & !verion_scene::instance_flags::VISIBLE_CAMERA,
+    );
+    s.add_light(Light::Environment {
+        color: [0.4, 0.6, 0.8],
+    });
+    s.add_light(Light::Directional {
+        direction: [0.0, 0.0, -1.0],
+        color: [1.0; 3],
+        intensity: 5.0,
+    });
+    s.set_camera(camera_at_z(2.0));
+
+    let img = Renderer::new(&ctx, &s).unwrap().render(65, 65, 32).unwrap();
+    // Center pixel is under the shadow blocker -> dark.
+    let shadow_px = img[32 * 65 + 32];
+    // Corner pixel is outside the blocker -> matches sky color [0.4, 0.6, 0.8].
+    let lit_px = img[4 * 65 + 4];
+    assert!(
+        shadow_px[0] < 0.05 && shadow_px[2] < 0.05,
+        "shadowed catcher pixel must be dark, got {shadow_px:?}"
+    );
+    assert!(
+        (lit_px[0] - 0.4).abs() < 0.03 && (lit_px[2] - 0.8).abs() < 0.03,
+        "unshadowed catcher pixel must match sky [0.4, 0.6, 0.8], got {lit_px:?}"
+    );
+}
+
+#[test]
+fn transparent_shadows_transmit_colored_light_through_glass_pane() {
+    let Some(ctx) = context() else { return };
+    let mut s = Scene::new();
+    let floor_m = s.add_mesh(plane(5.0, 0.0));
+    let pane_m = s.add_mesh(plane(5.0, 0.0));
+    let floor_mat = s.add_material(material([1.0; 3], [0.0; 3]));
+    let glass_mat = s.add_material(bsdf(BaseBsdf {
+        base_color: [0.2, 0.9, 0.3],
+        roughness: 0.02,
+        transmission: 1.0,
+        ior: 1.5,
+        transparent_shadows: true,
+        ..BaseBsdf::default()
+    }));
+    s.add_instance(Instance {
+        mesh: floor_m,
+        material: floor_mat,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    // Stained glass pane above the floor, invisible to camera so camera sees floor directly.
+    let mut pane_xf = IDENTITY;
+    pane_xf[2][3] = 0.5;
+    let pane_id = s
+        .add_instance(Instance {
+            mesh: pane_m,
+            material: glass_mat,
+            transform: pane_xf,
+        })
+        .unwrap();
+    s.set_instance_flags(
+        pane_id,
+        verion_scene::instance_flags::DEFAULT & !verion_scene::instance_flags::VISIBLE_CAMERA,
+    );
+    s.add_light(Light::Directional {
+        direction: [0.0, 0.0, -1.0],
+        color: [1.0; 3],
+        intensity: std::f32::consts::PI,
+    });
+    s.set_camera(camera_at_z(2.0));
+
+    let mut r = Renderer::new(&ctx, &s).unwrap();
+    r.set_integrator(Integrator::Wavefront);
+    let img = r.render(33, 33, 32).unwrap();
+    let c = img[16 * 33 + 16];
+    // Green channel must strongly dominate red/blue due to tinted transparent shadow!
+    assert!(
+        c[1] > 0.6 && c[1] > 3.0 * c[0] && c[1] > 2.0 * c[2],
+        "expected green-tinted transparent shadow on floor, got {c:?}"
+    );
+}

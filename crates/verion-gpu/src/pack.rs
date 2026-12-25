@@ -17,7 +17,7 @@ pub const MAX_DEPTH_CAP: u32 = 32;
 pub const MAX_TEXTURES: usize = 1024;
 /// Words of the parameter block; must match `params` in `shaders/include/pt_core.slang`.
 pub const PARAM_WORDS: usize = 128;
-pub const MATERIAL_WORDS: usize = 48;
+pub const MATERIAL_WORDS: usize = 56;
 pub const LIGHT_WORDS: usize = 20;
 /// Interleaved per-vertex UV & color attribute stride (`[u0, v0, u1, v1, r, g, b, a]`).
 pub const VERTEX_UV_ATTR_FLOATS: usize = 8;
@@ -85,6 +85,8 @@ pub struct SceneInfo {
     pub has_layered: bool,
     /// Any material in the scene uses random-walk SSS or homogeneous volume absorption.
     pub has_sss: bool,
+    /// Any instance in the scene is marked `instance_flags::SHADOW_CATCHER`.
+    pub has_shadow_catcher: bool,
     /// Number of SAOH Spatial Light Tree nodes appended after the emitter alias table in `emit_cdf`.
     pub light_tree_nodes: u32,
     /// Number of directional (`kind == 1`) analytic lights.
@@ -691,7 +693,10 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
     let mut has_sss = false;
     for m in scene.materials() {
         let b = &m.base;
-        if b.opacity < 1.0 || b.opacity_texture.is_some() {
+        if b.opacity < 1.0
+            || b.opacity_texture.is_some()
+            || (b.transparent_shadows && b.transmission > 0.0)
+        {
             has_translucent = true;
         }
         if b.transmission > 0.0 || b.transmission_texture.is_some() || b.dispersion > 0.0 {
@@ -728,7 +733,10 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         let subsurface_texture = texture(b.subsurface_texture)?;
         let iridescence_texture = texture(b.iridescence_texture)?;
         let iridescence_thickness_texture = texture(b.iridescence_thickness_texture)?;
-        let mat_flags = u32::from(b.use_vertex_color) | (u32::from(b.base_color_uv_set == 1) << 1);
+        let occlusion_texture = texture(b.occlusion_texture)?;
+        let mat_flags = u32::from(b.use_vertex_color)
+            | (u32::from(b.base_color_uv_set == 1) << 1)
+            | (u32::from(b.transparent_shadows) << 2);
         materials.extend([
             c[0],
             c[1],
@@ -778,6 +786,14 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
             b.iridescence_thickness_max.max(0.0),
             iridescence_texture,
             iridescence_thickness_texture,
+            occlusion_texture,
+            b.occlusion_strength.clamp(0.0, 1.0),
+            0.0, // word 50: reserved for shader graph offset
+            0.0, // word 51: reserved for shader graph count
+            0.0, // word 52: reserved for hair melanin
+            0.0, // word 53: reserved for hair melanin redness
+            0.0, // word 54: reserved for hair radial roughness
+            0.0, // word 55: reserved for hair coat
         ]);
     }
     debug_assert_eq!(materials.len(), scene.materials().len() * MATERIAL_WORDS);
@@ -1020,6 +1036,7 @@ pub fn pack_lights(scene: &Scene) -> LightTable {
 
 /// The scene-wide constants for the current lights and emitters.
 pub fn scene_info(
+    scene: &Scene,
     light_table: &LightTable,
     emitters: &Emitters,
     env: &Env,
@@ -1040,6 +1057,7 @@ pub fn scene_info(
         has_transmission: materials.has_transmission,
         has_layered: materials.has_layered,
         has_sss: materials.has_sss,
+        has_shadow_catcher: scene.has_shadow_catchers(),
         light_tree_nodes: tree.node_count,
         distant_light_count: tree.distant_count,
         env_avg_irradiance: env.avg_irradiance,
@@ -1073,7 +1091,7 @@ pub fn pack(scene: &Scene) -> Result<Packed, String> {
     let env = build_env(scene)?;
     let tree = crate::light_tree::build_light_tree(&emitters, &light_table);
     let emit_cdf = crate::light_tree::pack_emit_cdf_with_tree(&emitters, &tree);
-    let info = scene_info(&light_table, &emitters, &env, &m, &tree);
+    let info = scene_info(scene, &light_table, &emitters, &env, &m, &tree);
     Ok(Packed {
         positions: g.positions,
         indices: g.indices,
@@ -1427,6 +1445,7 @@ mod tests {
             has_transmission: false,
             has_layered: false,
             has_sss: false,
+            has_shadow_catcher: false,
             light_tree_nodes: 0,
             distant_light_count: 0,
             env_avg_irradiance: 0.0,

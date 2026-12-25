@@ -1031,7 +1031,7 @@ float opacityAt_0(uint instIdx_1, uint prim_0, float2 bary_1, KernelContext_0 th
     uint _S89 = instIdx_1 * 16U;
 
 #line 520
-    uint mi_0 = kernelContext_16->instances_0[_S89 + 2U] * 48U;
+    uint mi_0 = kernelContext_16->instances_0[_S89 + 2U] * 56U;
     float op_0 = kernelContext_16->materials_0[mi_0 + 22U];
     uint tex_0 = uint(kernelContext_16->materials_0[mi_0 + 23U]);
 
@@ -2546,7 +2546,7 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
     uint vo_1 = (&kernelContext_24)->instances_0[inst_1];
     uint tri_1 = (&kernelContext_24)->instances_0[inst_1 + 1U] + 3U * prim_1;
     uint matIdx_0 = (&kernelContext_24)->instances_0[inst_1 + 2U];
-    uint mi_1 = matIdx_0 * 48U;
+    uint mi_1 = matIdx_0 * 56U;
 
     uint i0_0 = (&kernelContext_24)->indices_0[tri_1] + vo_1;
     uint i1_0 = (&kernelContext_24)->indices_0[tri_1 + 1U] + vo_1;
@@ -6117,7 +6117,7 @@ void writeLightingFull_0(uint pixel_1, float3 directDiffuse_0, float3 indirectDi
             uint lVo_0 = (&kernelContext_24)->instances_0[lInst_0];
             uint lTri_0 = (&kernelContext_24)->instances_0[lInst_0 + 1U] + 3U * lPrim_0;
             uint lMatIdx_0 = (&kernelContext_24)->instances_0[lInst_0 + 2U];
-            uint lMi_0 = lMatIdx_0 * 48U;
+            uint lMi_0 = lMatIdx_0 * 56U;
             uint li0_0 = (&kernelContext_24)->indices_0[lTri_0] + lVo_0;
             uint li1_0 = (&kernelContext_24)->indices_0[lTri_0 + 1U] + lVo_0;
             uint li2_0 = (&kernelContext_24)->indices_0[lTri_0 + 2U] + lVo_0;

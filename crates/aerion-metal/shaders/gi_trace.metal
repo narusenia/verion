@@ -830,7 +830,7 @@ bool screenSpaceTrace_0(float3 origin_0, float3 dir_0, float w_2, float h_2, flo
 float opacityAtGi_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 thread* kernelContext_6)
 {
     uint inst_0 = instIdx_0 * 16U;
-    uint mi_0 = kernelContext_6->instances_0[inst_0 + 2U] * 48U;
+    uint mi_0 = kernelContext_6->instances_0[inst_0 + 2U] * 56U;
     float op_0 = kernelContext_6->materials_0[mi_0 + 22U];
     uint tex_0 = uint(kernelContext_6->materials_0[mi_0 + 23U]);
 
@@ -2355,7 +2355,7 @@ float3 traceRtBounce_0(float3 origin_1, float3 dir_1, float3 camOrg_4, float bas
     uint inst_2 = instIdx_3 * 16U;
     uint vo_1 = kernelContext_18->instances_0[inst_2];
     uint tri_1 = kernelContext_18->instances_0[inst_2 + 1U] + 3U * prim_1;
-    uint mi_1 = kernelContext_18->instances_0[inst_2 + 2U] * 48U;
+    uint mi_1 = kernelContext_18->instances_0[inst_2 + 2U] * 56U;
 
     uint i0_0 = kernelContext_18->indices_0[tri_1] + vo_1;
     uint i1_0 = kernelContext_18->indices_0[tri_1 + 1U] + vo_1;
@@ -3609,7 +3609,7 @@ float3 traceSpecularChain_0(float3 curOrg_0, float3 curDir_0, float3 thr_0, floa
         uint inst_3 = instIdx_5 * 16U;
         uint vo_2 = kernelContext_21->instances_0[inst_3];
         uint tri_2 = kernelContext_21->instances_0[inst_3 + 1U] + 3U * prim_3;
-        uint mi_2 = kernelContext_21->instances_0[inst_3 + 2U] * 48U;
+        uint mi_2 = kernelContext_21->instances_0[inst_3 + 2U] * 56U;
 
         uint i0_1 = kernelContext_21->indices_0[tri_2] + vo_2;
         uint i1_1 = kernelContext_21->indices_0[tri_2 + 1U] + vo_2;
@@ -4835,7 +4835,7 @@ float3 spectralWeight_0(float u_4)
 
     float3 albedo_1 = float3((&kernelContext_22)->albedoDepth_0[_S310], (&kernelContext_22)->albedoDepth_0[_S310 + 1U], (&kernelContext_22)->albedoDepth_0[_S310 + 2U]);
 
-    uint mi_3 = (hid_0.y - 1U) * 48U;
+    uint mi_3 = (hid_0.y - 1U) * 56U;
     float4 _S325 = (((&kernelContext_22)->texSpecOut_0).read(vec<uint,2>(((_S306)).xy)));
     float _S326 = (&kernelContext_22)->materials_0[mi_3 + 6U];
     float _S327 = (&kernelContext_22)->materials_0[mi_3 + 7U];

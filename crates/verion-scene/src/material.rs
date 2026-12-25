@@ -97,6 +97,15 @@ pub struct BaseBsdf {
     pub use_vertex_color: bool,
     /// UV channel (`0` = `UV0`, `1` = `UV1`) used to sample `base_color_texture`.
     pub base_color_uv_set: u8,
+    /// Baked ambient occlusion texture (glTF `occlusionTexture`, red channel in linear space).
+    /// Modulates indirect/environment diffuse lighting without darkening direct illumination.
+    pub occlusion_texture: Option<ImageId>,
+    /// Strength of `occlusion_texture` in `0..=1` (default `1.0`).
+    pub occlusion_strength: f32,
+    /// When `true`, shadow rays pass through transmissive dielectric surfaces with colored Fresnel
+    /// attenuation (architectural windows / stained glass in Path Tracing, matching Cycles
+    /// Transparent Shadows). Default `false` preserves exact opaque shadow rays for VCM caustics.
+    pub transparent_shadows: bool,
 }
 
 impl Default for BaseBsdf {
@@ -141,6 +150,9 @@ impl Default for BaseBsdf {
             subsurface_texture: None,
             use_vertex_color: false,
             base_color_uv_set: 0,
+            occlusion_texture: None,
+            occlusion_strength: 1.0,
+            transparent_shadows: false,
         }
     }
 }

@@ -217,7 +217,7 @@ void vcm_camera_trace(uint3 tid : SV_DispatchThreadID)
 
         // Hero Wavelength spectral transport (Wilkie et al. 2014):
         // Lock onto golden-ratio stratified Hero Wavelength in [380, 720] nm on first dispersive hit.
-        uint miCheck = instances[hq.inst * 16u + 2u] * 48u;
+        uint miCheck = instances[hq.inst * 16u + 2u] * 56u;
         if (heroLam == 0.0 && vcmSpectralEnabled() && materials[miCheck + 21u] > 0.0 && materials[miCheck + 8u] > 0.0)
         {
             uint wHash = pixel ^ (params[43] * 0x9E3779B9u) ^ 0x517CC1B7u;

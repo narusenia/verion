@@ -670,6 +670,7 @@ impl RayTracingBackend for Renderer {
             let (table, tlas) = pack::pack_instances(scene, &self.meshes, &bases);
             report.bytes_uploaded += size(table.len());
             self.instances = put(&ctx, &table, STORAGE, "instances")?;
+            self.info.has_shadow_catcher = scene.has_shadow_catchers();
             if plan.tlas {
                 self.tlas = accel::build_tlas(&ctx, &self.blases, &tlas)?;
                 report.tlas_built = true;
@@ -819,7 +820,8 @@ impl RayTracingBackend for Renderer {
         let restir_on = self.restir.is_some();
         let sss_on = self.has_sss;
         let lighting_on = acc.lighting.is_some();
-        let deferred_shadow = wavefront && !restir_on && !sss_on && !lighting_on;
+        let deferred_shadow =
+            wavefront && !restir_on && !sss_on && !lighting_on && !self.info.has_shadow_catcher;
 
         // The plan: parameter blocks (words 6, 30, 31 and 35 differ) and the dispatches that read them.
         let mut blocks: Vec<[u32; PARAM_WORDS]> = Vec::new();

@@ -303,7 +303,7 @@ void hashDepositDirectional(float3 pos, float3 n, float3 camOrg, float baseCell,
 float opacityAt(uint instIdx, uint prim, float2 bary)
 {
     uint inst = instIdx * 16u;
-    uint mi = instances[inst + 2u] * 48u;
+    uint mi = instances[inst + 2u] * 56u;
     float op = materials[mi + 22u];
     uint texOp = uint(materials[mi + 23u]);
     if (texOp == 0u)
@@ -696,7 +696,7 @@ float3 traceRtProbeRay(
     uint inst = instIdx * 16u;
     uint vo = instances[inst];
     uint tri = instances[inst + 1u] + 3u * prim;
-    uint mi = instances[inst + 2u] * 48u;
+    uint mi = instances[inst + 2u] * 56u;
     uint i0 = indices[tri] + vo;
     uint i1 = indices[tri + 1u] + vo;
     uint i2 = indices[tri + 2u] + vo;

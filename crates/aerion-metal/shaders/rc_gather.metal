@@ -1640,7 +1640,7 @@ float3 schlick_0(float3 f0_0, float c_2)
 
             float3 n_7 = normalize(_S134.xyz);
             float3 albedo_1 = ad_0.xyz;
-            uint mi_0 = (_S131.y - 1U) * 48U;
+            uint mi_0 = (_S131.y - 1U) * 56U;
             float _S138 = (&kernelContext_8)->materials_0[mi_0 + 6U];
             float _S139 = (&kernelContext_8)->materials_0[mi_0 + 7U];
             float _S140 = _S136.w;
