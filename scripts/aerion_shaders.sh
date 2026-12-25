@@ -11,7 +11,7 @@ mode=${1:-build}
 metal=crates/aerion-metal/shaders
 vulkan=crates/aerion-vulkan/shaders
 
-COMPUTE_SHADERS="cull_indirect hiz_downsample resolve_gbuffer resolve_direct gi_trace gi_cache_resolve svgf_temporal svgf_atrous upsample_lighting upsample_stylize stylize_ambient_tex"
+COMPUTE_SHADERS="cull_indirect hiz_downsample resolve_gbuffer resolve_direct gi_trace gi_cache_resolve svgf_temporal svgf_atrous upsample_lighting upsample_stylize stylize_ambient_tex rc_probe_place rc_probe_trace rc_probe_filter rc_probe_sh rc_gather"
 
 sources_sum() {
   for f in shaders/aerion/*.slang shaders/include/*.slang; do

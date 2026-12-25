@@ -2,6 +2,7 @@
 #![cfg(target_os = "macos")]
 
 mod graph;
+mod rc;
 mod renderer;
 mod scene;
 

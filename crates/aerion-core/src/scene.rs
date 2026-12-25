@@ -107,11 +107,59 @@ impl TemporalOptions {
     }
 }
 
-/// Configuration for Aerion's Lumen-like Hybrid Dynamic GI & Reflections (A4).
+/// Dynamic GI algorithm selection for Aerion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GiAlgorithm {
+    /// A4 1-ray/px Screen-Space + Hardware RayQuery + Scalar Spatial Hash Grid + SVGF.
+    #[default]
+    HashSvgf,
+    /// A7 Aerion RC: Adaptive Screen Probes + Cascade-Merged World Directional RC + SHaRC v2.
+    RadianceCache,
+}
+
+/// Configuration for Aerion RC (A7, ADR-0030): Adaptive Screen Probes, Cascade-Merged World
+/// Directional Radiance Cache, Guided Importance Sampling, and Rough-Specular Probe Cones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadianceCacheOptions {
+    /// Base screen-probe tile spacing in pixels (`8` or `16`, default `16`).
+    pub probe_spacing: u32,
+    /// Enable adaptive `8x8` sub-tile probes on depth/normal discontinuities (default `true`).
+    pub adaptive_probes: bool,
+    /// Enable World-Space Directional Radiance Cache far-field cascade merge (default `true`).
+    pub world_radiance_cache: bool,
+    /// Max World RC probes traced per frame (default `1024`).
+    pub world_probe_budget: u32,
+    /// Enable BRDF × Radiance Cache guided importance sampling (default `true`).
+    pub importance_sampling: bool,
+    /// Enable medium-rough (`0.25..0.70`) specular cone gather from filtered Screen Probes (default `true`).
+    pub probe_rough_specular: bool,
+    /// Enable screen-space many-light ReSTIR-DI / MegaLights resampling (default `true`).
+    pub restir_di: bool,
+}
+
+impl Default for RadianceCacheOptions {
+    fn default() -> Self {
+        Self {
+            probe_spacing: 16,
+            adaptive_probes: true,
+            world_radiance_cache: true,
+            world_probe_budget: 1024,
+            importance_sampling: true,
+            probe_rough_specular: true,
+            restir_di: true,
+        }
+    }
+}
+
+/// Configuration for Aerion's Lumen-like Hybrid Dynamic GI & Reflections (A4 / A7).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GiOptions {
-    /// Enable 1-ray/px Hybrid Diffuse GI (Screen-Space Trace + Hardware RayQuery + Spatial Hash Cache).
+    /// Enable Hybrid Dynamic GI.
     pub enabled: bool,
+    /// Dynamic GI algorithm (`HashSvgf` A4 or `RadianceCache` A7 Aerion RC).
+    pub algorithm: GiAlgorithm,
+    /// Aerion RC (A7) tuning parameters (used when `algorithm == GiAlgorithm::RadianceCache`).
+    pub rc: RadianceCacheOptions,
     /// Attempt fast screen-space depth trace before Hardware RayQuery fallback.
     pub screen_space_trace: bool,
     /// Enable hybrid glossy/metallic specular reflection rays on smooth surfaces (`rough < 0.45` or metallic).
@@ -136,6 +184,8 @@ impl Default for GiOptions {
     fn default() -> Self {
         Self {
             enabled: false,
+            algorithm: GiAlgorithm::HashSvgf,
+            rc: RadianceCacheOptions::default(),
             screen_space_trace: true,
             specular_reflections: true,
             hash_cache: true,
