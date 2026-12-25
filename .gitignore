@@ -1,7 +1,8 @@
 /target
 .DS_Store
-# Real-world HDRIs and external benchmark scenes are fetched on demand
+# Real-world HDRIs, external benchmark scenes, and local render outputs
 assets/hdri/real/
 scenes/external/*
 !scenes/external/SOURCES.md
+renders/
 __pycache__/
