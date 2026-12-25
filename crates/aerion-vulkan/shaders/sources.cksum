@@ -26,10 +26,11 @@ shaders/aerion/vbuffer.slang 123601822 2410
 shaders/include/dielectric_albedo.slang 2765503094 331
 shaders/include/ggx_albedo.slang 3601325883 275
 shaders/include/guiding.slang 3588438393 5700
+shaders/include/hair_bsdf.slang 1036454394 11307
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 4090861060 6915
-shaders/include/pt_core.slang 2335038357 173763
+shaders/include/pt_core.slang 1173427728 187016
 shaders/include/rc_common.slang 2332081604 16031
 shaders/include/rc_restir_common.slang 2046645980 5768
 shaders/include/sheen_albedo.slang 2304031180 281

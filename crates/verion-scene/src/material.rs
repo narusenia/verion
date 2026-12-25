@@ -106,6 +106,19 @@ pub struct BaseBsdf {
     /// attenuation (architectural windows / stained glass in Path Tracing, matching Cycles
     /// Transparent Shadows). Default `false` preserves exact opaque shadow rays for VCM caustics.
     pub transparent_shadows: bool,
+    /// When `true`, evaluates the physically based Chiang et al. (2016) Hair BSDF (`R`, `TT`, `TRT`
+    /// lobes around the fiber tangent `dP/dv`) instead of the standard surface PBR BSDF.
+    pub is_hair: bool,
+    /// Melanin concentration in `0..=1` (0 = direct coloring via `base_color` / white hair,
+    /// 0.25 = blonde, 0.5 = brown, 0.9+ = dark/black hair).
+    pub hair_melanin: f32,
+    /// Pheomelanin-to-eumelanin ratio in `0..=1` (0 = ash/cool, 0.5 = warm brown, 1 = ginger/red).
+    pub hair_melanin_redness: f32,
+    /// Azimuthal roughness `beta_n` in `0.02..=1.0` (controls fiber width scattering; longitudinal
+    /// roughness `beta_m` uses `BaseBsdf::roughness`).
+    pub hair_radial_roughness: f32,
+    /// Cuticle scale tilt / dielectric coat boost in `0..=1` (default `0.0`).
+    pub hair_coat: f32,
 }
 
 impl Default for BaseBsdf {
@@ -153,6 +166,11 @@ impl Default for BaseBsdf {
             occlusion_texture: None,
             occlusion_strength: 1.0,
             transparent_shadows: false,
+            is_hair: false,
+            hair_melanin: 0.0,
+            hair_melanin_redness: 0.5,
+            hair_radial_roughness: 0.3,
+            hair_coat: 0.0,
         }
     }
 }

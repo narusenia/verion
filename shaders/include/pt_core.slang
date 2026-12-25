@@ -10,6 +10,7 @@
 #include "dielectric_albedo.slang"
 #include "tex_heap.slang"
 #include "terminator.slang"
+#include "hair_bsdf.slang"
 #ifdef HAS_GUIDE_GRID
 #include "guiding.slang"
 #endif
@@ -2461,8 +2462,11 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
         float texIridMul = 1.0;
         float texIridThickVal = 1.0;
         float3 uvTg = float3(0.0);
+        float3 uvHairT = float3(0.0);
         bool hasUvTg = false;
-        if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texSss + texIrid + texIridThick + texOccl > 0 || aniso > 1.0e-4)
+        bool hasHairT = false;
+        bool isHairMat = layeredBsdfCompiled && (matFlags & 8u) != 0u;
+        if (texBase + texMR + texEm + texNm + texAniso + texCoat + texCoatRough + texSheenCol + texSheenRough + texTrans + texSss + texIrid + texIridThick + texOccl > 0 || aniso > 1.0e-4 || isHairMat)
         {
             float2 uv0 = float2(uvs[8 * i0], uvs[8 * i0 + 1]);
             float2 uv1 = float2(uvs[8 * i1], uvs[8 * i1 + 1]);
@@ -2508,13 +2512,22 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                 texIridThickVal = sampleTexture(texIridThick - 1, uv, footprint).y;
             if (texOccl > 0)
                 occlFactor = lerp(1.0, sampleTexture(texOccl - 1, uv, footprint).x, occlStrength);
-            if (texNm > 0 || (layeredBsdfCompiled && aniso > 1.0e-4))
+            if (texNm > 0 || (layeredBsdfCompiled && aniso > 1.0e-4) || isHairMat)
             {
                 // Tangent frame from the UV derivatives of this triangle; green points up the image (-v).
                 float det = d1.x * d2.y - d2.x * d1.y;
                 float3 dPdu = (e1 * d2.y - e2 * d1.y) / det;
                 float3 dPdv = (e2 * d1.x - e1 * d2.x) / det;
                 float3 tg = dPdu - ns * dot(ns, dPdu);
+                if (isHairMat && abs(det) > 1.0e-20)
+                {
+                    float3 ht = dPdv - ns * dot(ns, dPdv);
+                    if (dot(ht, ht) > 1.0e-20)
+                    {
+                        uvHairT = normalize(ht);
+                        hasHairT = true;
+                    }
+                }
                 if (abs(det) > 1.0e-20 && dot(tg, tg) > 1.0e-20)
                 {
                     tg = normalize(tg);
@@ -2601,6 +2614,264 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
         float rough = materials[mi + 7] * texRM.x;
         float transmission = transmissionCompiled ? clamp(materials[mi + 8] * texTransMul, 0.0, 1.0) : 0.0;
         float ior = materials[mi + 9];
+
+        if (isHairMat)
+        {
+            // Physically Based Hair BSDF (Chiang et al. 2016): full spherical R + TT + TRT + TR^2T+
+            // scattering around the hair fiber tangent (`uvHairT`, from UV `+V`).
+            float3 uAxis;
+            float3 vAxis;
+            float3 wAxis;
+            if (hasHairT)
+            {
+                uAxis = normalize(uvHairT);
+                float3 vp = n - uAxis * dot(n, uAxis);
+                vAxis = dot(vp, vp) > 1.0e-10 ? normalize(vp) : normalize(cross(abs(uAxis.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0), uAxis));
+                wAxis = cross(uAxis, vAxis);
+            }
+            else
+            {
+                basis(n, uAxis, wAxis);
+                vAxis = n;
+            }
+            float3 woF = float3(dot(wo, uAxis), dot(wo, vAxis), dot(wo, wAxis));
+            float woPerpLen = max(length(woF.yz), 1.0e-5);
+            HairParams hp;
+            hp.betaM = clamp(rough, 0.04, 1.0);
+            hp.betaN = clamp(materials[mi + 54], 0.04, 1.0);
+            hp.ior = max(ior, 1.05);
+            hp.alphaRad = 0.034906585; // ~2 degrees cuticle scale tilt
+            hp.h = clamp(-woF.z / woPerpLen, -0.98, 0.98);
+            hp.coat = clamp(materials[mi + 55], 0.0, 1.0);
+            hp.sigmaA = hairSigmaA(albedo, materials[mi + 52], materials[mi + 53], hp.betaN);
+
+            // Hair NEE via SAOH Spatial Light Tree + Distant Lights + Environment Map.
+            uint recvH = recvMask(hq.inst);
+            uint treeNodes = params[111];
+            uint distantCount = params[113];
+            uint treeBase = 2u * emitterCount;
+            uint packedNH = packOct16(n);
+            float3 nTreeH = unpackOct16(packedNH);
+            float wTree = (treeNodes > 0u) ? lightTreeImportance(treeBase, 0u, hit, nTreeH, true) : 0.0;
+            float wDistant = 0.0;
+            if (distantCount > 0u)
+            {
+                for (uint li = 0u; li < lightCount; li++)
+                {
+                    uint o = li * 20u;
+                    if (lights[o] != 1u || (lights[o + 14u] & recvH) == 0u)
+                        continue;
+                    float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                    wDistant += lum(col);
+                }
+            }
+            float wEnv = hasEnv ? max(pf(112), 1.0e-4) : 0.0;
+            float wSum = wTree + wDistant + wEnv;
+            float pTree = 0.0;
+            float pDistant = 0.0;
+            float pEnvCat = 0.0;
+            if (wSum > 0.0)
+            {
+                pTree = wTree / wSum;
+                pDistant = wDistant / wSum;
+                pEnvCat = wEnv / wSum;
+                uint nActive = (wTree > 0.0 ? 1u : 0u) + (wDistant > 0.0 ? 1u : 0u) + (wEnv > 0.0 ? 1u : 0u);
+                if (nActive > 1u)
+                {
+                    float floorP = 0.15;
+                    float freeMass = 1.0 - floorP * float(nActive);
+                    pTree = wTree > 0.0 ? (floorP + freeMass * pTree) : 0.0;
+                    pDistant = wDistant > 0.0 ? (floorP + freeMass * pDistant) : 0.0;
+                    pEnvCat = wEnv > 0.0 ? (floorP + freeMass * pEnvCat) : 0.0;
+                }
+            }
+            st.prevN = packedNH;
+            st.prevPTree = pTree;
+            st.prevPEnv = pEnvCat;
+            st.prevTransmissive = true;
+
+            if (wSum > 0.0)
+            {
+                float chooseCat = rng.next();
+                float3 hDir = float3(0.0);
+                float hTMax = 0.0;
+                float3 hContrib = float3(0.0);
+                bool hHave = false;
+
+                if (chooseCat < pTree)
+                {
+                    uint taggedId = 0u;
+                    float leafPdf = 0.0;
+                    if (lightTreeSample(treeBase, hit, nTreeH, true, rng.next(), taggedId, leafPdf) && leafPdf > 0.0)
+                    {
+                        float selPdf = pTree * leafPdf;
+                        if ((taggedId & LT_ANALYTIC_TAG) != 0u)
+                        {
+                            uint li = taggedId & 0x7FFFFFFFu;
+                            uint o = li * 20u;
+                            if ((lights[o + 14u] & recvH) != 0u)
+                            {
+                                float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                                float3 vec = float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u]));
+                                float3 toL = vec - hit;
+                                float d2 = max(dot(toL, toL), 1.0e-8);
+                                float dist = sqrt(d2);
+                                float3 wi = toL / dist;
+                                float atten = 1.0;
+                                if (lights[o] == 2u)
+                                {
+                                    float3 axis = float3(asfloat(lights[o + 8u]), asfloat(lights[o + 9u]), asfloat(lights[o + 10u]));
+                                    float ang = saturate(dot(-wi, axis) * asfloat(lights[o + 11u]) + asfloat(lights[o + 12u]));
+                                    atten = ang * ang;
+                                }
+                                atten *= iesFactor(lights[o + 15u], -wi);
+                                if (atten > 0.0)
+                                {
+                                    float3 wiF = float3(dot(wi, uAxis), dot(wi, vAxis), dot(wi, wAxis));
+                                    float bPdf;
+                                    float3 fS = evalHairBsdf(hp, woF, wiF, bPdf);
+                                    hDir = wi;
+                                    hTMax = dist * (1.0 - 1.0e-3);
+                                    hContrib = thr * fS * col * (atten / (d2 * selPdf));
+                                    hHave = true;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            uint e = taggedId * 16u;
+                            if ((asuint(emitters[e + 14u]) & recvH) != 0u)
+                            {
+                                float3 a = float3(emitters[e], emitters[e + 1u], emitters[e + 2u]);
+                                float3 b = float3(emitters[e + 3u], emitters[e + 4u], emitters[e + 5u]);
+                                float3 c = float3(emitters[e + 6u], emitters[e + 7u], emitters[e + 8u]);
+                                float su = sqrt(rng.next());
+                                float sv = rng.next();
+                                float3 x = a * (1.0 - su) + b * (su * (1.0 - sv)) + c * (su * sv);
+                                float3 nl = normalize(cross(b - a, c - a));
+                                float3 toL = x - hit;
+                                float d2 = dot(toL, toL);
+                                float dist = sqrt(max(d2, 1.0e-12));
+                                float3 wi = toL / dist;
+                                float cosl = abs(dot(nl, -wi));
+                                float sp = areaSpreadFactor(cosl, emitters[e + 15u]);
+                                if (cosl > 1.0e-4 && sp > 0.0)
+                                {
+                                    float area = max(emitters[e + 12u], 1.0e-12);
+                                    float pl = selPdf * d2 / (area * cosl);
+                                    float3 wiF = float3(dot(wi, uAxis), dot(wi, vAxis), dot(wi, wAxis));
+                                    float bPdf;
+                                    float3 fS = evalHairBsdf(hp, woF, wiF, bPdf);
+                                    float wL = (pl * pl) / max(pl * pl + bPdf * bPdf, 1.0e-30);
+                                    float3 leE = float3(emitters[e + 9u], emitters[e + 10u], emitters[e + 11u]) * sp;
+                                    hDir = wi;
+                                    hTMax = dist * (1.0 - 1.0e-3);
+                                    hContrib = thr * fS * leE * (wL / max(pl, 1.0e-30));
+                                    hHave = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                else if (chooseCat < pTree + pDistant && wDistant > 0.0)
+                {
+                    float uDist = rng.next() * wDistant;
+                    float accW = 0.0;
+                    for (uint li = 0u; li < lightCount; li++)
+                    {
+                        uint o = li * 20u;
+                        if (lights[o] != 1u || (lights[o + 14u] & recvH) == 0u)
+                            continue;
+                        float3 col = float3(asfloat(lights[o + 1u]), asfloat(lights[o + 2u]), asfloat(lights[o + 3u])) * asfloat(lights[o + 4u]);
+                        float wl = lum(col);
+                        accW += wl;
+                        if (uDist <= accW || li + 1u == lightCount)
+                        {
+                            float3 wi = -normalize(float3(asfloat(lights[o + 5u]), asfloat(lights[o + 6u]), asfloat(lights[o + 7u])));
+                            float pPick = pDistant * (wl / max(wDistant, 1.0e-30));
+                            float3 wiF = float3(dot(wi, uAxis), dot(wi, vAxis), dot(wi, wAxis));
+                            float bPdf;
+                            float3 fS = evalHairBsdf(hp, woF, wiF, bPdf);
+                            hDir = wi;
+                            hTMax = 1.0e30;
+                            hContrib = thr * fS * col / max(pPick, 1.0e-30);
+                            hHave = true;
+                            break;
+                        }
+                    }
+                }
+                else if (hasEnv && pEnvCat > 0.0)
+                {
+                    float pdfE;
+                    float3 leE;
+                    float3 wi = envSample(rng.next(), rng.next(), rng.next(), rng.next(), pdfE, leE);
+                    float pl = pEnvCat * pdfE;
+                    if (pl > 1.0e-12)
+                    {
+                        float3 wiF = float3(dot(wi, uAxis), dot(wi, vAxis), dot(wi, wAxis));
+                        float bPdf;
+                        float3 fS = evalHairBsdf(hp, woF, wiF, bPdf);
+                        float wL = (pl * pl) / max(pl * pl + bPdf * bPdf, 1.0e-30);
+                        hDir = wi;
+                        hTMax = 1.0e30;
+                        hContrib = thr * fS * leE * (wL / pl);
+                        hHave = true;
+                    }
+                }
+
+                if (hHave && any(hContrib > 0.0))
+                {
+                    float3 hOrg = hit + ng * (dot(hDir, ng) >= 0.0 ? 2.0e-4 : -2.0e-4);
+                    if (deferredShadowCompiled)
+                    {
+                        shadowOut.valid = true;
+                        shadowOut.org = hOrg;
+                        shadowOut.tmax = hTMax;
+                        shadowOut.dir = hDir;
+                        shadowOut.contrib = clampIndirect(depth, hContrib);
+                    }
+                    else
+                    {
+                        float3 sTr = shadowTransmittance(hOrg, hDir, hTMax);
+#ifdef HAS_SCENE_EXT
+                        if (volumesCompiled && params[116] > 0u && any(sTr > 0.0))
+                            sTr *= volumeRatioTransmittanceAll(sceneExt, params[116], params[117], hOrg, hDir, hTMax, rng.state);
+#endif
+                        if (any(sTr > 0.0))
+                            st.parts.add(depth, cls, clampIndirect(depth, hContrib * sTr));
+                    }
+                }
+            }
+
+            // Sample next bounce from exact Chiang (2016) 4-lobe Hair BSDF.
+            float hairPdf;
+            float3 hairW;
+            int pSel;
+            float3 wiF = sampleHairBsdf(hp, woF, rng.next(), rng.next(), rng.next(), rng.next(), hairPdf, hairW, pSel);
+            float3 wiW = normalize(wiF.x * uAxis + wiF.y * vAxis + wiF.z * wAxis);
+            thr *= hairW;
+
+            if (depth >= params[82])
+            {
+                float pr = clamp(max(thr.x, max(thr.y, thr.z)), 0.05, 0.95);
+                if (rng.next() >= pr)
+                {
+                    alive = false;
+                    break;
+                }
+                thr /= pr;
+            }
+
+            st.org = hit + ng * (dot(wiW, ng) >= 0.0 ? 2.0e-4 : -2.0e-4);
+            st.dir = wiW;
+            st.thr = thr;
+            st.rng = rng.state;
+            st.qPrev = hairPdf;
+            st.misPrev = true;
+            st.cls = (pSel == 0) ? 1u : 2u;
+            st.prevInst = hq.inst + 1u;
+            return true;
+        }
         float dispersion = transmissionCompiled ? materials[mi + 21] : 0.0;
         if (transmissionCompiled && dispersion > 0.0 && transmission > 0.0)
         {

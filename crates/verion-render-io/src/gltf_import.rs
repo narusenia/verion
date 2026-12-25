@@ -8,8 +8,9 @@ use crate::{
 };
 use gltf::{Document, camera::Projection, khr_lights_punctual::Kind, mesh::Mode};
 use verion_scene::{
-    BaseBsdf, Camera, ColorSpace, IDENTITY, Image, ImageId, Instance, Light, LightId, Material,
-    MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform, VolumeGrid, instance_flags,
+    BaseBsdf, Camera, ColorSpace, CurveSet, IDENTITY, Image, ImageId, Instance, Light, LightId,
+    Material, MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform, VolumeGrid,
+    displace_mesh, instance_flags, subdivide_loop,
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
@@ -293,6 +294,105 @@ fn parse_scene_volumes(
     }
 }
 
+fn parse_scene_curves(extras: &gltf::json::Extras, scene: &mut Scene, warnings: &mut Vec<String>) {
+    let Some(raw) = extras.as_ref() else {
+        return;
+    };
+    let Ok(val) = gltf::json::deserialize::from_str::<gltf::json::Value>(raw.get()) else {
+        return;
+    };
+    let Some(list) = val.get("verion_curves").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for (idx, item) in list.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let center = item
+            .get("center")
+            .and_then(|v| v.as_array())
+            .filter(|a| a.len() == 3)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(0.0) as f32,
+                    a[1].as_f64().unwrap_or(0.0) as f32,
+                    a[2].as_f64().unwrap_or(0.0) as f32,
+                ]
+            })
+            .unwrap_or([0.0, 0.5, 0.0]);
+        let base_radius = obj
+            .get("base_radius")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.35) as f32;
+        let strand_count = obj
+            .get("strand_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1200) as usize;
+        let strand_length = obj
+            .get("strand_length")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.55) as f32;
+        let root_radius = obj
+            .get("root_radius")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0055) as f32;
+        let seed = obj.get("seed").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+        let mut cs = CurveSet::procedural_hair_ball(
+            center,
+            base_radius,
+            strand_count,
+            strand_length,
+            root_radius,
+            seed,
+        );
+        if let Some(rs) = obj.get("radial_segments").and_then(|v| v.as_u64()) {
+            cs.radial_segments = (rs as u32).clamp(3, 8);
+        }
+        if let Some(sub) = obj.get("subdivisions").and_then(|v| v.as_u64()) {
+            cs.subdivisions = (sub as u32).clamp(1, 4);
+        }
+        match cs.to_mesh() {
+            Ok(mesh) => {
+                let mesh_id = scene.add_mesh(mesh);
+                let mut mat = Material::default();
+                mat.base.is_hair = true;
+                mat.base.ior = obj.get("ior").and_then(|v| v.as_f64()).unwrap_or(1.55) as f32;
+                mat.base.roughness = obj
+                    .get("roughness")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.28) as f32;
+                mat.base.hair_radial_roughness = obj
+                    .get("radial_roughness")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.32) as f32;
+                mat.base.hair_melanin =
+                    obj.get("melanin").and_then(|v| v.as_f64()).unwrap_or(0.45) as f32;
+                mat.base.hair_melanin_redness = obj
+                    .get("melanin_redness")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.5) as f32;
+                mat.base.hair_coat = obj.get("coat").and_then(|v| v.as_f64()).unwrap_or(0.1) as f32;
+                if let Some(bc) = item.get("base_color").and_then(|v| v.as_array())
+                    && bc.len() == 3
+                {
+                    mat.base.base_color = [
+                        bc[0].as_f64().unwrap_or(0.8) as f32,
+                        bc[1].as_f64().unwrap_or(0.8) as f32,
+                        bc[2].as_f64().unwrap_or(0.8) as f32,
+                    ];
+                }
+                let mat_id = scene.add_material(mat);
+                let _ = scene.add_instance(Instance {
+                    mesh: mesh_id,
+                    material: mat_id,
+                    transform: IDENTITY,
+                });
+            }
+            Err(e) => warnings.push(format!("verion_curves[{idx}]: {e}")),
+        }
+    }
+}
+
 fn convert(
     doc: &Document,
     buffers: &[gltf::buffer::Data],
@@ -331,6 +431,7 @@ fn convert(
     match doc.default_scene().or_else(|| doc.scenes().next()) {
         Some(scene) => {
             parse_scene_volumes(scene.extras(), base_dir, &mut imp.scene, &mut imp.warnings);
+            parse_scene_curves(scene.extras(), &mut imp.scene, &mut imp.warnings);
             for node in scene.nodes() {
                 imp.node(&node, None, &MAT4_IDENTITY)?;
             }
@@ -371,9 +472,59 @@ impl Importer<'_> {
         let transform = to_transform(&world);
 
         let node_flags = parse_node_visibility_flags(node.extras());
+        let subdiv_cfg = node.extras().as_ref().and_then(|raw| {
+            let val: gltf::json::Value = gltf::json::deserialize::from_str(raw.get()).ok()?;
+            let sub = val.get("verion_subdiv")?;
+            let levels = sub.get("levels").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let disp_scale = sub
+                .get("displace_scale")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0) as f32;
+            let disp_freq = sub
+                .get("displace_freq")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(6.0) as f32;
+            (levels > 0 || disp_scale.abs() > 1e-6).then_some((
+                levels.min(5),
+                disp_scale,
+                disp_freq,
+            ))
+        });
         if let Some(mesh) = node.mesh() {
             for prim in mesh.primitives() {
-                if let Some((mesh_id, material_id)) = self.primitive(idx, &mesh, &prim)? {
+                if let Some((mut mesh_id, material_id)) = self.primitive(idx, &mesh, &prim)? {
+                    if let Some((levels, disp_scale, disp_freq)) = subdiv_cfg {
+                        let base_mesh = self.scene.meshes()[mesh_id.index()].clone();
+                        let refined = if levels > 0 {
+                            subdivide_loop(&base_mesh, levels)
+                        } else {
+                            Ok(base_mesh)
+                        };
+                        let displaced = refined.and_then(|m| {
+                            if disp_scale.abs() > 1e-6 {
+                                displace_mesh(
+                                    &m,
+                                    |p, _, _| {
+                                        let a = (p[0] * disp_freq).sin()
+                                            * (p[1] * disp_freq).cos()
+                                            * (p[2] * disp_freq).sin();
+                                        let b = (p[0] * disp_freq * 2.1 + 1.3).cos()
+                                            * (p[2] * disp_freq * 2.1 - 0.7).sin()
+                                            * 0.45;
+                                        0.5 + 0.5 * (a + b)
+                                    },
+                                    disp_scale,
+                                    0.5,
+                                )
+                            } else {
+                                Ok(m)
+                            }
+                        });
+                        match displaced {
+                            Ok(new_mesh) => mesh_id = self.scene.add_mesh(new_mesh),
+                            Err(e) => self.warnings.push(format!("node {idx} verion_subdiv: {e}")),
+                        }
+                    }
                     let instance_id = self.scene.add_instance(Instance {
                         mesh: mesh_id,
                         material: material_id,
@@ -752,12 +903,29 @@ impl Importer<'_> {
         }
         if let Some(raw) = m.extras()
             && let Ok(val) = gltf::json::deserialize::from_str::<gltf::json::Value>(raw.get())
-            && val
+        {
+            if val
                 .get("verion_transparent_shadows")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
-        {
-            base.transparent_shadows = true;
+            {
+                base.transparent_shadows = true;
+            }
+            if let Some(hair) = val.get("verion_hair") {
+                base.is_hair = true;
+                if let Some(v) = hair.get("melanin").and_then(|x| x.as_f64()) {
+                    base.hair_melanin = (v as f32).clamp(0.0, 1.0);
+                }
+                if let Some(v) = hair.get("melanin_redness").and_then(|x| x.as_f64()) {
+                    base.hair_melanin_redness = (v as f32).clamp(0.0, 1.0);
+                }
+                if let Some(v) = hair.get("radial_roughness").and_then(|x| x.as_f64()) {
+                    base.hair_radial_roughness = (v as f32).clamp(0.02, 1.0);
+                }
+                if let Some(v) = hair.get("coat").and_then(|x| x.as_f64()) {
+                    base.hair_coat = (v as f32).clamp(0.0, 1.0);
+                }
+            }
         }
         // Alpha: the base color factor times the base color texture's alpha. BLEND is the opacity, MASK is all or
         // nothing at the cutoff. A texture alpha becomes a gray image in `opacity_texture`.

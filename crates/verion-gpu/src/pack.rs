@@ -720,6 +720,7 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
             || b.iridescence_texture.is_some()
             || b.anisotropy > 1e-4
             || b.anisotropy_texture.is_some()
+            || b.is_hair
         {
             has_layered = true;
         }
@@ -746,7 +747,8 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         let occlusion_texture = texture(b.occlusion_texture)?;
         let mat_flags = u32::from(b.use_vertex_color)
             | (u32::from(b.base_color_uv_set == 1) << 1)
-            | (u32::from(b.transparent_shadows) << 2);
+            | (u32::from(b.transparent_shadows) << 2)
+            | (u32::from(b.is_hair) << 3);
         materials.extend([
             c[0],
             c[1],
@@ -800,10 +802,10 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
             b.occlusion_strength.clamp(0.0, 1.0),
             0.0, // word 50: reserved for shader graph offset
             0.0, // word 51: reserved for shader graph count
-            0.0, // word 52: reserved for hair melanin
-            0.0, // word 53: reserved for hair melanin redness
-            0.0, // word 54: reserved for hair radial roughness
-            0.0, // word 55: reserved for hair coat
+            b.hair_melanin.clamp(0.0, 1.0),
+            b.hair_melanin_redness.clamp(0.0, 1.0),
+            b.hair_radial_roughness.clamp(0.02, 1.0),
+            b.hair_coat.clamp(0.0, 1.0),
         ]);
     }
     debug_assert_eq!(materials.len(), scene.materials().len() * MATERIAL_WORDS);

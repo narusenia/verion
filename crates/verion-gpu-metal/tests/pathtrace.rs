@@ -2464,3 +2464,75 @@ fn heterogeneous_volume_emits_unbiased_radiance_and_casts_soft_shadows() {
         0.5 * factor
     );
 }
+
+#[test]
+fn chiang_hair_bsdf_conserves_energy_in_white_furnace_and_melanin_tints() {
+    let Some(ctx) = context() else { return };
+
+    // 1. White furnace energy conservation: white hair (`melanin = 0`, `base_color = [1, 1, 1]`)
+    //    in a uniform 1.0 environment must read ~1.00 (no energy gain or loss!).
+    let mut s = Scene::new();
+    let mut strand = verion_scene::CurveSet::new(vec![verion_scene::HairStrand {
+        points: vec![[0.0, -1.5, 0.0], [0.0, 0.0, 0.0], [0.0, 1.5, 0.0]],
+        radii: vec![0.45, 0.45, 0.45],
+    }]);
+    strand.radial_segments = 16;
+    strand.subdivisions = 4;
+    let mesh = s.add_mesh(strand.to_mesh().unwrap());
+    let white_hair = s.add_material(bsdf(BaseBsdf {
+        base_color: [1.0, 1.0, 1.0],
+        roughness: 0.30,
+        ior: 1.55,
+        is_hair: true,
+        hair_melanin: 0.0,
+        hair_radial_roughness: 0.35,
+        ..BaseBsdf::default()
+    }));
+    s.add_instance(Instance {
+        mesh,
+        material: white_hair,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_light(Light::Environment { color: [1.0; 3] });
+    s.set_camera(camera_at_z(2.2));
+
+    let r = Renderer::new(&ctx, &s).unwrap();
+    let img = r.render(33, 33, 128).unwrap();
+    let c = img[16 * 33 + 16];
+    assert!(
+        (c[0] - 1.0).abs() < 0.05 && (c[1] - 1.0).abs() < 0.05 && (c[2] - 1.0).abs() < 0.05,
+        "Chiang Hair BSDF white furnace failed: got {c:?}, expected ~[1, 1, 1]"
+    );
+
+    // 2. Melanin + redness tinting: fiery auburn/ginger hair (`melanin = 0.55, redness = 0.9`)
+    //    must strongly absorb blue relative to red (physical pheomelanin spectrum!).
+    let auburn = s.add_material(bsdf(BaseBsdf {
+        base_color: [1.0, 1.0, 1.0],
+        roughness: 0.28,
+        ior: 1.55,
+        is_hair: true,
+        hair_melanin: 0.55,
+        hair_melanin_redness: 0.9,
+        hair_radial_roughness: 0.32,
+        ..BaseBsdf::default()
+    }));
+    let mut s2 = Scene::new();
+    let m2 = s2.add_mesh(strand.to_mesh().unwrap());
+    let mat2 = s2.add_material(s.materials()[auburn.index()].clone());
+    s2.add_instance(Instance {
+        mesh: m2,
+        material: mat2,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s2.add_light(Light::Environment { color: [1.0; 3] });
+    s2.set_camera(camera_at_z(2.2));
+    let mut r2 = Renderer::new(&ctx, &s2).unwrap();
+    r2.set_integrator(Integrator::Wavefront);
+    let c2 = r2.render(33, 33, 128).unwrap()[16 * 33 + 16];
+    assert!(
+        c2[0] > c2[1] * 1.25 && c2[1] > c2[2] * 1.4 && c2[0] > 0.25 && c2[0] < 0.95,
+        "Chiang Hair melanin/pheomelanin tint unexpected: got {c2:?}"
+    );
+}
