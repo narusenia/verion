@@ -5,6 +5,7 @@ mod app;
 mod material_ui;
 mod theme;
 mod widgets;
+mod worker;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use clap::Parser;

@@ -5,34 +5,17 @@ use std::{
 
 use eframe::egui::{self, Align, Align2, Color32, Key, Layout, PointerButton, RichText};
 use egui_material_icons::icons::*;
-use verion_gpu::{
-    Accumulation as _, Adaptive, Aovs, Integrator, LightingAovs, NrcSettings, PathConfig,
-    RayTracingBackend, Restir, VcmConfig,
-};
-
-/// The GPU backend of this platform (REQ-GPU-003): each platform builds exactly one.
-#[cfg(target_os = "macos")]
-type Backend = verion_gpu_metal::Renderer;
-#[cfg(not(target_os = "macos"))]
-type Backend = verion_gpu_vulkan::Renderer;
-type Accumulation = <Backend as RayTracingBackend>::Accumulation;
-#[cfg(target_os = "macos")]
-use aerion_metal::{
-    AerionRenderer, MetalContext as AerionContext, MetalRenderScene as AerionRenderScene,
-};
-#[cfg(not(target_os = "macos"))]
-use aerion_vulkan::{
-    AerionRenderer, VulkanContext as AerionContext, VulkanRenderScene as AerionRenderScene,
-};
+use verion_gpu::{Adaptive, Integrator, NrcSettings, PathConfig, Restir, VcmConfig};
 
 use verion_render_io::SceneAnimation;
-use verion_scene::{Camera, FrameTime, Light, Material, Oetf, OutputTransform, Scene, ToneMap};
-use verion_stylization::{ColorGrade, Frame, PostFrame};
+use verion_scene::{Camera, FrameTime, Light, Material, OutputTransform, Scene, ToneMap};
+use verion_stylization::ColorGrade;
 
 use crate::{
     material_ui::{self, Clipboard},
     theme::{ACCENT, BACKGROUND, BORDER, MUTED, SUCCESS, WARNING},
     widgets::{self, kv, section},
+    worker::{Engine, FrameOutput, PickBuffers, RenderWorker, View, WorkerCmd, WorkerConfig},
 };
 
 #[derive(clap::Parser, Debug)]
@@ -59,55 +42,14 @@ pub struct Args {
     aerion: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Engine {
-    VerionPt,
-    VerionRt,
-    Aerion,
-}
-
-const AERION_SETTLE_FRAMES: u32 = 48;
-
-struct AerionState {
-    ctx: AerionContext,
-    scene: Option<AerionRenderScene>,
-    renderer: Option<AerionRenderer>,
-    temporal: aerion_core::TemporalOptions,
-    gi: aerion_core::GiOptions,
-    adaptive: aerion_core::AdaptiveQualityOptions,
-    scheduler: aerion_core::AdaptiveQualityScheduler,
-    gpu_culling: bool,
-    cull_stats: aerion_core::CullStats,
-    beauty: Vec<[f32; 3]>,
-    timings: Option<aerion_core::FrameTimings>,
-    scene_dirty: bool,
-    remaining_frames: u32,
-}
-
-impl AerionState {
-    fn settle_frames(&self) -> u32 {
-        if self.temporal.enabled || self.gi.enabled {
-            AERION_SETTLE_FRAMES
-        } else {
-            1
-        }
-    }
-}
-
-/// Samples per GPU dispatch start here and adapt: a dispatch blocks the UI, so each one is sized to
-/// take about `FRAME_BUDGET`.
-const START_CHUNK: f32 = 4.0;
-const MAX_CHUNK: f32 = 16.0;
-const FRAME_BUDGET: f32 = 0.014;
-
-/// Longest side of the render. The accumulation is read back to the CPU every frame, so a bigger
-/// window does not mean a bigger render.
+/// Longest side of the render. The accumulation is read back to the CPU on the render worker, so
+/// a bigger window does not mean a bigger render.
 const MAX_SIDE: f32 = 1024.0;
 const MIN_SIDE: f32 = 64.0;
 /// A window resize re-renders only after the size has been stable this long.
 const RESIZE_SETTLE: Duration = Duration::from_millis(300);
-/// After this long without camera motion the first-hit AOVs are redone.
-const MOTION_SETTLE: Duration = Duration::from_millis(150);
+/// After this long without camera motion, interactive preview returns to full resolution and AOVs.
+const MOTION_SETTLE: Duration = Duration::from_millis(180);
 const DRAG_RAD_PER_PX: f32 = 0.005;
 
 /// Orbit camera around `target`; the scene camera is rebuilt from it on every change.
@@ -222,16 +164,6 @@ impl Orbit {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum View {
-    Beauty,
-    Albedo,
-    Normal,
-    Depth,
-    /// Samples per pixel, white at the max spp (adaptive sampling).
-    Samples,
-}
-
 const VIEWS: [(View, &str, &str); 5] = [
     (View::Beauty, "Beauty", "1"),
     (View::Albedo, "Albedo", "2"),
@@ -248,17 +180,25 @@ struct Stats {
     images: usize,
 }
 
+struct AerionUiState {
+    temporal: aerion_core::TemporalOptions,
+    gi: aerion_core::GiOptions,
+    adaptive: aerion_core::AdaptiveQualityOptions,
+    gpu_culling: bool,
+    cull_stats: aerion_core::CullStats,
+    timings: Option<aerion_core::FrameTimings>,
+}
+
 pub struct App {
     scene: Scene,
-    renderer: Backend,
-    acc: Accumulation,
-    normals: Vec<[f32; 3]>,
-    aov: Aovs,
+    worker: RenderWorker,
+    worker_ctx_sent: bool,
+    config_dirty: bool,
     width: u32,
     height: u32,
     max_spp: u32,
     engine: Engine,
-    aerion: AerionState,
+    aerion: AerionUiState,
     view: View,
     stylized: bool,
     multiscatter: bool,
@@ -276,33 +216,36 @@ pub struct App {
     /// Screen-space temporal stabilization (M8 item 4, opt-in, non-physical, disabled under shutter).
     temporal: bool,
     temporal_cfg: verion_render::TemporalSettings,
-    temporal_acc: verion_render::TemporalAccumulator,
-    last_linear: Vec<[f32; 3]>,
-    /// Neural radiance cache (M7): learns the indirect light; opt-in, biased, excludes ReSTIR. `nrc_error` is why the
-    /// backend refused it (the Vulkan backend has none yet).
+    /// Neural radiance cache (M7): learns the indirect light; opt-in, biased, excludes ReSTIR.
     nrc: bool,
     nrc_cfg: NrcSettings,
     nrc_error: Option<String>,
-    /// Pixels that still take samples, counted after each accumulate.
+    /// Render at 0.5x resolution while orbiting/flying in Verion PT / RT for 4x faster feedback.
+    interactive_preview: bool,
+    was_interactive: bool,
+    /// Progress mirrored from the render worker.
+    samples: u32,
+    gpu_seconds: f64,
     active: usize,
-    /// Denoise the finished (or paused) accumulation with OIDN (ADR-0013).
+    /// Denoise the finished (or paused) accumulation with OIDN (ADR-0013) on the worker thread.
     denoise: bool,
-    /// Loaded on first use; the error is shown when OIDN is missing.
-    denoiser: Option<Result<verion_denoise::Denoiser, String>>,
-    /// Denoised beauty and lighting split for the accumulation at this sample count.
-    denoised: Option<(u32, Vec<[f32; 3]>, Option<LightingAovs>)>,
+    denoise_error: Option<String>,
     paused: bool,
     grade: ColorGrade,
     /// View-only tone mapper for display.
     tone_map: ToneMap,
     /// View-only gain in stops for the beauty pass.
     exposure: f32,
-    /// The texture is stale: samples, view or a parameter changed.
-    dirty: bool,
     texture: Option<egui::TextureHandle>,
+    shown_w: u32,
+    shown_h: u32,
+    shown_is_preview: bool,
     /// What the texture shows, linear, for the pixel readout.
     shown: Vec<[f32; 3]>,
-    hover: Option<(usize, usize)>,
+    /// Latest first-hit AOV subset for hover readout & click-to-pick.
+    pick: Option<PickBuffers>,
+    /// Normalized viewport hover UV `(u, v)` in `[0, 1)`.
+    hover: Option<(f32, f32)>,
     orbit: Orbit,
     home: Camera,
     /// When true, `focus_distance` tracks `orbit.dist`; unlock for independent DoF focus.
@@ -318,13 +261,8 @@ pub struct App {
     frame_counter: u32,
     /// Bounding-box center and half-diagonal of the instances.
     bounds: Option<(V3, f32)>,
-    /// The camera moved recently: samples are kept small and the AOVs wait.
+    /// Last camera motion timestamp (drives interactive 0.5x preview & motion-blur settle).
     last_move: Instant,
-    aov_stale: bool,
-    /// New samples wait here until the picture may be rebuilt (see `upload_due`).
-    samples_dirty: bool,
-    chunk: f32,
-    last_upload: Instant,
     material: usize,
     instance: usize,
     original_materials: Vec<Material>,
@@ -368,8 +306,6 @@ impl App {
             scene.frame_camera();
         }
         resolve_hdri(&mut scene, args)?;
-        let ctx = Backend::context().map_err(|e| format!("GPU ray tracing is required: {e}"))?;
-        let mut renderer = Backend::new(&ctx, &scene).map_err(|e| format!("renderer: {e:?}"))?;
         let engine = if args.aerion {
             Engine::Aerion
         } else if args.rt {
@@ -377,13 +313,7 @@ impl App {
         } else {
             Engine::VerionPt
         };
-        if engine == Engine::VerionRt {
-            renderer.set_integrator(Integrator::Vcm);
-        }
-        let aerion = AerionState {
-            ctx,
-            scene: None,
-            renderer: None,
+        let aerion = AerionUiState {
             temporal: aerion_core::TemporalOptions {
                 enabled: true,
                 jitter: false,
@@ -396,25 +326,42 @@ impl App {
                 ..aerion_core::GiOptions::default()
             },
             adaptive: aerion_core::AdaptiveQualityOptions::default(),
-            scheduler: aerion_core::AdaptiveQualityScheduler::new(1.0, 1),
             gpu_culling: true,
             cull_stats: aerion_core::CullStats::default(),
-            beauty: Vec::new(),
             timings: None,
-            scene_dirty: true,
-            remaining_frames: if engine == Engine::Aerion {
-                AERION_SETTLE_FRAMES
-            } else {
-                0
-            },
         };
         let (w, h) = (args.width, args.height);
-        let mut acc = renderer
-            .new_accumulation(w, h, false)
-            .map_err(|e| format!("render: {e:?}"))?;
-        let (normals, aov) = renderer
-            .ensure_gbuffer(&mut acc)
-            .map_err(|e| format!("gbuffer: {e:?}"))?;
+        let init_cfg = WorkerConfig {
+            width: w,
+            height: h,
+            max_spp: args.max_spp,
+            engine,
+            view: View::Beauty,
+            stylized: false,
+            multiscatter: true,
+            integrator: Integrator::Megakernel,
+            adaptive: None,
+            path_config: PathConfig::default(),
+            vcm_config: VcmConfig::default(),
+            restir: None,
+            temporal: false,
+            temporal_cfg: verion_render::TemporalSettings::default(),
+            nrc: None,
+            denoise: false,
+            paused: false,
+            grade: ColorGrade::default(),
+            tone_map: ToneMap::AgX,
+            exposure: 0.0,
+            shutter: 0.0,
+            anim_playing: false,
+            interactive_preview: true,
+            interactive: false,
+            aerion_temporal: aerion.temporal,
+            aerion_gi: aerion.gi,
+            aerion_adaptive: aerion.adaptive,
+            aerion_gpu_culling: aerion.gpu_culling,
+        };
+        let worker = RenderWorker::spawn(scene.clone(), animation.clone(), init_cfg)?;
         let orbit = Orbit::about(scene.camera(), Self::scene_bounds(&scene).map(|b| b.0));
         let focus_distance = scene.camera().focus_distance.max(0.01);
         let tris = |i: &verion_scene::Instance| scene.meshes()[i.mesh.index()].indices().len() / 3;
@@ -433,16 +380,11 @@ impl App {
             home: *scene.camera(),
             bounds: Self::scene_bounds(&scene),
             last_move: Instant::now() - MOTION_SETTLE,
-            aov_stale: false,
-            samples_dirty: false,
-            chunk: START_CHUNK,
-            last_upload: Instant::now(),
             original_materials: scene.materials().to_vec(),
             scene,
-            renderer,
-            acc,
-            normals,
-            aov,
+            worker,
+            worker_ctx_sent: false,
+            config_dirty: false,
             width: w,
             height: h,
             max_spp: args.max_spp,
@@ -461,22 +403,26 @@ impl App {
             restir_cfg: Restir::default(),
             temporal: false,
             temporal_cfg: verion_render::TemporalSettings::default(),
-            temporal_acc: verion_render::TemporalAccumulator::new(),
-            last_linear: Vec::new(),
             nrc: false,
             nrc_cfg: NrcSettings::default(),
             nrc_error: None,
+            interactive_preview: true,
+            was_interactive: false,
+            samples: 0,
+            gpu_seconds: 0.0,
             active: (w * h) as usize,
             denoise: false,
-            denoiser: None,
-            denoised: None,
+            denoise_error: None,
             paused: false,
             grade: ColorGrade::default(),
             tone_map: ToneMap::AgX,
             exposure: 0.0,
-            dirty: true,
             texture: None,
+            shown_w: 0,
+            shown_h: 0,
+            shown_is_preview: false,
             shown: Vec::new(),
+            pick: None,
             hover: None,
             orbit,
             focus_locked: true,
@@ -505,23 +451,48 @@ impl App {
         self.engine == Engine::Aerion
     }
 
-    fn mark_aerion_dirty(&mut self) {
-        self.aerion.remaining_frames = self.aerion.settle_frames();
+    fn worker_config(&self) -> WorkerConfig {
+        WorkerConfig {
+            width: self.width,
+            height: self.height,
+            max_spp: self.max_spp,
+            engine: self.engine,
+            view: self.view,
+            stylized: self.stylized,
+            multiscatter: self.multiscatter,
+            integrator: self.integrator,
+            adaptive: self.adaptive_setting(),
+            path_config: self.path_config,
+            vcm_config: self.vcm_config,
+            restir: (self.restir && !self.nrc).then_some(self.restir_cfg),
+            temporal: self.temporal,
+            temporal_cfg: self.temporal_cfg,
+            nrc: self.nrc.then_some(self.nrc_cfg),
+            denoise: self.denoise,
+            paused: self.paused,
+            grade: self.grade,
+            tone_map: self.tone_map,
+            exposure: self.exposure,
+            shutter: self.shutter,
+            anim_playing: self.anim_playing,
+            interactive_preview: self.interactive_preview,
+            interactive: self.was_interactive,
+            aerion_temporal: self.aerion.temporal,
+            aerion_gi: self.aerion.gi,
+            aerion_adaptive: self.aerion.adaptive,
+            aerion_gpu_culling: self.aerion.gpu_culling,
+        }
     }
 
-    fn sync_aerion_changes(&mut self, changes: &verion_scene::Changes) {
-        if self.engine == Engine::Aerion {
-            if let Some(rscene) = self.aerion.scene.as_mut() {
-                if let Err(e) = rscene.update(&self.scene, changes) {
-                    eprintln!("aerion update: {e:?}");
-                    self.aerion.scene_dirty = true;
-                }
-            } else {
-                self.aerion.scene_dirty = true;
-            }
-            self.aerion.remaining_frames = self.aerion.settle_frames();
-        } else if self.aerion.scene.is_some() {
-            self.aerion.scene_dirty = true;
+    fn push_config(&mut self) {
+        self.config_dirty = false;
+        self.worker
+            .send(WorkerCmd::SetConfig(Box::new(self.worker_config())));
+    }
+
+    fn flush_config(&mut self) {
+        if self.config_dirty {
+            self.push_config();
         }
     }
 
@@ -529,150 +500,9 @@ impl App {
         if self.engine == engine {
             return;
         }
-        let was_aerion = self.engine == Engine::Aerion;
         self.engine = engine;
-        match engine {
-            Engine::Aerion => {
-                self.aerion.remaining_frames = self.aerion.settle_frames();
-                self.dirty = true;
-            }
-            Engine::VerionPt => {
-                self.renderer.set_integrator(self.integrator);
-                if was_aerion {
-                    self.refresh_aovs();
-                } else {
-                    self.restart();
-                }
-            }
-            Engine::VerionRt => {
-                self.renderer.set_integrator(Integrator::Vcm);
-                if was_aerion {
-                    self.refresh_aovs();
-                } else {
-                    self.restart();
-                }
-            }
-        }
-    }
-
-    fn render_aerion_frame(&mut self) {
-        if self.aerion.renderer.is_none() {
-            match AerionRenderer::new(&self.aerion.ctx) {
-                Ok(r) => self.aerion.renderer = Some(r),
-                Err(e) => {
-                    eprintln!("aerion init: {e:?}");
-                    self.aerion.remaining_frames = 0;
-                    return;
-                }
-            }
-        }
-        if self.aerion.scene.is_none() || self.aerion.scene_dirty {
-            match AerionRenderScene::from_scene(&self.aerion.ctx, &self.scene) {
-                Ok((rs, _)) => {
-                    self.aerion.scene = Some(rs);
-                    self.aerion.scene_dirty = false;
-                }
-                Err(e) => {
-                    eprintln!("aerion scene: {e:?}");
-                    self.aerion.remaining_frames = 0;
-                    return;
-                }
-            }
-        }
-        let Some(rscene) = self.aerion.scene.as_ref() else {
-            return;
-        };
-        let Some(renderer) = self.aerion.renderer.as_mut() else {
-            return;
-        };
-        let mut opts = aerion_core::RenderOptions::new(self.width, self.height);
-        opts.stylized = self.stylized;
-        opts.multiscatter = self.multiscatter;
-        opts.temporal = self.aerion.temporal;
-        opts.gi = self.aerion.gi;
-        opts.gpu_culling = self.aerion.gpu_culling;
-        opts.hiz_culling = self.aerion.gpu_culling;
-        opts.anti_aliasing = true;
-        opts.grade = verion_gpu::PostGrade {
-            exposure: self.grade.exposure,
-            saturation: self.grade.saturation,
-            white_balance: self.grade.white_balance,
-            bloom_intensity: self.grade.bloom_intensity,
-            bloom_threshold: self.grade.bloom_threshold,
-            bloom_radius: self.grade.bloom_radius,
-            chromatic_aberration: self.grade.chromatic_aberration,
-            contrast: self.grade.contrast,
-            vignette_intensity: self.grade.vignette_intensity,
-            vignette_smoothness: self.grade.vignette_smoothness,
-            grain_intensity: self.grade.grain_intensity,
-            sharpen: self.grade.sharpen,
-        };
-        match renderer.render(rscene, &self.scene, opts) {
-            Ok(timings) => {
-                let gpu_ms = timings.total_gpu_ms;
-                self.aerion.cull_stats = renderer.last_cull_stats();
-                self.aerion.timings = Some(timings);
-                self.aerion.beauty = renderer.read_beauty();
-                if self.aerion.scheduler.record_and_adjust(
-                    gpu_ms,
-                    self.aerion.adaptive,
-                    &mut self.aerion.temporal,
-                ) {
-                    let settle = if self.aerion.temporal.enabled || self.aerion.gi.enabled {
-                        AERION_SETTLE_FRAMES
-                    } else {
-                        1
-                    };
-                    self.aerion.remaining_frames = self.aerion.remaining_frames.max(settle);
-                }
-                self.aerion.remaining_frames = self.aerion.remaining_frames.saturating_sub(1);
-                let pixels = self.width as usize * self.height as usize;
-                let need_aovs = self.view != View::Beauty
-                    || self.aov.depth.len() != pixels
-                    || self.aerion.remaining_frames == 0;
-                if need_aovs {
-                    if let Some((n, a)) = renderer.read_aovs() {
-                        self.normals = n;
-                        self.aov = a;
-                        self.aov_stale = false;
-                    }
-                } else {
-                    self.aov_stale = true;
-                }
-                self.dirty = true;
-            }
-            Err(e) => {
-                eprintln!("aerion render: {e:?}");
-                self.aerion.remaining_frames = 0;
-            }
-        }
-    }
-
-    /// The first-hit AOVs belong to the camera and the size.
-    fn fetch_aovs(&mut self) {
-        if self.engine == Engine::Aerion {
-            if let Some(renderer) = self.aerion.renderer.as_ref()
-                && let Some((n, a)) = renderer.read_aovs()
-            {
-                self.normals = n;
-                self.aov = a;
-                self.aov_stale = false;
-            } else {
-                self.mark_aerion_dirty();
-            }
-            return;
-        }
-        match self.renderer.ensure_gbuffer(&mut self.acc) {
-            Ok((n, a)) => (self.normals, self.aov) = (n, a),
-            Err(e) => eprintln!("aovs: {e:?}"),
-        }
-        self.aov_stale = false;
-    }
-
-    /// New AOVs and a new accumulation, for a change of size, scene or renderer.
-    fn refresh_aovs(&mut self) {
-        self.restart();
-        self.fetch_aovs();
+        self.samples = 0;
+        self.config_dirty = true;
     }
 
     /// Extrapolates `prev_cam` backwards from `cur_cam` by `scale` while keeping the 3x3 rotation
@@ -717,9 +547,7 @@ impl App {
         out
     }
 
-    /// Pushes the scene camera (orbit pose plus lens) to the renderer. The AOVs only matter to the
-    /// stylized and AOV views, so for the beauty pass they are redone once the camera settles;
-    /// reading them back every frame is what makes flying choppy.
+    /// Pushes the scene camera (orbit pose plus lens) asynchronously to the render worker.
     fn move_camera(&mut self) {
         let prev_cam = *self.scene.camera();
         let mut cam = self.orbit.camera(&prev_cam);
@@ -728,8 +556,7 @@ impl App {
         } else {
             self.focus_distance = cam.focus_distance;
         }
-        // Reset Aerion SVGF history on violent single-frame camera snaps/whips so rapid swings
-        // never leave lingering specular/GI ghosting after stopping.
+        let mut reset_aerion_temporal = false;
         if self.engine == Engine::Aerion && self.shutter <= 0.0 {
             let cos_rot = prev_cam.transform[0][2] * cam.transform[0][2]
                 + prev_cam.transform[1][2] * cam.transform[1][2]
@@ -738,22 +565,11 @@ impl App {
             let dy = cam.transform[1][3] - prev_cam.transform[1][3];
             let dz = cam.transform[2][3] - prev_cam.transform[2][3];
             let move_dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            if (cos_rot < 0.992 || move_dist > self.orbit.dist.max(0.1) * 0.15)
-                && let Some(renderer) = self.aerion.renderer.as_mut()
-            {
-                renderer.reset_temporal_history();
+            if cos_rot < 0.992 || move_dist > self.orbit.dist.max(0.1) * 0.15 {
+                reset_aerion_temporal = true;
             }
         }
-        if self.temporal && self.shutter <= 0.0 && !self.last_linear.is_empty() && !self.aov_stale {
-            self.temporal_acc.record(
-                self.width as usize,
-                self.height as usize,
-                &self.last_linear,
-                &self.normals,
-                &self.aov,
-            );
-        }
-        if self.shutter > 0.0 {
+        let (prev_pair, frame_time) = if self.shutter > 0.0 {
             let dt = 1.0 / self.anim_fps.max(1.0);
             let drag_dt = self
                 .last_move
@@ -765,46 +581,44 @@ impl App {
             let f0 = self.frame_counter;
             let f1 = f0 + 1;
             self.frame_counter = f1;
+            let ft0 = FrameTime::at(f0, f0 as f32 * dt);
+            let ft1 = FrameTime::at(f1, f1 as f32 * dt).with_shutter(0.0, self.shutter * dt);
             self.scene.set_camera(scaled_prev);
-            self.scene.set_frame_time(FrameTime::at(f0, f0 as f32 * dt));
-            self.scene.advance_frame(
-                FrameTime::at(f1, f1 as f32 * dt).with_shutter(0.0, self.shutter * dt),
-            );
+            self.scene.set_frame_time(ft0);
+            self.scene.advance_frame(ft1);
             self.scene.set_camera(cam);
-            let changes = self.scene.take_changes();
-            if let Err(e) = self.renderer.update(&self.scene, &changes) {
-                eprintln!("update: {e:?}");
-            }
-            self.sync_aerion_changes(&changes);
-            self.temporal_acc.reset();
+            let _ = self.scene.take_changes();
+            (Some((scaled_prev, ft0)), Some(ft1))
         } else if self.temporal || self.restir {
             let dt = 1.0 / self.anim_fps.max(1.0);
             let f1 = self.frame_counter + 1;
             self.frame_counter = f1;
-            self.scene.advance_frame(FrameTime::at(f1, f1 as f32 * dt));
+            let ft1 = FrameTime::at(f1, f1 as f32 * dt);
+            self.scene.advance_frame(ft1);
             self.scene.set_camera(cam);
-            let changes = self.scene.take_changes();
-            if let Err(e) = self.renderer.update(&self.scene, &changes) {
-                eprintln!("update: {e:?}");
-            }
-            self.sync_aerion_changes(&changes);
+            let _ = self.scene.take_changes();
+            (None, Some(ft1))
         } else {
             self.scene.set_camera(cam);
-            self.renderer.set_camera(&cam);
-            let changes = self.scene.take_changes();
-            self.sync_aerion_changes(&changes);
-        }
+            let _ = self.scene.take_changes();
+            (None, None)
+        };
         self.last_move = Instant::now();
-        if self.view == View::Beauty && !self.stylized && !self.temporal {
-            self.aov_stale = true;
-            self.restart();
-        } else {
-            self.refresh_aovs();
+        if !self.was_interactive {
+            self.was_interactive = true;
+            self.push_config();
         }
+        self.samples = 0;
+        self.worker.send(WorkerCmd::SetCamera {
+            cam,
+            prev_cam: prev_pair,
+            frame_time,
+            reset_aerion_temporal,
+            record_temporal: self.temporal && self.shutter <= 0.0,
+        });
     }
 
-    /// Evaluates the glTF animation at `time` (seconds), optionally populating `prev_frame` for
-    /// physical camera motion blur when `self.shutter > 0`.
+    /// Evaluates the glTF animation at `time` (seconds) on both UI scene copy and render worker.
     fn seek_animation(&mut self, time: f32) {
         let Some(anim) = self.animation.clone() else {
             return;
@@ -812,86 +626,29 @@ impl App {
         let dur = anim.duration();
         let t = if dur > 0.0 { time.clamp(0.0, dur) } else { 0.0 };
         self.anim_time = t;
-        let dt = 1.0 / self.anim_fps.max(1.0);
-        let frame = (t * self.anim_fps).round() as u32;
         let lens = *self.scene.camera();
-        let restore_lens = |scene: &mut Scene, focus_locked: bool, focus_distance: f32| {
-            let mut c = *scene.camera();
-            c.vertical_fov = lens.vertical_fov;
-            c.aperture_radius = lens.aperture_radius;
-            if !focus_locked {
-                c.focus_distance = focus_distance.max(1e-3);
-            }
-            scene.set_camera(c);
-        };
-        if self.temporal && self.shutter <= 0.0 && !self.last_linear.is_empty() && !self.aov_stale {
-            self.temporal_acc.record(
-                self.width as usize,
-                self.height as usize,
-                &self.last_linear,
-                &self.normals,
-                &self.aov,
-            );
+        anim.apply(&mut self.scene, t);
+        let mut cam = *self.scene.camera();
+        cam.vertical_fov = lens.vertical_fov;
+        cam.aperture_radius = lens.aperture_radius;
+        if !self.focus_locked {
+            cam.focus_distance = self.focus_distance.max(1e-3);
         }
-        if self.shutter > 0.0 && t > 0.0 {
-            let prev_t = (t - dt).max(0.0);
-            anim.apply(&mut self.scene, prev_t);
-            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
-            self.scene
-                .set_frame_time(FrameTime::at(frame.saturating_sub(1), prev_t));
-            self.scene
-                .advance_frame(FrameTime::at(frame, t).with_shutter(0.0, self.shutter * dt));
-            anim.apply(&mut self.scene, t);
-            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
-            self.temporal_acc.reset();
-        } else if self.temporal || self.restir {
-            self.scene.advance_frame(FrameTime::at(frame, t));
-            anim.apply(&mut self.scene, t);
-            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
-        } else {
-            self.scene.reset_temporal_history();
-            self.scene.set_frame_time(FrameTime::at(frame, t));
-            anim.apply(&mut self.scene, t);
-            restore_lens(&mut self.scene, self.focus_locked, self.focus_distance);
-        }
-        let cam = *self.scene.camera();
+        self.scene.set_camera(cam);
         if cam.transform != lens.transform {
             self.orbit = Orbit::about(&cam, self.center());
         }
-        let changes = self.scene.take_changes();
-        let motion_only =
-            !changes.geometry && !changes.instance_materials && changes.materials.is_empty();
-        if !motion_only {
-            self.temporal_acc.reset();
-        }
-        if let Err(e) = self.renderer.update(&self.scene, &changes) {
-            eprintln!("update: {e:?}");
-        }
-        self.sync_aerion_changes(&changes);
-        if self.is_aerion() {
-            self.dirty = true;
-            return;
-        }
-        if self.restir && self.shutter <= 0.0 && motion_only && self.acc.samples() > 0 {
-            match self
-                .renderer
-                .new_accumulation(self.width, self.height, self.stylized)
-            {
-                Ok(mut next) => {
-                    if let Err(e) = self.renderer.reproject_restir(&self.acc, &mut next) {
-                        eprintln!("restir reproject: {e:?}");
-                    }
-                    self.acc = next;
-                    self.denoised = None;
-                    self.active = (self.width * self.height) as usize;
-                    self.dirty = true;
-                    self.fetch_aovs();
-                    return;
-                }
-                Err(e) => eprintln!("restart: {e:?}"),
-            }
-        }
-        self.refresh_aovs();
+        let _ = self.scene.take_changes();
+        self.samples = 0;
+        self.worker.send(WorkerCmd::SeekAnimation {
+            time: t,
+            fps: self.anim_fps,
+            shutter: self.shutter,
+            lens_fov: lens.vertical_fov,
+            lens_aperture: lens.aperture_radius,
+            focus_locked: self.focus_locked,
+            focus_distance: self.focus_distance,
+        });
     }
 
     /// Updates the renderer's shutter fraction and clears `prev_frame` when motion blur is off.
@@ -901,7 +658,8 @@ impl App {
             self.seek_animation(t);
             return;
         }
-        if self.shutter <= 0.0 {
+        let clear_history = self.shutter <= 0.0;
+        if clear_history {
             self.scene.reset_temporal_history();
             let ft = self.scene.frame_time();
             self.scene.set_frame_time(FrameTime::at(ft.frame, ft.time));
@@ -914,26 +672,13 @@ impl App {
                 FrameTime::at(ft.frame, ft.time).with_shutter(0.0, self.shutter * dt),
             );
         }
-        let changes = self.scene.take_changes();
-        if let Err(e) = self.renderer.update(&self.scene, &changes) {
-            eprintln!("update: {e:?}");
-        }
-        self.sync_aerion_changes(&changes);
-        self.restart();
-    }
-
-    /// Sends the scene edits made since the last call to the renderer, which redoes only what they
-    /// touch (REQ-ACC-003), and starts the accumulation over (IPR, REQ-VIEW-003).
-    fn apply_edits(&mut self) {
-        let changes = self.scene.take_changes();
-        if changes.is_empty() {
-            return;
-        }
-        self.sync_aerion_changes(&changes);
-        match self.renderer.update(&self.scene, &changes) {
-            Ok(_) => self.refresh_aovs(),
-            Err(e) => eprintln!("update: {e:?}"),
-        }
+        let _ = self.scene.take_changes();
+        self.config_dirty = true;
+        self.worker.send(WorkerCmd::SyncShutter {
+            shutter: self.shutter,
+            fps: self.anim_fps,
+            clear_history,
+        });
     }
 
     /// Center of the instances' bounding box in world space.
@@ -998,31 +743,19 @@ impl App {
         if since.elapsed() >= RESIZE_SETTLE {
             (self.width, self.height) = size;
             self.pending_size = None;
-            self.refresh_aovs();
+            self.samples = 0;
+            self.gpu_seconds = 0.0;
+            self.config_dirty = true;
         } else {
             ctx.request_repaint_after(RESIZE_SETTLE / 3);
         }
     }
 
-    /// Only the stylized beauty reads the per-component lighting buffers, which are ~65 floats per
-    /// pixel; skipping them keeps a restart per frame cheap while the camera moves.
     fn restart(&mut self) {
-        if self.is_aerion() {
-            self.mark_aerion_dirty();
-            self.dirty = true;
-            return;
-        }
-        let (w, h) = (self.width, self.height);
-        let acc = self.renderer.new_accumulation(w, h, self.stylized);
-        match acc {
-            Ok(acc) => {
-                self.active = acc.active_pixels();
-                self.acc = acc;
-            }
-            Err(e) => eprintln!("render: {e:?}"),
-        }
-        self.denoised = None;
-        self.dirty = true;
+        self.samples = 0;
+        self.gpu_seconds = 0.0;
+        self.flush_config();
+        self.worker.send(WorkerCmd::Restart);
     }
 
     fn adaptive_setting(&self) -> Option<Adaptive> {
@@ -1034,264 +767,71 @@ impl App {
 
     /// The accumulation reached the max spp, or adaptive sampling stopped every pixel.
     fn done(&self) -> bool {
-        self.acc.samples() >= self.max_spp || self.active == 0
+        self.samples >= self.max_spp || self.active == 0
     }
 
-    /// Denoising takes about a second, so it runs once the accumulation is done or paused.
     fn denoise_ready(&self) -> bool {
-        self.denoise && self.acc.samples() > 0 && (self.done() || self.paused)
-    }
-
-    /// Beauty and (stylized only) lighting split, denoised when `denoise_ready`. A stylized frame
-    /// denoises the Pass input, so Toon bands are cut after the denoiser (as `render-cli` does).
-    fn beauty_inputs(&mut self) -> (Vec<[f32; 3]>, Option<LightingAovs>) {
-        let lighting = || {
-            if self.stylized {
-                self.acc.lighting()
-            } else {
-                None
-            }
-        };
-        if !self.denoise_ready() {
-            return (self.acc.mean(), lighting());
-        }
-        let spp = self.acc.samples();
-        if let Some((at, b, l)) = &self.denoised
-            && *at == spp
-        {
-            return (b.clone(), l.clone());
-        }
-        let (mut beauty, mut light) = (self.acc.mean(), lighting());
-        let d = self
-            .denoiser
-            .get_or_insert_with(|| verion_denoise::Denoiser::load().map_err(|e| e.to_string()));
-        if let Ok(d) = d {
-            let aux = verion_denoise::Aux {
-                albedo: Some(&self.aov.albedo),
-                normal: Some(&self.normals),
-            };
-            let (w, h) = (self.width as usize, self.height as usize);
-            let result = match light.as_mut() {
-                Some(l) => l.denoise_radiance(|planes| d.denoise_many(planes, aux, w, h)),
-                None => d.denoise(&mut beauty, aux, w, h),
-            };
-            if let Err(e) = result {
-                eprintln!("denoise: {e}");
-            }
-        }
-        self.denoised = Some((spp, beauty.clone(), light.clone()));
-        (beauty, light)
-    }
-
-    /// The displayed image in the working space (linear), before the display transform.
-    fn linear_image(&mut self) -> Vec<[f32; 3]> {
-        match self.view {
-            View::Albedo => self.aov.albedo.clone(),
-            View::Normal => self
-                .normals
-                .iter()
-                .map(|n| n.map(|v| v * 0.5 + 0.5))
-                .collect(),
-            View::Samples => {
-                let max = self.max_spp.max(1) as f32;
-                match self.acc.sample_counts() {
-                    Some(n) => n.iter().map(|&n| [n as f32 / max; 3]).collect(),
-                    None => vec![[self.acc.samples() as f32 / max; 3]; self.shown_len()],
-                }
-            }
-            View::Depth => {
-                let far = self.aov.depth.iter().copied().fold(0.0, f32::max).max(1e-6);
-                self.aov.depth.iter().map(|d| [d / far; 3]).collect()
-            }
-            View::Beauty => {
-                if self.engine == Engine::Aerion {
-                    return self.aerion.beauty.clone();
-                }
-                if self.stylized && !self.denoise_ready() && self.acc.samples() > 0 {
-                    let grade = verion_gpu::PostGrade {
-                        exposure: self.grade.exposure,
-                        saturation: self.grade.saturation,
-                        white_balance: self.grade.white_balance,
-                        bloom_intensity: self.grade.bloom_intensity,
-                        bloom_threshold: self.grade.bloom_threshold,
-                        bloom_radius: self.grade.bloom_radius,
-                        chromatic_aberration: self.grade.chromatic_aberration,
-                        contrast: self.grade.contrast,
-                        vignette_intensity: self.grade.vignette_intensity,
-                        vignette_smoothness: self.grade.vignette_smoothness,
-                        grain_intensity: self.grade.grain_intensity,
-                        sharpen: self.grade.sharpen,
-                    };
-                    match self
-                        .renderer
-                        .render_stylized(&mut self.acc, &self.scene, &grade)
-                    {
-                        Ok(mut b) => {
-                            if self.temporal
-                                && self.shutter <= 0.0
-                                && !self.aov_stale
-                                && self.acc.samples() <= 8
-                            {
-                                self.temporal_acc.blend_with_history(
-                                    self.width as usize,
-                                    self.height as usize,
-                                    &mut b,
-                                    &self.normals,
-                                    &self.aov,
-                                    self.temporal_cfg,
-                                    false,
-                                );
-                            }
-                            self.last_linear = b.clone();
-                            return b;
-                        }
-                        Err(e) => eprintln!("stylize: {e:?}"),
-                    }
-                }
-                let (mut beauty, lighting) = self.beauty_inputs();
-                if let (true, Some(l)) = (self.stylized, lighting) {
-                    let instance_transforms: Vec<_> =
-                        self.scene.instances().iter().map(|i| i.transform).collect();
-                    beauty = verion_stylization::stylize_image(
-                        self.scene.materials(),
-                        &Frame {
-                            direct_diffuse: &l.direct_diffuse,
-                            indirect_diffuse: &l.indirect_diffuse,
-                            specular: &l.specular,
-                            transmission: &l.transmission,
-                            emission: &l.emission,
-                            light_u: &l.light_u,
-                            light_response: &l.light_response,
-                            light_s: &l.light_s,
-                            light_dir: &l.light_dir,
-                            light_lit: &l.light_lit,
-                            normal: &self.normals,
-                            albedo: &self.aov.albedo,
-                            depth: &self.aov.depth,
-                            material_id: &self.aov.material_id,
-                            uv: &self.aov.uv,
-                            face_sdf: &self.aov.face_sdf,
-                            tangent: &self.aov.tangent,
-                            object_id: &self.aov.object_id,
-                            instance_transforms: &instance_transforms,
-                            images: self.scene.images(),
-                            camera: *self.scene.camera(),
-                            width: self.width as usize,
-                        },
-                    );
-                    verion_stylization::outline(
-                        self.scene.materials(),
-                        &PostFrame {
-                            width: self.width as usize,
-                            depth: &self.aov.depth,
-                            normal: &self.normals,
-                            object_id: &self.aov.object_id,
-                            material_id: &self.aov.material_id,
-                            coverage: &self.aov.coverage,
-                            uv: &self.aov.uv,
-                            images: self.scene.images(),
-                        },
-                        &mut beauty,
-                    );
-                    verion_stylization::color_grade(&mut beauty, &self.grade);
-                }
-                if self.temporal
-                    && self.shutter <= 0.0
-                    && !self.aov_stale
-                    && self.acc.samples() > 0
-                    && (self.acc.samples() <= 8 || self.anim_playing)
-                {
-                    self.temporal_acc.blend_with_history(
-                        self.width as usize,
-                        self.height as usize,
-                        &mut beauty,
-                        &self.normals,
-                        &self.aov,
-                        self.temporal_cfg,
-                        self.denoise_ready(),
-                    );
-                }
-                if self.acc.samples() > 0 {
-                    self.last_linear = beauty.clone();
-                }
-                beauty
-            }
-        }
+        self.denoise && self.samples > 0 && (self.done() || self.paused)
     }
 
     fn shown_len(&self) -> usize {
         self.width as usize * self.height as usize
     }
 
-    /// Rebuilding the picture reads the whole accumulation back and converts every pixel, so it is
-    /// done often while the image is rough (few samples) and rarely once it has converged.
-    fn upload_due(&self) -> bool {
-        let spp = self.acc.samples();
-        let wait = Duration::from_millis((u64::from(spp) / 2).clamp(30, 500));
-        let moving = self.last_move.elapsed() < MOTION_SETTLE;
-        moving || self.done() || self.paused || self.last_upload.elapsed() >= wait
-    }
-
     /// Stylization needs the lighting buffers, so switching it starts a new accumulation.
     fn set_stylized(&mut self, on: bool) {
         self.stylized = on;
-        self.restart();
+        self.samples = 0;
+        self.gpu_seconds = 0.0;
+        self.config_dirty = true;
     }
 
-    fn refresh_picture(&mut self, ctx: &egui::Context) {
-        if self.engine == Engine::Aerion {
-            let pixels = self.width as usize * self.height as usize;
-            if self.aerion.remaining_frames > 0 && self.aerion.beauty.len() != pixels {
-                self.render_aerion_frame();
-            }
-            if self.view != View::Beauty && self.aov_stale {
-                self.fetch_aovs();
-                self.dirty = true;
-            }
-        }
-        if self.samples_dirty && self.upload_due() {
-            self.dirty = true;
-        }
-        if self.dirty {
-            self.upload(ctx);
-        }
-    }
-
-    fn upload(&mut self, ctx: &egui::Context) {
-        // A fresh accumulation has no samples and averages to black; keep the last picture until
-        // the first samples land. After a resize the old picture no longer fits, so show black then.
-        let fits = self.shown.len() == self.width as usize * self.height as usize;
-        if !self.is_aerion() && self.view == View::Beauty && self.acc.samples() == 0 && fits {
+    /// Non-blocking drain of the latest completed frame from the background render worker.
+    fn poll_worker(&mut self, ctx: &egui::Context) {
+        let Some(out) = self.worker.poll() else {
             return;
-        }
-        let display = OutputTransform {
-            target: verion_scene::ColorSpace::LinearRec709,
-            tone_map: self.tone_map,
-            oetf: Oetf::Srgb,
         };
-        let space = self.scene.working_space();
-        let mut lin = self.linear_image();
-        if self.view == View::Beauty && self.exposure != 0.0 {
-            let gain = self.exposure.exp2();
-            for p in &mut lin {
-                *p = p.map(|v| v * gain);
+        self.apply_frame_output(ctx, out);
+    }
+
+    fn apply_frame_output(&mut self, ctx: &egui::Context, out: FrameOutput) {
+        self.samples = out.samples;
+        self.gpu_seconds = out.gpu_seconds;
+        self.active = out.active_pixels;
+        self.spp_rate = out.spp_rate;
+        self.aerion.timings = out.aerion_timings;
+        self.aerion.cull_stats = out.aerion_cull_stats;
+        if self.aerion.adaptive.enabled {
+            self.aerion.temporal.render_scale = out.aerion_render_scale;
+        }
+        self.nrc_error = out.nrc_error;
+        if self.nrc_error.is_some() {
+            self.nrc = false;
+        }
+        self.denoise_error = out.denoise_error;
+        if let Some(pick) = out.pick {
+            self.pick = Some(pick);
+        }
+        if let Some(rgb) = out.rgb {
+            let filter = if out.is_preview {
+                egui::TextureOptions::LINEAR
+            } else {
+                egui::TextureOptions::NEAREST
+            };
+            let image = egui::ColorImage::from_rgb([out.width as usize, out.height as usize], &rgb);
+            match &mut self.texture {
+                Some(t) => t.set(image, filter),
+                None => {
+                    self.texture = Some(ctx.load_texture("view", image, filter));
+                }
+            }
+            self.shown_w = out.width;
+            self.shown_h = out.height;
+            self.shown_is_preview = out.is_preview;
+            if let Some(lin) = out.linear {
+                self.shown = lin;
             }
         }
-        let rgb: Vec<u8> = lin
-            .iter()
-            .flat_map(|p| display.apply(space, *p).map(|v| (v * 255.0 + 0.5) as u8))
-            .collect();
-        self.shown = lin;
-        let image = egui::ColorImage::from_rgb([self.width as usize, self.height as usize], &rgb);
-        match &mut self.texture {
-            Some(t) => t.set(image, egui::TextureOptions::NEAREST),
-            None => {
-                self.texture = Some(ctx.load_texture("view", image, egui::TextureOptions::NEAREST));
-            }
-        }
-        self.dirty = false;
-        self.samples_dirty = false;
-        self.last_upload = Instant::now();
     }
 
     /// Keyboard: WASD / arrows fly, Q / E down / up, Shift fast, Ctrl slow; the rest are toggles.
@@ -1328,7 +868,7 @@ impl App {
             };
             if pressed(k) {
                 self.view = v;
-                self.dirty = true;
+                self.config_dirty = true;
             }
         }
         if pressed(Key::T) {
@@ -1336,6 +876,7 @@ impl App {
         }
         if pressed(Key::Space) {
             self.paused = !self.paused;
+            self.config_dirty = true;
         }
         if pressed(Key::Backspace) {
             self.restart();
@@ -1384,7 +925,7 @@ impl App {
                     let r = ui.selectable_label(self.view == v, (icon.rich_text(), name));
                     if r.on_hover_text(format!("Show {name} ({key})")).clicked() {
                         self.view = v;
-                        self.dirty = true;
+                        self.config_dirty = true;
                     }
                 }
                 ui.separator();
@@ -1437,6 +978,7 @@ impl App {
                     .clicked()
                 {
                     self.paused = !self.paused;
+                    self.config_dirty = true;
                 }
                 if ui
                     .button((ICON_RESTART_ALT.rich_text(), "Restart"))
@@ -1499,11 +1041,11 @@ impl App {
                         false
                     };
                     if !showed_aerion {
-                        let spp = self.acc.samples();
+                        let spp = self.samples;
                         let rate = if self.paused || self.done() {
                             String::new()
                         } else {
-                            format!("  {:.0} spp/s", self.spp_rate)
+                            format!("  {:.1} spp/s", self.spp_rate)
                         };
                         ui.add(
                             egui::ProgressBar::new(spp as f32 / self.max_spp as f32)
@@ -1520,11 +1062,15 @@ impl App {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 let mono = |s: String| RichText::new(s).monospace().color(MUTED);
-                match self.hover.filter(|_| !self.shown.is_empty()) {
-                    Some((x, y)) => {
-                        let i = y * self.width as usize + x;
-                        let c = self.shown[i];
-                        let n = self.normals[i];
+                match self
+                    .hover
+                    .filter(|_| !self.shown.is_empty() && self.shown_w > 0 && self.shown_h > 0)
+                {
+                    Some((u, v)) => {
+                        let sx = ((u * self.shown_w as f32) as usize).min(self.shown_w as usize - 1);
+                        let sy = ((v * self.shown_h as f32) as usize).min(self.shown_h as usize - 1);
+                        let si = sy * self.shown_w as usize + sx;
+                        let c = self.shown[si];
                         let swatch = OutputTransform::display()
                             .apply(self.scene.working_space(), c)
                             .map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
@@ -1535,12 +1081,30 @@ impl App {
                             2.0,
                             Color32::from_rgb(swatch[0], swatch[1], swatch[2]),
                         );
-                        let mat = self.aov.material_id[i];
-                        let mat = if mat == 0 { "-".into() } else { format!("{}", mat - 1) };
+                        let (z, n, mat, obj) = match &self.pick {
+                            Some(p) if p.width > 0 && p.height > 0 => {
+                                let px = ((u * p.width as f32) as usize).min(p.width as usize - 1);
+                                let py =
+                                    ((v * p.height as f32) as usize).min(p.height as usize - 1);
+                                let pi = py * p.width as usize + px;
+                                let mat = p.material_id[pi];
+                                let mat = if mat == 0 {
+                                    "-".into()
+                                } else {
+                                    format!("{}", mat - 1)
+                                };
+                                (
+                                    p.depth[pi],
+                                    p.normals[pi],
+                                    mat,
+                                    p.object_id[pi].saturating_sub(1),
+                                )
+                            }
+                            _ => (0.0, [0.0; 3], "-".into(), 0),
+                        };
                         ui.label(mono(format!(
-                            "({x},{y})  RGB {:.3} {:.3} {:.3}  Z {:.3}  N {:+.2} {:+.2} {:+.2}  mat {mat}  obj {}",
-                            c[0], c[1], c[2], self.aov.depth[i], n[0], n[1], n[2],
-                            self.aov.object_id[i].saturating_sub(1),
+                            "({sx},{sy})  RGB {:.3} {:.3} {:.3}  Z {z:.3}  N {:+.2} {:+.2} {:+.2}  mat {mat}  obj {obj}",
+                            c[0], c[1], c[2], n[0], n[1], n[2],
                         )));
                     }
                     None => {
@@ -1549,9 +1113,14 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let eye = self.orbit.eye();
+                    let res = if self.shown_is_preview {
+                        format!("{}x{} (0.5x)", self.shown_w, self.shown_h)
+                    } else {
+                        format!("{}x{}", self.width, self.height)
+                    };
                     ui.label(mono(format!(
-                        "{}x{}  eye {:.2} {:.2} {:.2}  {:.0} fps",
-                        self.width, self.height, eye[0], eye[1], eye[2], self.fps
+                        "{res}  eye {:.2} {:.2} {:.2}  {:.0} fps",
+                        eye[0], eye[1], eye[2], self.fps
                     )));
                 });
             });
@@ -1634,10 +1203,12 @@ impl App {
             && ui.button("Clear motion blur").clicked()
         {
             self.scene.reset_temporal_history();
-            let changes = self.scene.take_changes();
-            let _ = self.renderer.update(&self.scene, &changes);
-            self.sync_aerion_changes(&changes);
-            self.restart();
+            let _ = self.scene.take_changes();
+            self.worker.send(WorkerCmd::SyncShutter {
+                shutter: self.shutter,
+                fps: self.anim_fps,
+                clear_history: true,
+            });
         }
         if let Some(anim) = &self.animation
             && anim.duration() > 0.0
@@ -1807,18 +1378,15 @@ impl App {
                 || before_gi != self.aerion.gi
                 || before_cull != self.aerion.gpu_culling
             {
-                if let Some(r) = self.aerion.renderer.as_mut() {
-                    r.reset_temporal_history();
-                }
-                self.aerion.remaining_frames = self.aerion.settle_frames();
-                self.dirty = true;
+                self.config_dirty = true;
             }
             return;
         }
-        let spp = self.acc.samples();
+        let spp = self.samples;
         kv(ui, "samples", format!("{spp} / {}", self.max_spp));
-        kv(ui, "gpu time", format!("{:.2} s", self.acc.gpu_seconds()));
+        kv(ui, "gpu time", format!("{:.2} s", self.gpu_seconds));
         kv(ui, "size", format!("{} x {}", self.width, self.height));
+        let max_before = self.max_spp;
         widgets::row(ui, "max spp", |ui| {
             ui.add(
                 egui::DragValue::new(&mut self.max_spp)
@@ -1826,13 +1394,22 @@ impl App {
                     .range(1..=1_000_000),
             )
         });
+        if self.max_spp != max_before {
+            self.config_dirty = true;
+        }
+        if widgets::checkbox(
+            ui,
+            &mut self.interactive_preview,
+            "Interactive 0.5x preview",
+        ) {
+            self.config_dirty = true;
+        }
         if widgets::checkbox(
             ui,
             &mut self.multiscatter,
             "Multiple-scattering compensation",
         ) {
-            self.renderer.set_multiscatter(self.multiscatter);
-            self.restart();
+            self.config_dirty = true;
         }
         if self.engine == Engine::VerionPt {
             let mut integrator = self.integrator;
@@ -1845,8 +1422,7 @@ impl App {
             );
             if integrator != self.integrator {
                 self.integrator = integrator;
-                self.renderer.set_integrator(integrator);
-                self.restart();
+                self.config_dirty = true;
             }
         }
         if self.engine == Engine::VerionRt {
@@ -1870,8 +1446,7 @@ impl App {
             vcm_changed |=
                 widgets::checkbox(ui, &mut self.vcm_config.enable_spectral, "Hero spectral");
             if vcm_changed {
-                self.renderer.set_vcm_config(self.vcm_config);
-                self.restart();
+                self.config_dirty = true;
             }
         }
         let mut path_changed = false;
@@ -1893,8 +1468,7 @@ impl App {
             "indirect clamp",
         );
         if path_changed {
-            self.renderer.set_path_config(self.path_config);
-            self.restart();
+            self.config_dirty = true;
         }
         if self.engine == Engine::VerionPt {
             let mut adaptive_changed =
@@ -1923,8 +1497,7 @@ impl App {
                  view 5 shows the samples per pixel. Slightly biased, so not physical",
             );
             if adaptive_changed {
-                self.renderer.set_adaptive(self.adaptive_setting());
-                self.restart();
+                self.config_dirty = true;
             }
             let mut restir_changed = ui
                 .add_enabled_ui(!self.nrc, |ui| {
@@ -1958,9 +1531,7 @@ impl App {
                 .changed();
             });
             if restir_changed {
-                self.renderer
-                    .set_restir(self.restir.then_some(self.restir_cfg));
-                self.restart();
+                self.config_dirty = true;
             }
         }
         let temporal_changed = ui
@@ -1968,18 +1539,16 @@ impl App {
                 widgets::checkbox(ui, &mut self.temporal, "Temporal stabilization")
             })
             .inner;
-        if temporal_changed {
-            self.temporal_acc.reset();
-            self.last_linear.clear();
-            if self.temporal {
-                self.refresh_aovs();
-            }
-        }
+        let mut alpha_changed = false;
         ui.add_enabled_ui(self.temporal && self.shutter <= 0.0, |ui| {
-            widgets::row(ui, "temporal alpha", |ui| {
+            alpha_changed |= widgets::row(ui, "temporal alpha", |ui| {
                 ui.add(egui::Slider::new(&mut self.temporal_cfg.alpha, 0.05..=1.0))
-            });
+            })
+            .changed();
         });
+        if temporal_changed || alpha_changed {
+            self.config_dirty = true;
+        }
         ui.label(
             RichText::new(
                 "Reuses light samples between frames. Biased near shadow edges, so not physical",
@@ -2002,7 +1571,7 @@ impl App {
                 nrc_changed |= widgets::slider(ui, &mut self.nrc_cfg.trust, 0.1..=2.0, "NRC trust");
             });
             if nrc_changed {
-                self.apply_nrc();
+                self.config_dirty = true;
             }
             ui.label(
                 RichText::new(
@@ -2017,29 +1586,13 @@ impl App {
             }
         }
         if widgets::checkbox(ui, &mut self.denoise, "Denoise when done (OIDN)") {
-            self.dirty = true;
+            self.config_dirty = true;
         }
         if self.denoise
-            && let Some(Err(e)) = &self.denoiser
+            && let Some(e) = &self.denoise_error
         {
             ui.colored_label(WARNING, e);
         }
-    }
-
-    /// Sends the cache switch (and ReSTIR, which it replaces) to the backend; a refusal turns the switch back off.
-    fn apply_nrc(&mut self) {
-        let nrc = self.nrc.then_some(self.nrc_cfg);
-        self.nrc_error = self
-            .renderer
-            .set_nrc(nrc)
-            .err()
-            .map(|e| format!("Neural radiance cache unavailable: {e:?}"));
-        if self.nrc_error.is_some() {
-            self.nrc = false;
-        }
-        self.renderer
-            .set_restir((self.restir && !self.nrc).then_some(self.restir_cfg));
-        self.restart();
     }
 
     fn display_section(&mut self, ui: &mut egui::Ui) {
@@ -2083,10 +1636,9 @@ impl App {
         {
             (self.exposure, self.grade, self.tone_map) = (0.0, ColorGrade::default(), ToneMap::AgX);
         }
-        if before.1 != self.grade {
-            self.mark_aerion_dirty();
+        if before != (self.exposure, self.grade, self.tone_map) {
+            self.config_dirty = true;
         }
-        self.dirty |= before != (self.exposure, self.grade, self.tone_map);
     }
 
     fn material_section(&mut self, ui: &mut egui::Ui) {
@@ -2124,13 +1676,16 @@ impl App {
             && let Some(id) = self.scene.material_id(i)
         {
             let physical = edited.base != current.base;
-            self.scene.set_material(id, edited);
+            self.scene.set_material(id, edited.clone());
+            let _ = self.scene.take_changes();
             if physical {
-                self.apply_edits();
-            } else {
-                // Stylization is a post pass: no new samples are needed.
-                self.dirty = true;
+                self.samples = 0;
             }
+            self.worker.send(WorkerCmd::SetMaterial {
+                id,
+                material: Box::new(edited),
+                physical,
+            });
         }
     }
 
@@ -2160,7 +1715,9 @@ impl App {
                 row[3] = v;
             }
             if self.scene.set_instance(id, inst).is_ok() {
-                self.apply_edits();
+                let _ = self.scene.take_changes();
+                self.samples = 0;
+                self.worker.send(WorkerCmd::SetInstance(id, inst));
             }
         }
     }
@@ -2233,11 +1790,12 @@ impl App {
                 && let Some(id) = self.scene.light_id(i)
             {
                 self.scene.set_light(id, light);
+                let _ = self.scene.take_changes();
+                self.samples = 0;
+                self.worker.send(WorkerCmd::SetLight(id, light));
             }
         }
-        if changed {
-            self.apply_edits();
-        }
+        let _ = changed;
     }
 
     fn scene_section(&mut self, ui: &mut egui::Ui) {
@@ -2275,27 +1833,26 @@ impl App {
                 self.hover = r.hover_pos().map(|p| {
                     let u = ((p.x - rect.min.x) / rect.width()).clamp(0.0, 0.9999);
                     let v = ((p.y - rect.min.y) / rect.height()).clamp(0.0, 0.9999);
-                    (
-                        (u * self.width as f32) as usize,
-                        (v * self.height as f32) as usize,
-                    )
+                    (u, v)
                 });
                 if r.clicked_by(PointerButton::Primary)
-                    && let Some((x, y)) = self.hover
+                    && let Some((u, v)) = self.hover
+                    && let Some(pick) = &self.pick
+                    && pick.width > 0
+                    && pick.height > 0
                 {
-                    if self.aov_stale {
-                        self.fetch_aovs();
-                    }
-                    let idx = y * self.width as usize + x;
+                    let px = ((u * pick.width as f32) as usize).min(pick.width as usize - 1);
+                    let py = ((v * pick.height as f32) as usize).min(pick.height as usize - 1);
+                    let idx = py * pick.width as usize + px;
                     if ctx.input(|i| i.modifiers.alt) {
-                        let depth = self.aov.depth[idx];
+                        let depth = pick.depth[idx];
                         if depth > 0.0 {
                             self.focus_locked = false;
                             self.focus_distance = depth;
                             self.move_camera();
                         }
                     } else {
-                        let id = self.aov.material_id[idx];
+                        let id = pick.material_id[idx];
                         if id > 0 {
                             self.material = id as usize - 1;
                         }
@@ -2462,10 +2019,15 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if !self.worker_ctx_sent {
+            self.worker.send(WorkerCmd::SetContext(ctx.clone()));
+            self.worker_ctx_sent = true;
+        }
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().max(1e-4);
         self.last_tick = now;
         self.fps += (1.0 / dt - self.fps) * 0.1;
+
         if self.anim_playing
             && let Some(anim) = &self.animation
             && anim.duration() > 0.0
@@ -2474,7 +2036,17 @@ impl eframe::App for App {
             self.seek_animation(next);
             ctx.request_repaint();
         }
+
         let moving = self.last_move.elapsed() < MOTION_SETTLE;
+        let interactive = moving || self.anim_playing;
+        if interactive != self.was_interactive {
+            self.was_interactive = interactive;
+            self.config_dirty = true;
+        }
+        if moving {
+            ctx.request_repaint_after(MOTION_SETTLE / 2);
+        }
+
         // On static scenes (no animation), auto-clear interactive camera motion blur once the
         // camera comes to rest so stopping after a fast drag never leaves a frozen afterimage.
         if self.shutter > 0.0 && self.animation.is_none() && self.scene.prev_frame().is_some() {
@@ -2484,76 +2056,31 @@ impl eframe::App for App {
                 self.scene.reset_temporal_history();
                 let ft = self.scene.frame_time();
                 self.scene.set_frame_time(FrameTime::at(ft.frame, ft.time));
-                let changes = self.scene.take_changes();
-                if let Err(e) = self.renderer.update(&self.scene, &changes) {
-                    eprintln!("update: {e:?}");
-                }
-                self.sync_aerion_changes(&changes);
-                if !self.is_aerion() {
-                    self.restart();
-                }
-                ctx.request_repaint();
+                let _ = self.scene.take_changes();
+                self.worker.send(WorkerCmd::SyncShutter {
+                    shutter: self.shutter,
+                    fps: self.anim_fps,
+                    clear_history: true,
+                });
             }
         }
-        if self.is_aerion() {
-            if !self.paused && (self.aerion.remaining_frames > 0 || self.anim_playing) {
-                self.render_aerion_frame();
-                if self.aerion.remaining_frames > 0 || self.anim_playing {
-                    ctx.request_repaint();
-                }
-            }
-            return;
-        }
-        if self.aov_stale {
-            if moving {
-                ctx.request_repaint_after(MOTION_SETTLE / 3);
-            } else {
-                self.fetch_aovs();
-            }
-        }
-        if !self.paused && !self.done() {
-            let chunk = if moving { 1 } else { self.chunk.round() as u32 };
-            let n = chunk.min(self.max_spp - self.acc.samples());
-            let started = Instant::now();
-            match self.renderer.accumulate(&mut self.acc, n) {
-                Ok(()) => {
-                    self.active = self.acc.active_pixels();
-                    self.samples_dirty = true;
-                }
-                Err(e) => eprintln!("render: {e:?}"),
-            }
-            let took = started.elapsed().as_secs_f32().max(1e-4);
-            let fit = n as f32 * FRAME_BUDGET / took;
-            self.chunk = (self.chunk * 0.7 + fit * 0.3).clamp(1.0, MAX_CHUNK);
-            self.spp_rate += (n as f32 / dt - self.spp_rate) * 0.1;
-            ctx.request_repaint();
-        }
+
+        self.poll_worker(ctx);
+        self.flush_config();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        // Show the samples `logic` just gathered before input can restart the accumulation;
-        // the other way round, a camera that moves every frame would never reach the screen.
-        self.refresh_picture(&ctx);
+        self.poll_worker(&ctx);
         self.keys(&ctx);
         self.toolbar(ui);
         self.statusbar(ui);
         if self.show_panels {
             self.inspector(ui);
         }
-        self.refresh_picture(&ctx);
         self.viewport(ui, &ctx);
         self.help(&ctx);
-        // `logic()` runs before `ui()`, so camera zoom/orbit or inspector edits handled in `ui()`
-        // after a converged frame must explicitly schedule the next repaint for both engines.
-        let needs_repaint = if self.is_aerion() {
-            !self.paused && (self.aerion.remaining_frames > 0 || self.anim_playing)
-        } else {
-            (!self.paused && !self.done()) || self.aov_stale || self.samples_dirty || self.dirty
-        };
-        if needs_repaint {
-            ctx.request_repaint();
-        }
+        self.flush_config();
     }
 }
 
