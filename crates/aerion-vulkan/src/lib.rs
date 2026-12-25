@@ -4,6 +4,7 @@
 mod graph;
 mod image;
 mod pipeline;
+mod rc;
 mod renderer;
 mod scene;
 pub mod shaders;

@@ -3,7 +3,7 @@
 /// SPIR-V of every Aerion shader by stem name.
 /// `vbuffer` contains both `vsMain` (vertex) and `fsMain` (fragment); all others have a single
 /// compute entry point named `main`.
-pub const SHADERS: [(&str, &[u8]); 12] = [
+pub const SHADERS: [(&str, &[u8]); 24] = [
     (
         "cull_indirect",
         include_bytes!("../shaders/cull_indirect.spv"),
@@ -16,6 +16,48 @@ pub const SHADERS: [(&str, &[u8]); 12] = [
     (
         "hiz_downsample",
         include_bytes!("../shaders/hiz_downsample.spv"),
+    ),
+    ("rc_gather", include_bytes!("../shaders/rc_gather.spv")),
+    (
+        "rc_probe_filter",
+        include_bytes!("../shaders/rc_probe_filter.spv"),
+    ),
+    (
+        "rc_probe_pdf",
+        include_bytes!("../shaders/rc_probe_pdf.spv"),
+    ),
+    (
+        "rc_probe_place",
+        include_bytes!("../shaders/rc_probe_place.spv"),
+    ),
+    ("rc_probe_sh", include_bytes!("../shaders/rc_probe_sh.spv")),
+    (
+        "rc_probe_trace",
+        include_bytes!("../shaders/rc_probe_trace.spv"),
+    ),
+    (
+        "rc_restir_init",
+        include_bytes!("../shaders/rc_restir_init.spv"),
+    ),
+    (
+        "rc_restir_spatial",
+        include_bytes!("../shaders/rc_restir_spatial.spv"),
+    ),
+    (
+        "rc_sharc_resolve",
+        include_bytes!("../shaders/rc_sharc_resolve.spv"),
+    ),
+    (
+        "rc_world_filter",
+        include_bytes!("../shaders/rc_world_filter.spv"),
+    ),
+    (
+        "rc_world_mark",
+        include_bytes!("../shaders/rc_world_mark.spv"),
+    ),
+    (
+        "rc_world_trace",
+        include_bytes!("../shaders/rc_world_trace.spv"),
     ),
     (
         "resolve_direct",
@@ -153,5 +195,37 @@ mod tests {
                 "resolve_direct missing storage image at binding {b}"
             );
         }
+    }
+
+    #[test]
+    fn aerion_rc_shaders_reflect_expected_bindings() {
+        for name in [
+            "rc_restir_init",
+            "rc_restir_spatial",
+            "rc_probe_place",
+            "rc_world_mark",
+            "rc_world_trace",
+            "rc_world_filter",
+            "rc_probe_pdf",
+            "rc_probe_trace",
+            "rc_probe_filter",
+            "rc_probe_sh",
+            "rc_gather",
+            "rc_sharc_resolve",
+        ] {
+            let b = reflect::bindings(spirv(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!b.is_empty(), "{name}: empty descriptor reflection");
+        }
+        let gather = reflect::bindings(spirv("rc_gather")).unwrap();
+        assert!(
+            gather
+                .iter()
+                .any(|x| x.set == 0 && x.binding == 0 && x.kind == Kind::AccelerationStructure)
+        );
+        assert!(
+            gather
+                .iter()
+                .any(|x| x.set == 0 && x.binding == 25 && x.kind == Kind::StorageImage)
+        );
     }
 }
