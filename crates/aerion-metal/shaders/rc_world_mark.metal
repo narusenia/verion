@@ -379,9 +379,17 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
     if(needsAlloc_0)
     {
 
-
+#line 40
         uint raw_0 = atomic_fetch_add_explicit(((atomic_uint device*)(kernelContext_0->wrcUpdateQueue_0+3U)), 1U, memory_order_relaxed);
         uint newSlot_0 = raw_0 & 4095U;
+        uint nmo_0 = newSlot_0 * 4U;
+        *(kernelContext_0->wrcProbeMeta_0+nmo_0) = (as_type<uint>((wc_0.x)));
+        *(kernelContext_0->wrcProbeMeta_0+(nmo_0 + 1U)) = (as_type<uint>((wc_0.y)));
+        *(kernelContext_0->wrcProbeMeta_0+(nmo_0 + 2U)) = (as_type<uint>((wc_0.z)));
+
+        *(kernelContext_0->wrcProbeMeta_0+(nmo_0 + 3U)) = rcWrcPackMeta_0(cascade_3, (frameTag_0 + 1U) & 8191U, 0U);
+        threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup | mem_flags::mem_texture | mem_flags::mem_threadgroup_imageblock);
+
 
         uint prevClip_0;
         {
@@ -390,29 +398,22 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
         prevClip_0 = _metal_cas_comparand;
         }
 
-#line 42
+#line 52
         if(prevClip_0 == slot_0)
         {
 
-            uint mo_1 = newSlot_0 * 4U;
-            *(kernelContext_0->wrcProbeMeta_0+mo_1) = (as_type<uint>((wc_0.x)));
-            *(kernelContext_0->wrcProbeMeta_0+(mo_1 + 1U)) = (as_type<uint>((wc_0.y)));
-            *(kernelContext_0->wrcProbeMeta_0+(mo_1 + 2U)) = (as_type<uint>((wc_0.z)));
-
-            *(kernelContext_0->wrcProbeMeta_0+(mo_1 + 3U)) = rcWrcPackMeta_0(cascade_3, (frameTag_0 + 1U) & 8191U, 0U);
-
-#line 50
+#line 52
             slot_1 = newSlot_0;
 
-#line 42
+#line 52
         }
         else
         {
 
-#line 42
+#line 52
             slot_1 = prevClip_0;
 
-#line 42
+#line 52
         }
 
 #line 34
@@ -426,25 +427,25 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
 #line 34
     }
 
-#line 58
+#line 55
     if(slot_1 >= 4096U)
     {
 
-#line 59
+#line 56
         return;
     }
 
     uint _S15 = slot_1 * 4U + 3U;
 
-#line 62
+#line 59
     uint device* _S16 = kernelContext_0->wrcProbeMeta_0+_S15;
 
-#line 62
+#line 59
     uint curPacked_0 = *_S16;
     if((rcWrcMetaCascade_0(*_S16)) != cascade_3)
     {
 
-#line 64
+#line 61
         return;
     }
 
@@ -452,32 +453,32 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
     if((rcWrcMetaLastFrame_0(curPacked_0)) == frameTag_0)
     {
 
-#line 69
+#line 66
         return;
     }
 
     if(samples_0 >= 6U)
     {
 
-#line 72
+#line 69
         needsAlloc_0 = ((slot_1 + frameTag_0) & 3U) != 0U;
 
-#line 72
+#line 69
     }
     else
     {
 
-#line 72
+#line 69
         needsAlloc_0 = false;
 
-#line 72
+#line 69
     }
 
-#line 72
+#line 69
     if(needsAlloc_0)
     {
 
-#line 73
+#line 70
         return;
     }
 
@@ -489,7 +490,7 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
     oldPacked_0 = _metal_cas_comparand;
     }
 
-#line 78
+#line 75
     if(oldPacked_0 == curPacked_0)
     {
 
@@ -498,7 +499,7 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
         {
             *(kernelContext_0->wrcUpdateQueue_0+(4U + qIdx_0)) = slot_1;
 
-#line 82
+#line 79
         }
         else
         {
@@ -507,13 +508,13 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
 
             uint _S17 = atomic_fetch_min_explicit(((atomic_uint device*)(kernelContext_0->wrcUpdateQueue_0+0U)), budget_0, memory_order_relaxed);
 
-#line 82
+#line 79
         }
 
-#line 78
+#line 75
     }
 
-#line 91
+#line 88
     return;
 }
 
@@ -521,33 +522,33 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
 [[kernel]] void rc_world_mark(uint3 tid_0 [[thread_position_in_grid]], uint device* wrcParams_1 [[buffer(3)]], uint device* wrcClipmap_1 [[buffer(4)]], uint device* wrcProbeMeta_1 [[buffer(5)]], uint device* rcIndirectArgs_1 [[buffer(2)]], uint device* rcParams_1 [[buffer(0)]], uint device* rcProbeHeaders_1 [[buffer(1)]], uint device* wrcUpdateQueue_1 [[buffer(6)]])
 {
 
-#line 95
+#line 92
     thread KernelContext_0 kernelContext_1;
 
-#line 95
+#line 92
     (&kernelContext_1)->wrcParams_0 = wrcParams_1;
 
-#line 95
+#line 92
     (&kernelContext_1)->wrcClipmap_0 = wrcClipmap_1;
 
-#line 95
+#line 92
     (&kernelContext_1)->wrcProbeMeta_0 = wrcProbeMeta_1;
 
-#line 95
+#line 92
     (&kernelContext_1)->rcIndirectArgs_0 = rcIndirectArgs_1;
 
-#line 95
+#line 92
     (&kernelContext_1)->rcParams_0 = rcParams_1;
 
-#line 95
+#line 92
     (&kernelContext_1)->rcProbeHeaders_0 = rcProbeHeaders_1;
 
-#line 95
+#line 92
     (&kernelContext_1)->wrcUpdateQueue_0 = wrcUpdateQueue_1;
 
     uint idx_1 = tid_0.x;
 
-#line 97
+#line 94
     uint c_1;
 
 
@@ -557,30 +558,30 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
 
         uint _S18 = max((&kernelContext_1)->wrcParams_0[8U], 64U);
 
-#line 104
+#line 101
         c_1 = idx_1;
         for(;;)
         {
 
-#line 105
+#line 102
             if(c_1 < 16384U)
             {
             }
             else
             {
 
-#line 105
+#line 102
                 break;
             }
             *((&kernelContext_1)->wrcClipmap_0+c_1) = 4294967295U;
 
-#line 105
+#line 102
             c_1 = c_1 + _S18;
 
-#line 105
+#line 102
         }
 
-#line 105
+#line 102
         uint p_0 = idx_1;
 
 
@@ -588,26 +589,29 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
         for(;;)
         {
 
-#line 109
+#line 106
             if(p_0 < 4096U)
             {
             }
             else
             {
 
-#line 109
+#line 106
                 break;
             }
-            *((&kernelContext_1)->wrcProbeMeta_0+(p_0 * 4U + 3U)) = 0U;
+            uint pmo_0 = p_0 * 4U;
+            *((&kernelContext_1)->wrcProbeMeta_0+pmo_0) = 0U;
+            *((&kernelContext_1)->wrcProbeMeta_0+(pmo_0 + 1U)) = 0U;
+            *((&kernelContext_1)->wrcProbeMeta_0+(pmo_0 + 2U)) = 0U;
+            *((&kernelContext_1)->wrcProbeMeta_0+(pmo_0 + 3U)) = 0U;
 
-#line 109
+#line 106
             p_0 = p_0 + _S18;
 
-#line 109
+#line 106
         }
 
-
-
+#line 114
         return;
     }
 
@@ -615,14 +619,14 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
     if(idx_1 >= (min((&kernelContext_1)->rcIndirectArgs_0[0U], (&kernelContext_1)->rcParams_0[6U])))
     {
 
-#line 118
+#line 119
         return;
     }
     RcProbeHeader_0 h_1 = rcLoadProbeHeader_0((&kernelContext_1)->rcProbeHeaders_0, idx_1);
     if(((h_1.flags_0) & 1U) == 0U)
     {
 
-#line 122
+#line 123
         return;
     }
     float baseSpacing_2 = (as_type<float>(((&kernelContext_1)->wrcParams_0[0U])));
@@ -634,7 +638,7 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
     if(cascade_4 >= 4U)
     {
 
-#line 131
+#line 132
         return;
     }
     float cs_1 = rcWrcCellSize_0(baseSpacing_2, cascade_4);
@@ -642,68 +646,68 @@ void markWorldCell_0(uint cascade_3, int3 wc_0, uint frameTag_0, uint budget_0, 
     float3 sampleP_0 = h_1.worldPos_0 + h_1.normal_0 * float3((cs_1 * 0.25f)) ;
     int3 _S20 = int3(floor(sampleP_0 / float3(cs_1)  - float3(0.5f) ));
 
-#line 136
+#line 137
     c_1 = 0U;
 
 
     for(;;)
     {
 
-#line 139
+#line 140
         if(c_1 < 8U)
         {
         }
         else
         {
 
-#line 139
+#line 140
             break;
         }
 
-#line 139
+#line 140
         markWorldCell_0(cascade_4, _S20 + int3(int(c_1 & 1U), int((c_1 >> 1U) & 1U), int((c_1 >> 2U) & 1U)), frameTag_1, _S19, &kernelContext_1);
 
-#line 139
+#line 140
         c_1 = c_1 + 1U;
 
-#line 139
+#line 140
     }
 
-#line 146
+#line 147
     uint _S21 = cascade_4 + 1U;
 
-#line 146
+#line 147
     bool _S22;
 
-#line 146
+#line 147
     if(_S21 < 4U)
     {
 
-#line 146
+#line 147
         _S22 = ((idx_1 + frameTag_1) & 3U) == 0U;
 
-#line 146
+#line 147
     }
     else
     {
 
-#line 146
+#line 147
         _S22 = false;
 
-#line 146
+#line 147
     }
 
-#line 146
+#line 147
     if(_S22)
     {
 
-#line 146
+#line 147
         markWorldCell_0(_S21, int3(floor(sampleP_0 / float3(rcWrcCellSize_0(baseSpacing_2, _S21)) )), frameTag_1, _S19, &kernelContext_1);
 
-#line 146
+#line 147
     }
 
-#line 153
+#line 154
     return;
 }
 

@@ -33,26 +33,23 @@ void markWorldCell(uint cascade, int3 wc, uint frameTag, uint budget)
 
     if (needsAlloc)
     {
-        // Claim a pool slot via lock-free ring cursor and publish its clipmap entry.
+        // Claim an exclusive pool slot via lock-free ring cursor, initialize its metadata
+        // BEFORE publishing into `wrcClipmap` so no concurrent thread can ever observe
+        // uninitialized metadata or stale sampleCount!
         uint raw;
         InterlockedAdd(wrcUpdateQueue[3u], 1u, raw);
         uint newSlot = raw & (RC_WRC_POOL_SIZE - 1u);
+        uint nmo = newSlot * 4u;
+        wrcProbeMeta[nmo + 0u] = asuint(wc.x);
+        wrcProbeMeta[nmo + 1u] = asuint(wc.y);
+        wrcProbeMeta[nmo + 2u] = asuint(wc.z);
+        // Set lastFrame to (frameTag + 1) so this frame enqueues it immediately with sampleCount = 0.
+        wrcProbeMeta[nmo + 3u] = rcWrcPackMeta(cascade, (frameTag + 1u) & 0x1FFFu, 0u);
+        DeviceMemoryBarrier();
+
         uint prevClip;
         InterlockedCompareExchange(wrcClipmap[clipIdx], slot, newSlot, prevClip);
-        if (prevClip == slot)
-        {
-            slot = newSlot;
-            uint mo = slot * 4u;
-            wrcProbeMeta[mo + 0u] = asuint(wc.x);
-            wrcProbeMeta[mo + 1u] = asuint(wc.y);
-            wrcProbeMeta[mo + 2u] = asuint(wc.z);
-            // Set lastFrame to (frameTag ^ 1) so this frame enqueues it immediately with sampleCount = 0.
-            wrcProbeMeta[mo + 3u] = rcWrcPackMeta(cascade, (frameTag + 1u) & 0x1FFFu, 0u);
-        }
-        else
-        {
-            slot = prevClip;
-        }
+        slot = (prevClip == slot) ? newSlot : prevClip;
     }
 
     if (slot >= RC_WRC_POOL_SIZE)
@@ -108,7 +105,11 @@ void rc_world_mark(uint3 tid : SV_DispatchThreadID)
         }
         for (uint p = idx; p < RC_WRC_POOL_SIZE; p += stride)
         {
-            wrcProbeMeta[p * 4u + 3u] = 0u;
+            uint pmo = p * 4u;
+            wrcProbeMeta[pmo + 0u] = 0u;
+            wrcProbeMeta[pmo + 1u] = 0u;
+            wrcProbeMeta[pmo + 2u] = 0u;
+            wrcProbeMeta[pmo + 3u] = 0u;
         }
         return;
     }

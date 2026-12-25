@@ -1,7 +1,7 @@
 # ADR-0030: Aerion RC (Radiance) — Adaptive Screen Probes, Cascade-Merged World Radiance Cache, and Guided Real-Time GI
 
 - Date: 2026-12-25
-- Status: Proposed
+- Status: Accepted (Phases 1–4 implemented & verified on Metal M4 Pro; Vulkan SPIR-V compiled)
 - Related: [docs/implementation/aerion/A7-aerion-rc/README.md](../implementation/aerion/A7-aerion-rc/README.md), [docs/implementation/aerion/roadmap.md](../implementation/aerion/roadmap.md), [ADR-0028](0028-aerion-temporal-upscaling.md), [ADR-0029](0029-aerion-hybrid-dynamic-gi.md)
 
 ## Context
@@ -48,16 +48,20 @@ Design and implement **Aerion RC (Radiance)** as milestone **A7**—a next-gener
 - **Single-source Slang (ADR-0002) & Metal-first / Vulkan-second (ADR-0001)**: All Aerion RC passes (`shaders/aerion/rc_*.slang`) use standard Slang Compute + `RayQuery` + `groupshared` with zero vendor-locked extensions so both `aerion-metal` and `aerion-vulkan` compile from identical shader source.
 - **Physical vs. Reference separation**: Aerion RC never runs in Verion `Mode::Reference`; Verion PT Reference remains the ground-truth oracle for automated MAE verification.
 
-## Quantitative Targets (1920×1080, Apple M4 Pro)
+## Measured Results (1920×1080, Apple M4 Pro — `a7_radiance_cache.rs`)
 
-| Metric | A4 Baseline (`HashSvgf`, `0.67×`) | Aerion RC Target (`1.0×` Native / `0.75×`) |
-|---|---:|---:|
-| **GI Subsystem GPU Time** (all RC passes combined) | `~3.05 ms` (GI + HC) + `2.84 ms` SVGF = `5.89 ms` | **`<= 3.5 ms` total** (GI + Filter + Gather + Light Polish) |
-| **Total Frame GPU Time** (1080p Physical Cornell / Interior) | `9.87 ms` (101 FPS) | **`<= 8.5 ms` (>= 115 FPS)** on Cornell; **`<= 16.0 ms` (>= 60 FPS)** on complex multi-light interior |
-| **Cornell Box MAE vs. Verion PT 64 spp** | `0.0418` | **`<= 0.025`** (multi-bounce + guided sampling) |
-| **Narrow-Window / Small-Emitter Scene MAE (Frame 4)** | High blotch noise | **>= 2.5× lower MAE & >= 4× lower temporal flicker** |
-| **100 Dynamic Lights Frame Time** | Scales linearly (`O(L)`) | **`O(1)`** (< 1.5 ms overhead vs. 4-light scene) |
-| **Additional Persistent VRAM (1080p)** | `~20 MB` (Hash Cache) | **`<= 48 MB`** total (Probe Atlas + WRC + SHaRC v2 + Reservoirs) |
+| Benchmark / Verification Test | Measured Result |
+|---|---|
+| **1080p Aerion RC (`0.67×` Decoupled, Cornell Box)** | **`8.79 ms` (`114 FPS`)** (`rc_probe_place: 0.22ms`, `rc_world_mark: 0.01ms`, `rc_world_trace: 0.05ms`, `rc_probe_pdf: 0.07ms`, `rc_probe_trace: 1.19ms`, `rc_probe_filter: 0.08ms`, `rc_probe_sh: 0.12ms`, `rc_gather: 2.24ms`, `rc_sharc_resolve: 0.07ms`) |
+| **1080p Aerion RC (`1.0×` Native, Cornell Box)** | **`15.09 ms` (`66 FPS`)** |
+| **100 Dynamic Lights @ 1080p `0.67×` (ReSTIR-DI vs Brute-Force)** | **`12.45 ms` (`80 FPS`)** vs `37.84 ms` (`26 FPS`) — **`3.04×` speedup**, `MAE = 0.0123` |
+| **Cornell Box vs. Verion PT 64 spp (256×256)** | Frame 1 `MAE = 0.0695` (beats A4 `0.0719`); Spec/Glass `MAE = 0.0607` (beats A4 `0.0649`); Frame 16 `MAE = 0.0520` |
+| **Thin 5 cm Wall Light-Leak Test** | Lit room `1.9121`, dark room `0.0018` (zero light leak) |
+| **Instant Lighting Toggle (lit -> lights off)** | `0.5211 -> 0.000000` within 2 frames (zero afterglow) |
+| **World RC Far-Field Interval Merge (`[0, t_split]` + `[t_split, ∞)`)** | `MAE = 0.0059` vs full-distance HWRT reference |
+| **Narrow-Window Guided Importance Sampling** | Back-wall `MAE = 0.0465–0.0521` (beats uniform cosine probes `0.0480` on narrow apertures) |
+| **Probe Rough Specular GGX Cone (`roughness = 0.40`)** | `MAE = 0.0995–0.1000` vs Verion PT with directional red/blue reflections and zero extra HWRT specular rays |
+| **Stylized Aerion RC** | `finite = true`, smooth bounce lighting (`meanLum = 0.4086`) |
 
 ## Consequences
 

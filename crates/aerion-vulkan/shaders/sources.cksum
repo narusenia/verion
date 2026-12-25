@@ -9,8 +9,8 @@ shaders/aerion/rc_probe_place.slang 1527325918 7941
 shaders/aerion/rc_probe_sh.slang 957154204 4964
 shaders/aerion/rc_probe_trace.slang 1164655226 36099
 shaders/aerion/rc_sharc_resolve.slang 3858679440 5282
-shaders/aerion/rc_world_mark.slang 543919060 5481
-shaders/aerion/rc_world_trace.slang 1239621887 18911
+shaders/aerion/rc_world_mark.slang 1550267763 5713
+shaders/aerion/rc_world_trace.slang 3546660360 19000
 shaders/aerion/resolve_direct.slang 1846205964 79082
 shaders/aerion/resolve_gbuffer.slang 3497059661 13279
 shaders/aerion/stylize_ambient_tex.slang 1010273144 2511

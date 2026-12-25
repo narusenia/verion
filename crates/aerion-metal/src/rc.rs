@@ -67,17 +67,16 @@ fn compile_compute(
         .map_err(|e| Error::Shader(format!("{entry} PSO: {e}")))
 }
 
+type ComputeWithTexHeap = (
+    Obj<dyn MTLComputePipelineState>,
+    Obj<dyn MTLArgumentEncoder>,
+);
+
 fn compile_compute_with_tex_heap(
     ctx: &MetalContext,
     source: &str,
     entry: &str,
-) -> Result<
-    (
-        Obj<dyn MTLComputePipelineState>,
-        Obj<dyn MTLArgumentEncoder>,
-    ),
-    Error,
-> {
+) -> Result<ComputeWithTexHeap, Error> {
     let lib = ctx
         .device()
         .newLibraryWithSource_options_error(&NSString::from_str(source), None)
@@ -363,6 +362,7 @@ impl RcResources {
         self.slot ^= 1;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_wrc_params(
         &self,
         base_spacing: f32,
@@ -423,6 +423,7 @@ impl RcResources {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_place(
     pass: &PassContext<'_>,
     pipes: &RcPipelines,

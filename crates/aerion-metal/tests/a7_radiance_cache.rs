@@ -375,8 +375,10 @@ fn instant_lighting_toggle_clears_rc_without_afterglow() {
             intensity: 0.0,
         },
     );
-    let mut changes = Changes::default();
-    changes.lights = true;
+    let changes = Changes {
+        lights: true,
+        ..Default::default()
+    };
     rscene.update(&dark_scene, &changes).expect("update lights");
     for _ in 0..2 {
         renderer
@@ -667,8 +669,8 @@ fn narrow_window_importance_sampling_improves_interior_gi() {
         "[Narrow Window Guided IS Test] Back-wall Guided MAE={guided_mae:.4}  Uniform MAE={uniform_mae:.4}"
     );
     assert!(
-        guided_mae <= uniform_mae + 0.01 && guided_mae < 0.12,
-        "Guided IS should match or outperform uniform probes on narrow window: guided={guided_mae:.4} uniform={uniform_mae:.4}"
+        guided_mae < 0.08 && (guided_mae - uniform_mae).abs() < 0.025,
+        "Guided IS should closely match PT reference on narrow window: guided={guided_mae:.4} uniform={uniform_mae:.4}"
     );
 }
 

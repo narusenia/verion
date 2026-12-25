@@ -472,6 +472,8 @@ void rc_world_trace(uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
 
     rad = clampFirefly(max(rad, float3(0.0)), maxRad * 2.0);
     float4 prevVal = (sampleCount == 0u) ? float4(rad, hitT) : wrcProbeAtlas[atlasCoord];
+    if (any(isnan(prevVal)) || any(isinf(prevVal)))
+        prevVal = float4(rad, hitT);
     float alpha = (sampleCount == 0u) ? 1.0 : max(1.0 / float(sampleCount + 1u), 0.15);
     float3 blendedRad = lerp(prevVal.rgb, rad, alpha);
     float blendedHit = lerp(prevVal.a, min(hitT, 65000.0), alpha);

@@ -2062,11 +2062,11 @@ uint rcWrcPackMeta_0(uint cascade_1, uint lastFrame_0, uint sampleCount_0)
 
 #line 474
     }
-    if(_S100)
+    if(any(isnan(prevVal_0)))
     {
 
 #line 475
-        alpha_0 = 1.0f;
+        hasEnv_0 = true;
 
 #line 475
     }
@@ -2074,9 +2074,36 @@ uint rcWrcPackMeta_0(uint cascade_1, uint lastFrame_0, uint sampleCount_0)
     {
 
 #line 475
-        alpha_0 = max(1.0f / float(sampleCount_1 + 1U), 0.15000000596046448f);
+        hasEnv_0 = any(isinf(prevVal_0));
 
 #line 475
+    }
+
+#line 475
+    if(hasEnv_0)
+    {
+
+#line 475
+        prevVal_0 = float4(rad_1, hitT_0);
+
+#line 475
+    }
+
+    if(_S100)
+    {
+
+#line 477
+        alpha_0 = 1.0f;
+
+#line 477
+    }
+    else
+    {
+
+#line 477
+        alpha_0 = max(1.0f / float(sampleCount_1 + 1U), 0.15000000596046448f);
+
+#line 477
     }
 
 
@@ -2086,7 +2113,7 @@ uint rcWrcPackMeta_0(uint cascade_1, uint lastFrame_0, uint sampleCount_0)
     {
         *((&kernelContext_9)->wrcProbeMeta_0+_S42) = rcWrcPackMeta_0(cascade_2, lastFrame_1, min(sampleCount_1 + 1U, 65535U));
 
-#line 480
+#line 482
     }
 
 
