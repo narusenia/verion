@@ -1656,6 +1656,7 @@ impl AerionRenderer {
                             (22, Res::SampledImage(low_gbuf.tex_ids.view)),
                             (23, Res::SampledImage(fin_gbuf.tex_guide.view)),
                             (24, Res::SampledImage(fin_gbuf.tex_ids.view)),
+                            (25, Res::SampledImage(low_gbuf.tex_guide.view)),
                         ],
                     )?;
                     dispatch_compute(

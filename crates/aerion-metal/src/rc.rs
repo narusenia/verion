@@ -234,6 +234,7 @@ pub(crate) struct RcResources {
     pub probe_radiance: Obj<dyn MTLTexture>,
     pub probe_filtered: [Obj<dyn MTLTexture>; 2],
     pub probe_sh: Obj<dyn MTLBuffer>,
+    pub stylize_guide: Obj<dyn MTLTexture>,
     // Phase 2: World-Space Directional Radiance Cache (WRC) + SHaRC v2 directional buffers.
     pub wrc_clipmap: Obj<dyn MTLBuffer>,
     pub wrc_probe_meta: Obj<dyn MTLBuffer>,
@@ -288,6 +289,7 @@ impl RcResources {
             alloc_tex(ctx, MTLPixelFormat::RGBA16Float, atlas_w, atlas_h)?,
         ];
         let probe_sh = alloc_private(ctx, sh_bytes)?;
+        let stylize_guide = alloc_tex(ctx, MTLPixelFormat::RGBA16Float, low_w, low_h)?;
 
         let wrc_clipmap = alloc_private(
             ctx,
@@ -335,6 +337,7 @@ impl RcResources {
             probe_radiance,
             probe_filtered,
             probe_sh,
+            stylize_guide,
             wrc_clipmap,
             wrc_probe_meta,
             wrc_update_queue,
@@ -955,7 +958,7 @@ pub(crate) fn encode_gather(
     let cur = rc.cur_slot();
     let enc = pass.compute_encoder()?;
     enc.setComputePipelineState(&pipes.gather);
-    // SAFETY: texture and buffer indices match `rc_gather.metal`.
+    // SAFETY: texture(0..6) and buffer(0..21) match `rc_gather.metal`.
     unsafe {
         enc.setTexture_atIndex(Some(&rc.tile_adaptive[cur]), 0);
         enc.setTexture_atIndex(Some(&rc.probe_filtered[cur]), 1);
@@ -963,6 +966,7 @@ pub(crate) fn encode_gather(
         enc.setTexture_atIndex(Some(cur_ids), 3);
         enc.setTexture_atIndex(Some(raw_indirect), 4);
         enc.setTexture_atIndex(Some(raw_spec), 5);
+        enc.setTexture_atIndex(Some(&rc.stylize_guide), 6);
 
         enc.setBuffer_offset_atIndex(Some(pipes.gather_tex_arg()), 0, 0);
         enc.setAccelerationStructure_atBufferIndex(Some(rscene.tlas().raw()), 1);

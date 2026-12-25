@@ -125,7 +125,7 @@ float lumPdf_0(float3 c_0)
 }
 
 
-#line 243 "shaders/include/rc_common.slang"
+#line 257 "shaders/include/rc_common.slang"
 float rcWrcCellSize_0(float baseSpacing_0, uint cascade_0)
 {
     return max(baseSpacing_0, 0.25f) * exp2(float(cascade_0));
@@ -137,24 +137,24 @@ int3 rcWrcCamCell_0(float3 camPos_0, float cellSize_0)
 }
 
 
-#line 282
+#line 296
 uint rcWrcSelectCascade_0(float3 worldPos_1, float3 camPos_1, float baseSpacing_1)
 {
 
-#line 282
+#line 296
     uint c_1 = 0U;
 
     for(;;)
     {
 
-#line 284
+#line 298
         if(c_1 < 4U)
         {
         }
         else
         {
 
-#line 284
+#line 298
             break;
         }
         float cs_0 = rcWrcCellSize_0(baseSpacing_1, c_1);
@@ -163,126 +163,126 @@ uint rcWrcSelectCascade_0(float3 worldPos_1, float3 camPos_1, float baseSpacing_
         int3 rel_0 = int3(floor(worldPos_1 / float3(cs_0)  - float3(0.5f) )) - rcWrcCamCell_0(camPos_1, cs_0);
         int _S7 = rel_0.x;
 
-#line 290
+#line 304
         bool _S8;
 
-#line 290
+#line 304
         if(_S7 >= int(-7))
         {
 
-#line 290
+#line 304
             _S8 = _S7 <= int(6);
 
-#line 290
+#line 304
         }
         else
         {
 
-#line 290
+#line 304
             _S8 = false;
 
-#line 290
+#line 304
         }
 
-#line 290
+#line 304
         bool _S9;
 
-#line 290
+#line 304
         if(_S8)
         {
 
-#line 290
+#line 304
             _S9 = (rel_0.y) >= int(-7);
 
-#line 290
+#line 304
         }
         else
         {
 
-#line 290
+#line 304
             _S9 = false;
 
-#line 290
+#line 304
         }
 
-#line 290
+#line 304
         bool _S10;
 
-#line 290
+#line 304
         if(_S9)
         {
 
-#line 290
+#line 304
             _S10 = (rel_0.y) <= int(6);
 
-#line 290
+#line 304
         }
         else
         {
 
-#line 290
+#line 304
             _S10 = false;
 
-#line 290
+#line 304
         }
 
-#line 290
+#line 304
         bool _S11;
 
-#line 290
+#line 304
         if(_S10)
         {
 
-#line 290
+#line 304
             _S11 = (rel_0.z) >= int(-7);
 
-#line 290
+#line 304
         }
         else
         {
 
-#line 290
+#line 304
             _S11 = false;
 
-#line 290
+#line 304
         }
 
-#line 290
+#line 304
         bool _S12;
 
-#line 290
+#line 304
         if(_S11)
         {
 
-#line 290
+#line 304
             _S12 = (rel_0.z) <= int(6);
 
-#line 290
+#line 304
         }
         else
         {
 
-#line 290
+#line 304
             _S12 = false;
 
-#line 290
+#line 304
         }
 
-#line 290
+#line 304
         if(_S12)
         {
 
-#line 291
+#line 305
             return c_1;
         }
 
-#line 284
+#line 298
         c_1 = c_1 + 1U;
 
-#line 284
+#line 298
     }
 
-#line 293
+#line 307
     return 4U;
 }
 
@@ -364,7 +364,7 @@ float2 rcOctEncode_0(float3 n_1)
 }
 
 
-#line 253
+#line 267
 uint rcWrcClipIndex_0(uint cascade_1, int3 worldCell_0)
 {
     uint3 _S18 = uint3(worldCell_0 & int3(int(15), int(15), int(15)));
@@ -372,25 +372,25 @@ uint rcWrcClipIndex_0(uint cascade_1, int3 worldCell_0)
 }
 
 
-#line 276
+#line 290
 uint rcWrcMetaCascade_0(uint packed_1)
 {
 
-#line 276
+#line 290
     return packed_1 & 7U;
 }
 
 
-#line 278
+#line 292
 uint rcWrcMetaSampleCount_0(uint packed_2)
 {
 
-#line 278
+#line 292
     return (packed_2 >> 16U) & 65535U;
 }
 
 
-#line 259
+#line 273
 uint2 rcWrcAtlasOrigin_0(uint poolSlot_0)
 {
 
@@ -399,20 +399,20 @@ uint2 rcWrcAtlasOrigin_0(uint poolSlot_0)
 }
 
 
-#line 299
+#line 313
 bool rcSampleWorldRadianceCache_0(float3 worldPos_2, float3 dir_0, uint device* wrcParams_0, uint device* wrcClipmap_0, uint device* wrcProbeMeta_0, texture2d<float, access::sample> wrcProbeAtlas_0, float3 thread* outRad_0, float thread* outHitT_0)
 {
 
-#line 309
+#line 323
     float3 _S19 = float3(0.0f) ;
 
-#line 309
+#line 323
     *outRad_0 = _S19;
     *outHitT_0 = 1.0e+05f;
     if(wrcParams_0[3U] != 0U)
     {
 
-#line 312
+#line 326
         return false;
     }
     float baseSpacing_2 = (as_type<float>((wrcParams_0[0U])));
@@ -421,33 +421,33 @@ bool rcSampleWorldRadianceCache_0(float3 worldPos_2, float3 dir_0, uint device* 
     if(startC_0 >= 4U)
     {
 
-#line 318
+#line 332
         return false;
     }
 
     float2 octPos_0 = saturate(rcOctEncode_0(dir_0)) * float2(8.0f)  - float2(0.5f) ;
     int2 _S20 = int2(int(7), int(7));
 
-#line 322
+#line 336
     int2 o0_0 = clamp(int2(floor(octPos_0)), int2(int(0), int(0)), _S20);
     int2 _S21 = min(o0_0 + int2(int(1), int(1)), _S20);
     float2 _S22 = saturate(octPos_0 - float2(o0_0));
 
-#line 324
+#line 338
     uint c_2 = startC_0;
 
 
     for(;;)
     {
 
-#line 327
+#line 341
         if(c_2 < 4U)
         {
         }
         else
         {
 
-#line 327
+#line 341
             break;
         }
 
@@ -455,38 +455,38 @@ bool rcSampleWorldRadianceCache_0(float3 worldPos_2, float3 dir_0, uint device* 
         int3 _S23 = int3(floor(gridF_0));
         float3 _S24 = saturate(gridF_0 - float3(_S23));
 
-#line 332
+#line 346
         uint corner_0 = 0U;
 
-#line 332
+#line 346
         float3 radSum_0 = _S19;
 
-#line 332
+#line 346
         float hitSum_0 = 0.0f;
 
-#line 332
+#line 346
         float wSum_0 = 0.0f;
 
-#line 339
+#line 353
         for(;;)
         {
 
-#line 339
+#line 353
             if(corner_0 < 8U)
             {
             }
             else
             {
 
-#line 339
+#line 353
                 break;
             }
             int _S25 = int(corner_0 & 1U);
 
-#line 341
+#line 355
             int _S26 = int((corner_0 >> 1U) & 1U);
 
-#line 341
+#line 355
             int _S27 = int((corner_0 >> 2U) & 1U);
             int3 wc_0 = _S23 + int3(_S25, _S26, _S27);
 
@@ -494,171 +494,171 @@ bool rcSampleWorldRadianceCache_0(float3 worldPos_2, float3 dir_0, uint device* 
             if(slot_0 >= 4096U)
             {
 
-#line 346
+#line 360
                 corner_0 = corner_0 + 1U;
 
-#line 339
+#line 353
                 continue;
             }
 
-#line 348
+#line 362
             uint mo_0 = slot_0 * 4U;
 
             uint packed_3 = wrcProbeMeta_0[mo_0 + 3U];
 
-#line 350
+#line 364
             bool _S28;
             if(any(int3((as_type<int>((wrcProbeMeta_0[mo_0]))), (as_type<int>((wrcProbeMeta_0[mo_0 + 1U]))), (as_type<int>((wrcProbeMeta_0[mo_0 + 2U])))) != wc_0))
             {
 
-#line 351
+#line 365
                 _S28 = true;
 
-#line 351
+#line 365
             }
             else
             {
 
-#line 351
+#line 365
                 _S28 = (rcWrcMetaCascade_0(packed_3)) != c_2;
 
-#line 351
+#line 365
             }
 
-#line 351
+#line 365
             bool _S29;
 
-#line 351
+#line 365
             if(_S28)
             {
 
-#line 351
+#line 365
                 _S29 = true;
 
-#line 351
+#line 365
             }
             else
             {
 
-#line 351
+#line 365
                 _S29 = (rcWrcMetaSampleCount_0(packed_3)) == 0U;
 
-#line 351
+#line 365
             }
 
-#line 351
+#line 365
             if(_S29)
             {
 
-#line 352
+#line 366
                 corner_0 = corner_0 + 1U;
 
-#line 339
+#line 353
                 continue;
             }
 
-#line 339
+#line 353
             float wx_0;
 
-#line 354
+#line 368
             if(_S25 != int(0))
             {
 
-#line 354
+#line 368
                 wx_0 = _S24.x;
 
-#line 354
+#line 368
             }
             else
             {
 
-#line 354
+#line 368
                 wx_0 = 1.0f - _S24.x;
 
-#line 354
+#line 368
             }
 
-#line 354
+#line 368
             float wy_0;
             if(_S26 != int(0))
             {
 
-#line 355
+#line 369
                 wy_0 = _S24.y;
 
-#line 355
+#line 369
             }
             else
             {
 
-#line 355
+#line 369
                 wy_0 = 1.0f - _S24.y;
 
-#line 355
+#line 369
             }
 
-#line 355
+#line 369
             float wz_0;
             if(_S27 != int(0))
             {
 
-#line 356
+#line 370
                 wz_0 = _S24.z;
 
-#line 356
+#line 370
             }
             else
             {
 
-#line 356
+#line 370
                 wz_0 = 1.0f - _S24.z;
 
-#line 356
+#line 370
             }
             float w_0 = wx_0 * wy_0 * wz_0;
             if(w_0 <= 9.9999997473787516e-06f)
             {
 
-#line 359
+#line 373
                 corner_0 = corner_0 + 1U;
 
-#line 339
+#line 353
                 continue;
             }
 
-#line 362
+#line 376
             int2 _S30 = int2(rcWrcAtlasOrigin_0(slot_0));
 
-#line 362
+#line 376
             int3 _S31 = int3(_S30 + o0_0, int(0));
             int3 _S32 = int3(_S30 + int2(_S21.x, o0_0.y), int(0));
             int3 _S33 = int3(_S30 + int2(o0_0.x, _S21.y), int(0));
             int3 _S34 = int3(_S30 + _S21, int(0));
             float4 _S35 = float4(_S22.x) ;
 
-#line 366
+#line 380
             float4 s_0 = mix(mix(((wrcProbeAtlas_0).read(vec<uint,2>(((_S31)).xy), uint(((_S31)).z))), ((wrcProbeAtlas_0).read(vec<uint,2>(((_S32)).xy), uint(((_S32)).z))), _S35), mix(((wrcProbeAtlas_0).read(vec<uint,2>(((_S33)).xy), uint(((_S33)).z))), ((wrcProbeAtlas_0).read(vec<uint,2>(((_S34)).xy), uint(((_S34)).z))), _S35), float4(_S22.y) );
 
 
             float hitSum_1 = hitSum_0 + s_0.w * w_0;
             float wSum_1 = wSum_0 + w_0;
 
-#line 370
+#line 384
             radSum_0 = radSum_0 + s_0.xyz * float3(w_0) ;
 
-#line 370
+#line 384
             hitSum_0 = hitSum_1;
 
-#line 370
+#line 384
             wSum_0 = wSum_1;
 
-#line 339
+#line 353
             corner_0 = corner_0 + 1U;
 
-#line 339
+#line 353
         }
 
-#line 373
+#line 387
         if(wSum_0 > 0.05000000074505806f)
         {
             *outRad_0 = radSum_0 / float3(wSum_0) ;
@@ -666,13 +666,13 @@ bool rcSampleWorldRadianceCache_0(float3 worldPos_2, float3 dir_0, uint device* 
             return true;
         }
 
-#line 327
+#line 341
         c_2 = c_2 + 1U;
 
-#line 327
+#line 341
     }
 
-#line 380
+#line 394
     return false;
 }
 

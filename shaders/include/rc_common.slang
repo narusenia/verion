@@ -187,6 +187,20 @@ float3 rcLoadBentNormal(StructuredBuffer<float> shBuf, uint probeIdx)
     return float3(shBuf[o], shBuf[o + 1u], shBuf[o + 2u]);
 }
 
+// Extracts the exact L1 Spherical Harmonics luminance-weighted dominant incoming indirect direction
+// (Sloan / Ramamoorthi optimal linear direction from SH1 bands Y_1,-1=y, Y_1,0=z, Y_1,1=x).
+float3 rcEvalSh9DominantDir(StructuredBuffer<float> shBuf, uint probeIdx)
+{
+    uint o = probeIdx * RC_SH_WORDS;
+    float3 cY = float3(shBuf[o + 3u], shBuf[o + 4u], shBuf[o + 5u]);
+    float3 cZ = float3(shBuf[o + 6u], shBuf[o + 7u], shBuf[o + 8u]);
+    float3 cX = float3(shBuf[o + 9u], shBuf[o + 10u], shBuf[o + 11u]);
+    float3 luma = float3(0.2126, 0.7152, 0.0722);
+    float3 v = float3(dot(cX, luma), dot(cY, luma), dot(cZ, luma));
+    float len2 = dot(v, v);
+    return len2 > 1.0e-8 ? (v * rsqrt(len2)) : float3(0.0, 0.0, 0.0);
+}
+
 float rcLoadSkyVis(StructuredBuffer<float> shBuf, uint probeIdx)
 {
     return shBuf[probeIdx * RC_SH_WORDS + 30u];

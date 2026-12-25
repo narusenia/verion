@@ -32,6 +32,7 @@ Texture2D<float4> lowGuide;
 Texture2D<uint2> lowIds;
 Texture2D<float4> hiGuide;
 Texture2D<uint2> hiIds;
+Texture2D<float4> rcStylizeGuide; // (SH9 L1 dominant indirect dir.xyz, probe Bent Normal AO)
 
 #include "../include/stylize_core.slang"
 
@@ -256,9 +257,17 @@ void upsample_stylize(uint3 tid : SV_DispatchThreadID)
         }
     }
 
+    bool hasRcGuide = (upParams[5u] & 4u) != 0u;
+    int2 bestCoordForGuide = int2(
+        clamp(int(floor((float(tid.x) + 0.5) * float(lowW) / float(outW))), 0, int(lowW) - 1),
+        clamp(int(floor((float(tid.y) + 0.5) * float(lowH) / float(outH))), 0, int(lowH) - 1));
+    float4 rcDomDirBent = hasRcGuide
+        ? rcStylizeGuide.Load(int3(bestCoordForGuide, 0))
+        : float4(0.0, 0.0, 0.0, 1.0);
+
     float3 fin = evalStylizePixel(
         tid.xy, outW, outH, hiPx, matId, layerFlags, slotMask,
-        fDir.rgb, fInd.rgb, fSpc.rgb, float3(0.0), em, sl);
+        fDir.rgb, fInd.rgb, fSpc.rgb, float3(0.0), em, sl, rcDomDirBent);
     outColor[3u * hiPx] = fin.x;
     outColor[3u * hiPx + 1u] = fin.y;
     outColor[3u * hiPx + 2u] = fin.z;

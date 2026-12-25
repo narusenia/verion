@@ -39,48 +39,48 @@ using namespace metal;
                 }
             
 
-#line 276 "shaders/include/rc_common.slang"
+#line 290 "shaders/include/rc_common.slang"
 uint rcWrcMetaCascade_0(uint packed_0)
 {
 
-#line 276
+#line 290
     return packed_0 & 7U;
 }
 
 
-#line 277
+#line 291
 uint rcWrcMetaLastFrame_0(uint packed_1)
 {
 
-#line 277
+#line 291
     return (packed_1 >> 3U) & 8191U;
 }
 
 
-#line 278
+#line 292
 uint rcWrcMetaSampleCount_0(uint packed_2)
 {
 
-#line 278
+#line 292
     return (packed_2 >> 16U) & 65535U;
 }
 
 
-#line 243
+#line 257
 float rcWrcCellSize_0(float baseSpacing_0, uint cascade_0)
 {
     return max(baseSpacing_0, 0.25f) * exp2(float(cascade_0));
 }
 
 
-#line 266
+#line 280
 float3 rcWrcCellCenter_0(int3 worldCell_0, float cellSize_0)
 {
     return (float3(worldCell_0) + float3(0.5f) ) * float3(cellSize_0) ;
 }
 
 
-#line 259
+#line 273
 uint2 rcWrcAtlasOrigin_0(uint poolSlot_0)
 {
 
@@ -89,7 +89,7 @@ uint2 rcWrcAtlasOrigin_0(uint poolSlot_0)
 }
 
 
-#line 207
+#line 221
 float rcIgn_0(float2 p_0)
 {
     return fract(52.982917785644531f * fract(dot(p_0, float2(0.067110560834407806f, 0.0058371499180793762f))));
@@ -255,7 +255,7 @@ float opacityAt_0(uint instIdx_0, uint prim_0, float2 bary_0, KernelContext_0 th
 }
 
 
-#line 200 "shaders/include/rc_common.slang"
+#line 214 "shaders/include/rc_common.slang"
 uint rcPcg_0(uint v_0)
 {
     uint state_0 = v_0 * 747796405U + 2891336453U;
@@ -933,25 +933,25 @@ uint hashCell_0(float3 pos_0, float3 n_4, float3 camOrg_0, float baseCell_0, uin
 }
 
 
-#line 385 "shaders/include/rc_common.slang"
+#line 399 "shaders/include/rc_common.slang"
 float3 rcEvalSharcDirectional_0(float3 radL0_0, float4 dirL1_0, float3 queryDir_0)
 {
     if((dirL1_0.w) <= 0.05000000074505806f)
     {
 
-#line 388
+#line 402
         return radL0_0;
     }
 
-#line 389
+#line 403
     float3 _S55 = dirL1_0.xyz;
 
-#line 389
+#line 403
     float dLen_0 = length(_S55);
     if(dLen_0 <= 9.9999997473787516e-05f)
     {
 
-#line 391
+#line 405
         return radL0_0;
     }
 
@@ -1057,7 +1057,7 @@ float3 clampFirefly_0(float3 c_1, float maxRad_0)
 }
 
 
-#line 271 "shaders/include/rc_common.slang"
+#line 285 "shaders/include/rc_common.slang"
 uint rcWrcPackMeta_0(uint cascade_1, uint lastFrame_0, uint sampleCount_0)
 {
     return ((cascade_1 & 7U) | ((lastFrame_0 & 8191U) << 3U)) | (((min(sampleCount_0, 65535U)) & 65535U) << 16U);

@@ -128,7 +128,8 @@ float3 evalStylizePixel(
     float3 physSpecular,
     float3 transmission,
     float3 emission,
-    StySlots sl)
+    StySlots sl,
+    float4 rcDomDirBent = float4(0.0, 0.0, 0.0, 1.0))
 {
     uint ho = (matId - 1u) * HEADER_WORDS;
     float hDiffuse = asfloat(stylizeHeaders[ho + 0u]);
@@ -189,6 +190,13 @@ float3 evalStylizePixel(
 
     float3 diffuse = directDiffuse;
     float3 indirect = lerp(indirectDiffuse, albedo * ambient, hGi);
+    bool hasRcDomDir = dot(rcDomDirBent.xyz, rcDomDirBent.xyz) > 0.01;
+    float rcBentAo = clamp(rcDomDirBent.w, 0.0, 1.0);
+    if (rcBentAo < 0.999)
+    {
+        // Aerion RC Bent Normal contact occlusion grounds crevices smoothly without temporal flicker.
+        indirect *= lerp(1.0, rcBentAo, 0.35);
+    }
     float3 specular = physSpecular;
     float3 reflections = float3(0.0);
     if ((layerFlags & FLAG_SPEC_SPLIT) != 0u)
@@ -224,6 +232,13 @@ float3 evalStylizePixel(
                 toon += sl.u[s] * rampColor(feather, wrap, count, dataOff, sl.resp[s]);
             }
             diffuse = lerp(diffuse, toon, hDiffuse);
+            if (hasRcDomDir && (layerFlags & FLAG_NORMALS) != 0u)
+            {
+                // Directional anime bounce shading driven by Aerion RC SH9 L1 dominant indirect direction.
+                float bCos = dot(n, normalize(rcDomDirBent.xyz));
+                float bWrap = smoothstepRust(-0.25, 0.75, bCos);
+                indirect *= lerp(1.0, lerp(0.84, 1.18, bWrap), hDiffuse * (1.0 - hGi * 0.5));
+            }
         }
         else if (kind == LAYER_SHADOW_PALETTE)
         {
@@ -234,7 +249,9 @@ float3 evalStylizePixel(
                     potential += sl.u[s];
             }
             float full = styLum(potential);
-            float wSh = (full > 1.0e-6 ? clamp(1.0 - styLum(diffuse) / full, 0.0, 1.0) : 0.0) * hShadow;
+            float baseSh = full > 1.0e-6 ? clamp(1.0 - styLum(diffuse) / full, 0.0, 1.0) : 0.0;
+            float creviceSh = (1.0 - rcBentAo) * 0.35;
+            float wSh = clamp(max(baseSh, creviceSh), 0.0, 1.0) * hShadow;
             float3 gd = gradeColor(diffuse, asfloat(stylizeLayers[lo2 + 1u]), asfloat(stylizeLayers[lo2 + 2u]), asfloat(stylizeLayers[lo2 + 3u]));
             float3 gi = gradeColor(indirect, asfloat(stylizeLayers[lo2 + 4u]), asfloat(stylizeLayers[lo2 + 5u]), asfloat(stylizeLayers[lo2 + 6u]));
             diffuse = lerp(diffuse, gd, wSh);

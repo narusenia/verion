@@ -42,6 +42,7 @@ StructuredBuffer<float> hashRadiance;
 
 RWTexture2D<float4> texIndirectOut;
 RWTexture2D<float4> texSpecOut;
+RWTexture2D<float4> rcStylizeGuideOut; // (dominantIndirectDir.xyz, probeBentAo)
 RWStructuredBuffer<float> beautyOut;
 RWStructuredBuffer<float> lightingOut;
 
@@ -914,9 +915,10 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
     if (!willAnySpec && transmission < 0.01)
         diffBrdfWeight += float3((1.0 - metallic) * fSelEval * (1.0 - coatAtten));
 
-    // 1. Bilateral Full-Resolution Screen Probe Gather (SH9 + Bent Normal + optional Probe GGX Cone).
+    // 1. Bilateral Full-Resolution Screen Probe Gather (SH9 + Dominant Dir + Bent Normal + Probe GGX Cone).
     float3 indirectDiffuse = float3(0.0);
     float3 probeRoughSpecRad = float3(0.0);
+    float3 probeDomDir = float3(0.0);
     float probeAo = 1.0;
 
     bool needProbes = (any(diffBrdfWeight > float3(1.0e-3)) || probeSpecBlend > 0.001) && giW > 1.0e-3 && volDensity <= 0.0;
@@ -941,6 +943,7 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
         float3 irrSum = float3(0.0);
         float3 specConeSum = float3(0.0);
         float3 bentSum = float3(0.0);
+        float3 domDirSum = float3(0.0);
         float wSum = 0.0;
         float bestScore = -1.0;
         uint bestProbe = RC_INVALID_PROBE;
@@ -963,6 +966,7 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
                     if (probeSpecBlend > 0.001)
                         specConeSum += sampleProbeGgxCone(exactSub, atlasCols, reflDir, n, effRoughGlobal) * wP;
                     bentSum += rcLoadBentNormal(rcProbeSh, exactSub) * wP;
+                    domDirSum += rcEvalSh9DominantDir(rcProbeSh, exactSub) * wP;
                     wSum += wP;
                 }
                 bestScore = wP;
@@ -1006,6 +1010,7 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
                 if (probeSpecBlend > 0.001)
                     specConeSum += sampleProbeGgxCone(pIdx, atlasCols, reflDir, n, effRoughGlobal) * w;
                 bentSum += rcLoadBentNormal(rcProbeSh, pIdx) * w;
+                domDirSum += rcEvalSh9DominantDir(rcProbeSh, pIdx) * w;
                 wSum += w;
             }
         }
@@ -1017,6 +1022,8 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
             if (probeSpecBlend > 0.001)
                 probeRoughSpecRad = specConeSum / wSum;
             probeAo = saturate(length(bentSum / wSum) * 1.15);
+            float dLen2 = dot(domDirSum, domDirSum);
+            probeDomDir = dLen2 > 1.0e-8 ? (domDirSum * rsqrt(dLen2)) : float3(0.0);
         }
         else if (bestProbe != RC_INVALID_PROBE)
         {
@@ -1024,6 +1031,7 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
             if (probeSpecBlend > 0.001)
                 probeRoughSpecRad = sampleProbeGgxCone(bestProbe, atlasCols, reflDir, n, effRoughGlobal);
             probeAo = saturate(length(rcLoadBentNormal(rcProbeSh, bestProbe)) * 1.15);
+            probeDomDir = rcEvalSh9DominantDir(rcProbeSh, bestProbe);
         }
 
         float3 clampedIrr = clampFirefly(irrOverPi, maxRad);
@@ -1137,6 +1145,7 @@ void rc_gather(uint3 tid : SV_DispatchThreadID)
 
     float3 finalInd = prevI.rgb + giW * indirectDiffuse;
     texIndirectOut[tid.xy] = float4(finalInd, 0.0);
+    rcStylizeGuideOut[tid.xy] = float4(probeDomDir, probeAo);
 
     // 3. Sharp Specular & 8-Bounce Glass Refraction + Continuous Dispersion (HWRT Hit Lighting).
     float3 addedSpec = float3(0.0);

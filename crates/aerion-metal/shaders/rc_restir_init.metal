@@ -232,7 +232,7 @@ uint recvMask_0(uint inst_0, KernelContext_0 thread* kernelContext_2)
 }
 
 
-#line 200 "shaders/include/rc_common.slang"
+#line 214 "shaders/include/rc_common.slang"
 uint rcPcg_0(uint v_1)
 {
     uint state_0 = v_1 * 747796405U + 2891336453U;

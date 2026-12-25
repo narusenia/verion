@@ -1916,7 +1916,9 @@ impl AerionRenderer {
                         low_w,
                         low_h,
                         slot_mask,
-                        u32::from(gi_on) | (u32::from(rscene.info().emitter_count > 0) << 1),
+                        u32::from(gi_on)
+                            | (u32::from(rscene.info().emitter_count > 0) << 1)
+                            | (u32::from(rc_on) << 2),
                         0,
                         0,
                     ];
@@ -1958,6 +1960,10 @@ impl AerionRenderer {
                         enc.setTexture_atIndex(Some(&low_gbuf.tex_ids), 5);
                         enc.setTexture_atIndex(Some(&fin_gbuf.tex_guide), 6);
                         enc.setTexture_atIndex(Some(&fin_gbuf.tex_ids), 7);
+                        let rc_sty_tex = rc_res
+                            .map(|r| &r.stylize_guide)
+                            .unwrap_or(&low_gbuf.tex_guide);
+                        enc.setTexture_atIndex(Some(rc_sty_tex), 8);
                     }
                     dispatch_2d(&enc, w, h);
                     enc.endEncoding();
