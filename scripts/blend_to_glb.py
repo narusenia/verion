@@ -161,7 +161,21 @@ def convert_legacy_material(mat):
             base_color = eval_color_default(gn.inputs["Color"])
             roughness = float(gn.inputs["Roughness"].default_value)
             ior = float(gn.inputs["IOR"].default_value)
-            transmission = 0.95
+            lname = mat.name.lower()
+            if "lamp" in lname:
+                # Frosted glass ceiling lamp shades: glowing milk-glass avoids trapping point
+                # lights inside high-variance refractive shells while looking warm and clean.
+                base_color = (0.95, 0.93, 0.88)
+                roughness = 0.35
+                transmission = 0.0
+                emission = (1.0, 0.93, 0.80)
+                emission_strength = 4.5
+            else:
+                transmission = 0.95
+                if "frosted" in lname or "window" in lname:
+                    # Architectural window glass: keep low IOR so sunlight streams cleanly indoors.
+                    ior = 1.02
+                    roughness = 0.02
         elif transp_nodes:
             base_color = eval_color_default(transp_nodes[0].inputs["Color"])
             alpha = 0.08
@@ -211,9 +225,26 @@ def convert_legacy_material(mat):
     nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
 
 
+def hide_cycles_helpers():
+    """Hides Cycles camera-invisible helper/portal planes so they do not appear as opaque
+    floating cards in glTF."""
+    for obj in list(bpy.data.objects):
+        if obj.type != "MESH":
+            continue
+        vis_cam = getattr(obj, "visible_camera", True)
+        lname = obj.name.lower()
+        mat_portal = any(
+            slot.material is not None and "portal" in slot.material.name.lower()
+            for slot in obj.material_slots
+        )
+        if not vis_cam or "portal" in lname or mat_portal:
+            obj.hide_render = True
+            obj.hide_viewport = True
+
+
 def convert_area_lights_to_meshes():
     """glTF KHR_lights_punctual only supports Point/Spot/Directional; convert visible non-portal
-    AREA lights into soft emissive quad meshes, and normalize oversized Cycles energies."""
+    AREA lights into soft emissive quad meshes, skipping Cycles camera-invisible fill cards."""
     area_objs = [
         o
         for o in list(bpy.data.objects)
@@ -221,23 +252,20 @@ def convert_area_lights_to_meshes():
         and o.data.type == "AREA"
         and not o.hide_render
         and not o.hide_viewport
+        and getattr(o, "visible_camera", True)
         and not getattr(o.data.cycles, "is_portal", False)
+        and "portal" not in o.name.lower()
     ]
     for obj in area_objs:
         light = obj.data
         sx = float(getattr(light, "size", 1.0))
         sy = float(getattr(light, "size_y", sx)) if getattr(light, "shape", "SQUARE") == "RECTANGLE" else sx
         area = max(sx * sy, 1e-4)
-        # Convert Cycles watts to linear emission radiance (W / (m^2 * pi)), softly capped
-        # so uncalibrated legacy Cycles window-fill panels do not cause extreme fireflies.
         radiance = float(light.energy) / (area * math.pi)
-        if radiance < 0.05:
-            continue
-        # Skip huge high-energy floating interior/exterior fill cards that obscure camera view
-        if float(light.energy) > 500.0:
+        if radiance < 0.05 or float(light.energy) > 500.0:
             obj.hide_render = True
             continue
-        radiance = min(radiance, 25.0)
+        radiance = min(radiance, 12.0)
 
         hx, hy = sx * 0.5, sy * 0.5
         mesh = bpy.data.meshes.new(f"{obj.name}_emissive_mesh")
@@ -261,13 +289,17 @@ def convert_area_lights_to_meshes():
 
 
 def normalize_punctual_lights():
-    """Ensures SUN lights have realistic physical intensity (~4.5) in glTF."""
+    """Calibrates punctual lights to radiometric units matching real-world HDRIs (when exported
+    with `export_import_convert_lighting_mode='RAW'`, avoiding Blender's 683 lm/W explosion)."""
     for obj in list(bpy.data.objects):
         if obj.type != "LIGHT" or obj.hide_render:
             continue
-        if obj.data.type == "SUN" and obj.data.energy < 2.5:
-            obj.data.energy = 4.5
-            obj.data.color = (1.0, 0.94, 0.84)
+        if obj.data.type == "SUN":
+            obj.data.energy = max(4.0, min(float(obj.data.energy), 10.0))
+            obj.data.color = (1.0, 0.93, 0.82)
+        elif obj.data.type in ("POINT", "SPOT"):
+            # Convert Blender radiant watts to candela-like radiometric intensity (~W / 4pi)
+            obj.data.energy = min(float(obj.data.energy) / (4.0 * math.pi), 18.0)
 
 
 def main():
@@ -294,17 +326,19 @@ def main():
         if after and not before:
             converted += 1
 
+    hide_cycles_helpers()
     convert_area_lights_to_meshes()
     normalize_punctual_lights()
     print(f"Converted {converted} legacy Cycles materials to Principled BSDF")
 
-    # Export self-contained GLB (apply modifiers, include cameras & punctual lights, pack images).
+    # Export self-contained GLB (RAW lighting mode avoids Blender's 683 lm/W photometric boost).
     bpy.ops.export_scene.gltf(
         filepath=out_path,
         export_format="GLB",
         export_apply=True,
         export_cameras=True,
         export_lights=True,
+        export_import_convert_lighting_mode="RAW",
         export_materials="EXPORT",
         export_image_format="AUTO",
         export_texcoords=True,
