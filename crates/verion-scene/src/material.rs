@@ -1,4 +1,4 @@
-use crate::ImageId;
+use crate::{ImageId, ShaderGraph};
 
 /// Material IR, split per ADR-0008 so stylization never leaks into the physical base.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -119,6 +119,8 @@ pub struct BaseBsdf {
     pub hair_radial_roughness: f32,
     /// Cuticle scale tilt / dielectric coat boost in `0..=1` (default `0.0`).
     pub hair_coat: f32,
+    /// Optional GPU procedural shader node graph evaluated per hit (`None` = standard textured PBR).
+    pub shader_graph: Option<ShaderGraph>,
 }
 
 impl Default for BaseBsdf {
@@ -171,6 +173,7 @@ impl Default for BaseBsdf {
             hair_melanin_redness: 0.5,
             hair_radial_roughness: 0.3,
             hair_coat: 0.0,
+            shader_graph: None,
         }
     }
 }

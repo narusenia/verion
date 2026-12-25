@@ -16,6 +16,7 @@
 #endif
 #ifdef HAS_SCENE_EXT
 #include "volume.slang"
+#include "shader_graph.slang"
 #endif
 
 RaytracingAccelerationStructure scene;
@@ -2552,6 +2553,34 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
             n = normalize(n + wo * (0.05 - woN));
 
         float3 le = float3(materials[mi + 3], materials[mi + 4], materials[mi + 5]) * texEmission;
+        float metallic = materials[mi + 6] * texRM.y;
+        float rough = materials[mi + 7] * texRM.x;
+#ifdef HAS_SCENE_EXT
+        if (shaderGraphCompiled)
+        {
+            uint sgCount = asuint(materials[mi + 51]);
+            if (sgCount > 0u)
+            {
+                uint sgProg = params[118] + asuint(materials[mi + 50]);
+                float3 objPos = b0 * vertexPos(i0) + b1 * vertexPos(i1) + b2 * vertexPos(i2);
+                float2 uv0Hit = b0 * float2(uvs[8 * i0], uvs[8 * i0 + 1])
+                    + b1 * float2(uvs[8 * i1], uvs[8 * i1 + 1])
+                    + b2 * float2(uvs[8 * i2], uvs[8 * i2 + 1]);
+                ShaderGraphContext sgCtx;
+                sgCtx.worldPos = hit;
+                sgCtx.objectPos = objPos;
+                sgCtx.uv0 = uv0Hit;
+                sgCtx.normal = n;
+                sgCtx.incoming = wo;
+                sgCtx.depth = depth;
+                sgCtx.cls = cls;
+                evalShaderGraph(sceneExt, sgProg, sgCount, sgCtx, albedo, rough, metallic, le, n);
+                float woNSg = dot(n, wo);
+                if (woNSg < 0.05)
+                    n = normalize(n + wo * (0.05 - woNSg));
+            }
+        }
+#endif
         // Light linking: an area light linked away from the surface the path came from adds nothing.
         if (st.prevInst != 0 && (emitMask(hq.inst) & recvMask(st.prevInst - 1)) == 0)
             le = float3(0.0);
@@ -2610,8 +2639,6 @@ bool shadePathCore(inout PathState st, Hit hq, uint depth, uint pixel, uint samp
                     restir[so + k] += (thr * le * wB)[k];
             }
         }
-        float metallic = materials[mi + 6] * texRM.y;
-        float rough = materials[mi + 7] * texRM.x;
         float transmission = transmissionCompiled ? clamp(materials[mi + 8] * texTransMul, 0.0, 1.0) : 0.0;
         float ior = materials[mi + 9];
 

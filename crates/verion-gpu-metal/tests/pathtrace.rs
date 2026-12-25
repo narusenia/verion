@@ -2536,3 +2536,90 @@ fn chiang_hair_bsdf_conserves_energy_in_white_furnace_and_melanin_tints() {
         "Chiang Hair melanin/pheomelanin tint unexpected: got {c2:?}"
     );
 }
+
+#[test]
+fn procedural_shader_graph_evaluates_checker_marble_and_light_path() {
+    let Some(ctx) = context() else { return };
+
+    // 1. Procedural 3D Checkerboard: left half (x < 0) and right half (x > 0) must show
+    //    distinct checker colors driven purely by GPU bytecode with zero textures.
+    let mut s = Scene::new();
+    let wall = s.add_mesh(plane(4.0, -2.0));
+    let checker_mat = s.add_material(bsdf(BaseBsdf {
+        base_color: [0.0; 3],
+        roughness: 1.0,
+        shader_graph: Some(verion_scene::ShaderGraph::procedural_checker(
+            [0.9, 0.1, 0.1],
+            [0.1, 0.2, 0.9],
+            1.0,
+        )),
+        ..BaseBsdf::default()
+    }));
+    s.add_instance(Instance {
+        mesh: wall,
+        material: checker_mat,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s.add_light(Light::Environment { color: [1.0; 3] });
+    s.set_camera(camera_at_z(0.0));
+
+    for integrator in [Integrator::Megakernel, Integrator::Wavefront] {
+        let mut r = Renderer::new(&ctx, &s).unwrap();
+        r.set_integrator(integrator);
+        let img = r.render(33, 33, 32).unwrap();
+        // Sample two adjacent 1-meter world tiles: `(x ~ -0.5, y ~ 0.5)` vs `(x ~ +0.5, y ~ 0.5)`.
+        let left = img[10 * 33 + 10];
+        let right = img[10 * 33 + 22];
+        assert!(
+            (left[0] - right[0]).abs() > 0.4 && (left[2] - right[2]).abs() > 0.4,
+            "{integrator:?}: procedural checker did not alternate colors: left={left:?}, right={right:?}"
+        );
+    }
+
+    // 2. Cycles LightPath node: camera rays see green `[0, 1, 0]`, indirect rays see red `[1, 0, 0]`.
+    let mut s2 = Scene::new();
+    let wall2 = s2.add_mesh(plane(4.0, -2.0));
+    let lp_graph = verion_scene::ShaderGraph::new(vec![
+        verion_scene::ShaderOp::LightPath { dst: 0 },
+        verion_scene::ShaderOp::Const {
+            dst: 1,
+            value: [1.0, 0.0, 0.0, 1.0],
+        },
+        verion_scene::ShaderOp::Const {
+            dst: 2,
+            value: [0.0, 1.0, 0.0, 1.0],
+        },
+        verion_scene::ShaderOp::Mix {
+            dst: 3,
+            a: 1,
+            b: 2,
+            fac: 0, // r[0].x == isCameraRay (1.0 on depth 0!)
+            fac_const: 0.0,
+            mode: verion_scene::MixMode::Mix,
+        },
+        verion_scene::ShaderOp::Output {
+            target: verion_scene::ShaderOutput::Emission,
+            src: 3,
+            strength: 1.0,
+        },
+    ]);
+    let lp_mat = s2.add_material(bsdf(BaseBsdf {
+        base_color: [0.0; 3],
+        shader_graph: Some(lp_graph),
+        ..BaseBsdf::default()
+    }));
+    s2.add_instance(Instance {
+        mesh: wall2,
+        material: lp_mat,
+        transform: IDENTITY,
+    })
+    .unwrap();
+    s2.set_camera(camera_at_z(0.0));
+    let r2 = Renderer::new(&ctx, &s2).unwrap();
+    let c2 = r2.render(17, 17, 8).unwrap()[8 * 17 + 8];
+    assert!(
+        c2[1] > 0.9 && c2[0] < 0.05,
+        "LightPath isCameraRay node failed: expected green [0, 1, 0], got {c2:?}"
+    );
+}

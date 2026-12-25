@@ -9,10 +9,14 @@
 //! - `16..19`: `majorant_global` (f32 bits), `macro_x`, `macro_y`, `macro_z`
 //! - `20..23`: `macro_offset`, `density_offset`, `emission_offset`, `0`
 
-use verion_scene::Scene;
+use verion_scene::{Scene, ShaderOp};
 
 /// Words per volume header in `sceneExt`.
 pub const VOLUME_HEADER_WORDS: usize = 24;
+/// Words per GPU procedural shader graph instruction (`shaders/include/shader_graph.slang`).
+pub const SHADER_OP_WORDS: usize = 8;
+/// Maximum instructions per material shader graph.
+pub const MAX_SHADER_OPS: usize = 64;
 /// Maximum coarse DDA majorant grid resolution per axis.
 pub const MAX_MACRO_DIM: u32 = 16;
 /// Minimum majorant floor on macro-cells that contain pure volumetric emission (`sigma_t == 0`)
@@ -47,17 +51,13 @@ impl Default for PackedSceneExt {
 }
 
 /// Packs all scene heterogeneous volumes (with conservative padded 3D DDA majorant macro-grids)
-/// into the `sceneExt` buffer.
+/// followed by all material procedural `ShaderGraph` bytecode programs into `sceneExt`.
 pub fn pack_scene_ext(scene: &Scene) -> PackedSceneExt {
     let volumes = scene.volumes();
-    if volumes.is_empty() {
-        return PackedSceneExt::default();
-    }
-
     let volume_count = volumes.len() as u32;
     let volume_word_offset = 0u32;
 
-    // Reserve space for all headers first; payloads follow immediately after.
+    // Reserve space for all volume headers first; payloads follow immediately after.
     let mut words = vec![0u32; volumes.len() * VOLUME_HEADER_WORDS];
 
     for (vi, vol) in volumes.iter().enumerate() {
@@ -180,13 +180,200 @@ pub fn pack_scene_ext(scene: &Scene) -> PackedSceneExt {
     }
 
     let shader_graph_word_offset = words.len() as u32;
+    let mut shader_graph_count = 0u32;
+    for m in scene.materials() {
+        if let Some(ref g) = m.base.shader_graph {
+            for op in g.ops.iter().take(MAX_SHADER_OPS) {
+                encode_shader_op(op, &mut words);
+                shader_graph_count += 1;
+            }
+        }
+    }
+    if words.is_empty() {
+        words.push(0);
+    }
     PackedSceneExt {
         words,
         volume_count,
         volume_word_offset,
         shader_graph_word_offset,
-        shader_graph_count: 0,
+        shader_graph_count,
     }
+}
+
+fn pack_rgb8(c: [f32; 3]) -> u32 {
+    let r = (c[0].clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (c[1].clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (c[2].clamp(0.0, 1.0) * 255.0).round() as u32;
+    r | (g << 8) | (b << 16)
+}
+
+fn pack_rgb10(c: [f32; 3]) -> u32 {
+    let r = (c[0].clamp(0.0, 1.0) * 1023.0).round() as u32;
+    let g = (c[1].clamp(0.0, 1.0) * 1023.0).round() as u32;
+    let b = (c[2].clamp(0.0, 1.0) * 1023.0).round() as u32;
+    r | (g << 10) | (b << 20)
+}
+
+fn header_word(opcode: u32, dst: u8, src_a: u8, src_b: u8) -> u32 {
+    (opcode & 0xFF)
+        | (((dst as u32) & 0xF) << 8)
+        | (((src_a as u32) & 0xF) << 16)
+        | ((src_b as u32) << 24)
+}
+
+fn encode_shader_op(op: &ShaderOp, out: &mut Vec<u32>) {
+    let mut inst = [0u32; SHADER_OP_WORDS];
+    match *op {
+        ShaderOp::TexCoord { dst, space } => {
+            inst[0] = header_word(1, dst, 0, 0);
+            inst[1] = space as u32;
+        }
+        ShaderOp::Mapping {
+            dst,
+            src,
+            scale,
+            offset,
+        } => {
+            inst[0] = header_word(2, dst, src, 0);
+            inst[2] = scale[0].to_bits();
+            inst[3] = scale[1].to_bits();
+            inst[4] = scale[2].to_bits();
+            inst[5] = offset[0].to_bits();
+            inst[6] = offset[1].to_bits();
+            inst[7] = offset[2].to_bits();
+        }
+        ShaderOp::Const { dst, value } => {
+            inst[0] = header_word(3, dst, 0, 0);
+            inst[2] = value[0].to_bits();
+            inst[3] = value[1].to_bits();
+            inst[4] = value[2].to_bits();
+            inst[5] = value[3].to_bits();
+        }
+        ShaderOp::Noise3D {
+            dst,
+            coord,
+            scale,
+            detail,
+            roughness,
+            distortion,
+        } => {
+            inst[0] = header_word(4, dst, coord, 0);
+            inst[2] = scale.to_bits();
+            inst[3] = detail.to_bits();
+            inst[4] = roughness.to_bits();
+            inst[5] = distortion.to_bits();
+        }
+        ShaderOp::Voronoi3D {
+            dst,
+            coord,
+            scale,
+            randomness,
+            mode,
+        } => {
+            inst[0] = header_word(5, dst, coord, 0);
+            inst[1] = mode as u32;
+            inst[2] = scale.to_bits();
+            inst[3] = randomness.to_bits();
+        }
+        ShaderOp::Wave {
+            dst,
+            coord,
+            scale,
+            distortion,
+            detail,
+            rings,
+        } => {
+            inst[0] = header_word(6, dst, coord, 0);
+            inst[1] = u32::from(rings);
+            inst[2] = scale.to_bits();
+            inst[3] = distortion.to_bits();
+            inst[4] = detail.to_bits();
+        }
+        ShaderOp::Checker {
+            dst,
+            coord,
+            scale,
+            color_a,
+            color_b,
+        } => {
+            inst[0] = header_word(7, dst, coord, 0);
+            inst[1] = pack_rgb8(color_b);
+            inst[2] = scale.to_bits();
+            inst[3] = color_a[0].to_bits();
+            inst[4] = color_a[1].to_bits();
+            inst[5] = color_a[2].to_bits();
+        }
+        ShaderOp::ColorRamp {
+            dst,
+            src,
+            pos0,
+            color0,
+            pos1,
+            color1,
+            smooth,
+        } => {
+            inst[0] = header_word(8, dst, src, 0);
+            inst[1] = u32::from(smooth);
+            inst[2] = pos0.to_bits();
+            inst[3] = color0[0].to_bits();
+            inst[4] = color0[1].to_bits();
+            inst[5] = color0[2].to_bits();
+            inst[6] = pos1.to_bits();
+            inst[7] = pack_rgb10(color1);
+        }
+        ShaderOp::Mix {
+            dst,
+            a,
+            b,
+            fac,
+            fac_const,
+            mode,
+        } => {
+            inst[0] = header_word(9, dst, a, b);
+            inst[1] = (fac as u32 & 0xFF) | ((mode as u32) << 8);
+            inst[2] = fac_const.to_bits();
+        }
+        ShaderOp::Math {
+            dst,
+            a,
+            b,
+            val,
+            op: mop,
+        } => {
+            inst[0] = header_word(10, dst, a, b);
+            inst[1] = mop as u32;
+            inst[2] = val.to_bits();
+        }
+        ShaderOp::Fresnel { dst, ior } => {
+            inst[0] = header_word(11, dst, 0, 0);
+            inst[2] = ior.to_bits();
+        }
+        ShaderOp::LightPath { dst } => {
+            inst[0] = header_word(12, dst, 0, 0);
+        }
+        ShaderOp::BumpNoise {
+            coord,
+            scale,
+            detail,
+            strength,
+        } => {
+            inst[0] = header_word(13, 0, coord, 0);
+            inst[2] = scale.to_bits();
+            inst[3] = detail.to_bits();
+            inst[4] = strength.to_bits();
+        }
+        ShaderOp::Output {
+            target,
+            src,
+            strength,
+        } => {
+            inst[0] = header_word(14, 0, src, 0);
+            inst[1] = target as u32;
+            inst[2] = strength.to_bits();
+        }
+    }
+    out.extend_from_slice(&inst);
 }
 
 #[cfg(test)]

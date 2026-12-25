@@ -8,6 +8,7 @@ mod image;
 mod material;
 mod mesh;
 mod scene;
+mod shader_graph;
 mod shading;
 mod subdiv;
 mod volume;
@@ -26,6 +27,9 @@ pub use scene::{
     Camera, Changes, FrameTime, IDENTITY, ImageId, Instance, InstanceId, Light, LightExtra,
     LightId, MaterialId, MeshId, PrevFrame, Revisions, Scene, SceneError, StylizationWorld,
     Transform, VolumeId, instance_flags,
+};
+pub use shader_graph::{
+    CoordSpace, MathOp, MixMode, ShaderGraph, ShaderOp, ShaderOutput, VoronoiMode,
 };
 pub use shading::{LIGHT_SLOTS, LightComponents, ShadingContext};
 pub use subdiv::{

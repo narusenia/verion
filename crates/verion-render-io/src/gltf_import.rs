@@ -8,9 +8,10 @@ use crate::{
 };
 use gltf::{Document, camera::Projection, khr_lights_punctual::Kind, mesh::Mode};
 use verion_scene::{
-    BaseBsdf, Camera, ColorSpace, CurveSet, IDENTITY, Image, ImageId, Instance, Light, LightId,
-    Material, MaterialId, Mesh, MeshError, MeshId, Scene, SceneError, Transform, VolumeGrid,
-    displace_mesh, instance_flags, subdivide_loop,
+    BaseBsdf, Camera, ColorSpace, CoordSpace, CurveSet, IDENTITY, Image, ImageId, Instance, Light,
+    LightId, Material, MaterialId, MathOp, Mesh, MeshError, MeshId, MixMode, Scene, SceneError,
+    ShaderGraph, ShaderOp, ShaderOutput, Transform, VolumeGrid, VoronoiMode, displace_mesh,
+    instance_flags, subdivide_loop,
 };
 
 /// Extensions this importer understands; any other one in `extensionsUsed` is warned about.
@@ -391,6 +392,200 @@ fn parse_scene_curves(extras: &gltf::json::Extras, scene: &mut Scene, warnings: 
             Err(e) => warnings.push(format!("verion_curves[{idx}]: {e}")),
         }
     }
+}
+
+fn parse_shader_graph_json(sg: &gltf::json::Value) -> Option<ShaderGraph> {
+    let rgb = |v: Option<&gltf::json::Value>, def: [f32; 3]| -> [f32; 3] {
+        v.and_then(|x| x.as_array())
+            .filter(|a| a.len() >= 3)
+            .map(|a| {
+                [
+                    a[0].as_f64().unwrap_or(def[0] as f64) as f32,
+                    a[1].as_f64().unwrap_or(def[1] as f64) as f32,
+                    a[2].as_f64().unwrap_or(def[2] as f64) as f32,
+                ]
+            })
+            .unwrap_or(def)
+    };
+    if let Some(preset) = sg.get("preset").and_then(|v| v.as_str()) {
+        let scale = sg.get("scale").and_then(|v| v.as_f64()).unwrap_or(4.0) as f32;
+        return match preset {
+            "marble" => Some(ShaderGraph::procedural_marble(
+                rgb(sg.get("base_color"), [0.92, 0.90, 0.87]),
+                rgb(sg.get("vein_color"), [0.18, 0.19, 0.22]),
+                scale,
+            )),
+            "wood" => Some(ShaderGraph::procedural_wood(
+                rgb(sg.get("light_color"), [0.58, 0.36, 0.18]),
+                rgb(sg.get("dark_color"), [0.18, 0.09, 0.04]),
+                scale,
+            )),
+            "voronoi_stone" => Some(ShaderGraph::procedural_voronoi_stone(
+                rgb(sg.get("stone_color"), [0.52, 0.50, 0.47]),
+                rgb(sg.get("crevice_color"), [0.08, 0.08, 0.09]),
+                scale,
+            )),
+            "checker" => Some(ShaderGraph::procedural_checker(
+                rgb(sg.get("color_a"), [0.85, 0.85, 0.85]),
+                rgb(sg.get("color_b"), [0.12, 0.12, 0.14]),
+                scale,
+            )),
+            _ => None,
+        };
+    }
+    let ops_arr = sg.get("ops")?.as_array()?;
+    let mut ops = Vec::with_capacity(ops_arr.len());
+    for item in ops_arr {
+        let kind = item.get("op").and_then(|v| v.as_str())?;
+        let u8f = |k: &str, d: u8| item.get(k).and_then(|v| v.as_u64()).unwrap_or(d as u64) as u8;
+        let f32f =
+            |k: &str, d: f32| item.get(k).and_then(|v| v.as_f64()).unwrap_or(d as f64) as f32;
+        let op = match kind {
+            "tex_coord" => ShaderOp::TexCoord {
+                dst: u8f("dst", 0),
+                space: match item
+                    .get("space")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("world")
+                {
+                    "object" => CoordSpace::ObjectPos,
+                    "uv" => CoordSpace::Uv0,
+                    "normal" => CoordSpace::Normal,
+                    "incoming" => CoordSpace::Incoming,
+                    _ => CoordSpace::WorldPos,
+                },
+            },
+            "mapping" => ShaderOp::Mapping {
+                dst: u8f("dst", 0),
+                src: u8f("src", 0),
+                scale: rgb(item.get("scale"), [1.0; 3]),
+                offset: rgb(item.get("offset"), [0.0; 3]),
+            },
+            "const" => {
+                let c = rgb(item.get("value"), [0.0; 3]);
+                let w = item
+                    .get("value")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.get(3))
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(1.0) as f32;
+                ShaderOp::Const {
+                    dst: u8f("dst", 0),
+                    value: [c[0], c[1], c[2], w],
+                }
+            }
+            "noise3d" => ShaderOp::Noise3D {
+                dst: u8f("dst", 0),
+                coord: u8f("coord", 0),
+                scale: f32f("scale", 5.0),
+                detail: f32f("detail", 4.0),
+                roughness: f32f("roughness", 0.5),
+                distortion: f32f("distortion", 0.0),
+            },
+            "voronoi3d" => ShaderOp::Voronoi3D {
+                dst: u8f("dst", 0),
+                coord: u8f("coord", 0),
+                scale: f32f("scale", 5.0),
+                randomness: f32f("randomness", 1.0),
+                mode: match item.get("mode").and_then(|v| v.as_str()).unwrap_or("f1") {
+                    "smooth_f1" => VoronoiMode::SmoothF1,
+                    "distance_to_edge" => VoronoiMode::DistanceToEdge,
+                    _ => VoronoiMode::F1,
+                },
+            },
+            "wave" => ShaderOp::Wave {
+                dst: u8f("dst", 0),
+                coord: u8f("coord", 0),
+                scale: f32f("scale", 5.0),
+                distortion: f32f("distortion", 2.0),
+                detail: f32f("detail", 3.0),
+                rings: item.get("rings").and_then(|v| v.as_bool()).unwrap_or(false),
+            },
+            "checker" => ShaderOp::Checker {
+                dst: u8f("dst", 0),
+                coord: u8f("coord", 0),
+                scale: f32f("scale", 4.0),
+                color_a: rgb(item.get("color_a"), [0.8; 3]),
+                color_b: rgb(item.get("color_b"), [0.2; 3]),
+            },
+            "color_ramp" => ShaderOp::ColorRamp {
+                dst: u8f("dst", 0),
+                src: u8f("src", 0),
+                pos0: f32f("pos0", 0.0),
+                color0: rgb(item.get("color0"), [0.0; 3]),
+                pos1: f32f("pos1", 1.0),
+                color1: rgb(item.get("color1"), [1.0; 3]),
+                smooth: item.get("smooth").and_then(|v| v.as_bool()).unwrap_or(true),
+            },
+            "mix" => ShaderOp::Mix {
+                dst: u8f("dst", 0),
+                a: u8f("a", 0),
+                b: u8f("b", 1),
+                fac: u8f("fac", 255),
+                fac_const: f32f("fac_const", 0.5),
+                mode: match item.get("mode").and_then(|v| v.as_str()).unwrap_or("mix") {
+                    "multiply" => MixMode::Multiply,
+                    "add" => MixMode::Add,
+                    "screen" => MixMode::Screen,
+                    _ => MixMode::Mix,
+                },
+            },
+            "math" => ShaderOp::Math {
+                dst: u8f("dst", 0),
+                a: u8f("a", 0),
+                b: u8f("b", 255),
+                val: f32f("val", 0.0),
+                op: match item
+                    .get("math_op")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("add")
+                {
+                    "sub" => MathOp::Sub,
+                    "mul" => MathOp::Mul,
+                    "div" => MathOp::Div,
+                    "pow" => MathOp::Pow,
+                    "sin" => MathOp::Sin,
+                    "cos" => MathOp::Cos,
+                    "abs" => MathOp::Abs,
+                    "clamp01" => MathOp::Clamp01,
+                    "one_minus" => MathOp::OneMinus,
+                    "min" => MathOp::Min,
+                    "max" => MathOp::Max,
+                    "fract" => MathOp::Fract,
+                    "splat_x" => MathOp::SplatX,
+                    _ => MathOp::Add,
+                },
+            },
+            "fresnel" => ShaderOp::Fresnel {
+                dst: u8f("dst", 0),
+                ior: f32f("ior", 1.45),
+            },
+            "light_path" => ShaderOp::LightPath { dst: u8f("dst", 0) },
+            "bump_noise" => ShaderOp::BumpNoise {
+                coord: u8f("coord", 0),
+                scale: f32f("scale", 8.0),
+                detail: f32f("detail", 3.0),
+                strength: f32f("strength", 0.1),
+            },
+            "output" => ShaderOp::Output {
+                target: match item
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("base_color")
+                {
+                    "roughness" => ShaderOutput::Roughness,
+                    "metallic" => ShaderOutput::Metallic,
+                    "emission" => ShaderOutput::Emission,
+                    _ => ShaderOutput::BaseColor,
+                },
+                src: u8f("src", 0),
+                strength: f32f("strength", 1.0),
+            },
+            _ => continue,
+        };
+        ops.push(op);
+    }
+    (!ops.is_empty()).then_some(ShaderGraph::new(ops))
 }
 
 fn convert(
@@ -925,6 +1120,9 @@ impl Importer<'_> {
                 if let Some(v) = hair.get("coat").and_then(|x| x.as_f64()) {
                     base.hair_coat = (v as f32).clamp(0.0, 1.0);
                 }
+            }
+            if let Some(sg) = val.get("verion_shader_graph") {
+                base.shader_graph = parse_shader_graph_json(sg);
             }
         }
         // Alpha: the base color factor times the base color texture's alpha. BLEND is the opacity, MASK is all or

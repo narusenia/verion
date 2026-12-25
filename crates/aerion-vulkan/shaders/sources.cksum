@@ -30,9 +30,10 @@ shaders/include/hair_bsdf.slang 1036454394 11307
 shaders/include/nrc_backward.slang 1757705494 2700
 shaders/include/nrc_net.slang 2861157923 3852
 shaders/include/nrc_trace.slang 4090861060 6915
-shaders/include/pt_core.slang 1173427728 187016
+shaders/include/pt_core.slang 3324275232 188143
 shaders/include/rc_common.slang 2332081604 16031
 shaders/include/rc_restir_common.slang 2046645980 5768
+shaders/include/shader_graph.slang 688037613 12848
 shaders/include/sheen_albedo.slang 2304031180 281
 shaders/include/spectral.slang 3789993134 7735
 shaders/include/stylize_core.slang 629056729 26979

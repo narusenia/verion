@@ -318,6 +318,126 @@ def normalize_punctual_lights():
             obj.data.energy = min(float(obj.data.energy) / (4.0 * math.pi), 18.0)
 
 
+def export_procedural_shader_graphs():
+    """Compiles Cycles procedural texture chains (`TEX_NOISE`, `TEX_VORONOI`, `TEX_WAVE`,
+    `TEX_CHECKER`, `VALTORGB`, `LIGHT_PATH`) feeding Principled BSDF into `verion_shader_graph`
+    JSON bytecode extras for Verion's GPU procedural shader VM."""
+    exported = 0
+    for mat in list(bpy.data.materials):
+        if not mat.use_nodes or mat.node_tree is None or "verion_shader_graph" in mat:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        bc_in = bsdf.inputs.get("Base Color")
+        if bc_in is None or not bc_in.is_linked:
+            continue
+        src_node = bc_in.links[0].from_node
+        # Skip plain image textures (glTF already exports them natively).
+        if src_node.type == "TEX_IMAGE":
+            continue
+        ops = []
+        reg = 0
+
+        def emit_node(node, depth=0):
+            nonlocal reg
+            if depth > 8 or reg >= 14:
+                return None
+            if node.type == "TEX_NOISE":
+                c_reg = reg
+                reg += 1
+                ops.append({"op": "tex_coord", "dst": c_reg, "space": "object"})
+                out_reg = reg
+                reg += 1
+                ops.append({
+                    "op": "noise3d",
+                    "dst": out_reg,
+                    "coord": c_reg,
+                    "scale": float(node.inputs["Scale"].default_value),
+                    "detail": float(node.inputs["Detail"].default_value),
+                    "roughness": float(node.inputs["Roughness"].default_value) if "Roughness" in node.inputs else 0.5,
+                    "distortion": float(node.inputs["Distortion"].default_value) if "Distortion" in node.inputs else 0.0,
+                })
+                return out_reg
+            if node.type == "TEX_VORONOI":
+                c_reg = reg
+                reg += 1
+                ops.append({"op": "tex_coord", "dst": c_reg, "space": "object"})
+                out_reg = reg
+                reg += 1
+                feat = getattr(node, "feature", "F1")
+                mode = "distance_to_edge" if feat == "DISTANCE_TO_EDGE" else ("smooth_f1" if feat == "SMOOTH_F1" else "f1")
+                ops.append({
+                    "op": "voronoi3d",
+                    "dst": out_reg,
+                    "coord": c_reg,
+                    "scale": float(node.inputs["Scale"].default_value),
+                    "randomness": float(node.inputs["Randomness"].default_value) if "Randomness" in node.inputs else 1.0,
+                    "mode": mode,
+                })
+                return out_reg
+            if node.type == "TEX_WAVE":
+                c_reg = reg
+                reg += 1
+                ops.append({"op": "tex_coord", "dst": c_reg, "space": "object"})
+                out_reg = reg
+                reg += 1
+                ops.append({
+                    "op": "wave",
+                    "dst": out_reg,
+                    "coord": c_reg,
+                    "scale": float(node.inputs["Scale"].default_value),
+                    "distortion": float(node.inputs["Distortion"].default_value),
+                    "detail": float(node.inputs["Detail"].default_value),
+                    "rings": getattr(node, "wave_type", "BANDS") == "RINGS",
+                })
+                return out_reg
+            if node.type == "TEX_CHECKER":
+                c_reg = reg
+                reg += 1
+                ops.append({"op": "tex_coord", "dst": c_reg, "space": "object"})
+                out_reg = reg
+                reg += 1
+                ops.append({
+                    "op": "checker",
+                    "dst": out_reg,
+                    "coord": c_reg,
+                    "scale": float(node.inputs["Scale"].default_value),
+                    "color_a": list(node.inputs["Color1"].default_value[:3]),
+                    "color_b": list(node.inputs["Color2"].default_value[:3]),
+                })
+                return out_reg
+            if node.type == "VALTORGB" and node.inputs["Fac"].is_linked:
+                in_r = emit_node(node.inputs["Fac"].links[0].from_node, depth + 1)
+                if in_r is None:
+                    return None
+                elems = node.color_ramp.elements
+                if len(elems) >= 2:
+                    out_reg = reg
+                    reg += 1
+                    ops.append({
+                        "op": "color_ramp",
+                        "dst": out_reg,
+                        "src": in_r,
+                        "pos0": float(elems[0].position),
+                        "color0": list(elems[0].color[:3]),
+                        "pos1": float(elems[-1].position),
+                        "color1": list(elems[-1].color[:3]),
+                        "smooth": node.color_ramp.interpolation != "LINEAR",
+                    })
+                    return out_reg
+            return None
+
+        out_r = emit_node(src_node)
+        if out_r is not None and ops:
+            ops.append({"op": "output", "target": "base_color", "src": out_r, "strength": 1.0})
+            mat["verion_shader_graph"] = {"ops": ops}
+            exported += 1
+    if exported:
+        print(f"Exported {exported} procedural GPU shader graphs")
+
+
 def main():
     argv = sys.argv
     if "--" not in argv or len(argv) <= argv.index("--") + 1:
@@ -343,6 +463,7 @@ def main():
             converted += 1
 
     tag_ray_visibility_and_hide_portals()
+    export_procedural_shader_graphs()
     convert_area_lights_to_meshes()
     normalize_punctual_lights()
     print(f"Converted {converted} legacy Cycles materials to Principled BSDF")

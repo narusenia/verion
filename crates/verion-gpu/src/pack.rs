@@ -701,6 +701,7 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
     let mut has_transmission = false;
     let mut has_layered = false;
     let mut has_sss = false;
+    let mut sg_cursor = 0u32;
     for m in scene.materials() {
         let b = &m.base;
         if b.opacity < 1.0
@@ -745,6 +746,15 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
         let iridescence_texture = texture(b.iridescence_texture)?;
         let iridescence_thickness_texture = texture(b.iridescence_thickness_texture)?;
         let occlusion_texture = texture(b.occlusion_texture)?;
+        let (sg_rel_off, sg_op_count) = match b.shader_graph.as_ref() {
+            Some(g) if !g.ops.is_empty() => {
+                let count = g.ops.len().min(crate::volume::MAX_SHADER_OPS) as u32;
+                let off = sg_cursor;
+                sg_cursor += count * crate::volume::SHADER_OP_WORDS as u32;
+                (off, count)
+            }
+            _ => (0u32, 0u32),
+        };
         let mat_flags = u32::from(b.use_vertex_color)
             | (u32::from(b.base_color_uv_set == 1) << 1)
             | (u32::from(b.transparent_shadows) << 2)
@@ -800,8 +810,8 @@ pub fn pack_materials(scene: &Scene, textures: bool) -> Result<Materials, String
             iridescence_thickness_texture,
             occlusion_texture,
             b.occlusion_strength.clamp(0.0, 1.0),
-            0.0, // word 50: reserved for shader graph offset
-            0.0, // word 51: reserved for shader graph count
+            f32::from_bits(sg_rel_off),
+            f32::from_bits(sg_op_count),
             b.hair_melanin.clamp(0.0, 1.0),
             b.hair_melanin_redness.clamp(0.0, 1.0),
             b.hair_radial_roughness.clamp(0.02, 1.0),
@@ -1185,6 +1195,7 @@ impl UpdatePlan {
         if !changes.materials.is_empty() {
             p.materials = true;
             p.emitters = true;
+            p.scene_ext = true;
         }
         if !changes.instances.is_empty() {
             p.instances = true;
